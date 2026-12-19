@@ -46,18 +46,18 @@ static void apply_sensor_tuning(sensor_t *sn) {
   if (sn->set_wb_mode) sn->set_wb_mode(sn, 0);
   if (sn->set_exposure_ctrl) sn->set_exposure_ctrl(sn, 1);
   if (sn->set_aec2) sn->set_aec2(sn, 1);
-  if (sn->set_ae_level) sn->set_ae_level(sn, 0);
+  if (sn->set_ae_level) sn->set_ae_level(sn, 2); // Crestere expunere/luminozitate
   if (sn->set_gain_ctrl) sn->set_gain_ctrl(sn, 1);
-  if (sn->set_gainceiling) sn->set_gainceiling(sn, GAINCEILING_8X);
+  if (sn->set_gainceiling) sn->set_gainceiling(sn, GAINCEILING_32X); // Amplificare mai buna in lumina slaba
   if (sn->set_bpc) sn->set_bpc(sn, 1);
   if (sn->set_wpc) sn->set_wpc(sn, 1);
   if (sn->set_raw_gma) sn->set_raw_gma(sn, 1);
   if (sn->set_lenc) sn->set_lenc(sn, 1);
   if (sn->set_dcw) sn->set_dcw(sn, 1);
   if (sn->set_special_effect) sn->set_special_effect(sn, 0);
-  if (sn->set_brightness) sn->set_brightness(sn, 0);
-  if (sn->set_contrast) sn->set_contrast(sn, 0);
-  if (sn->set_saturation) sn->set_saturation(sn, 0);
+  if (sn->set_brightness) sn->set_brightness(sn, 1); // +1 luminozitate
+  if (sn->set_contrast) sn->set_contrast(sn, 2); // +2 contrast pentru claritate sporita
+  if (sn->set_saturation) sn->set_saturation(sn, 1); // +1 saturatie culori
   apply_sensor_flip(sn);
 }
 
@@ -103,7 +103,7 @@ bool deskbot_cam_init(const char *pins) {
   c.ledc_channel = LEDC_CHANNEL_0;
   c.pixel_format = PIXFORMAT_JPEG;
   c.frame_size = FRAMESIZE_SVGA;
-  c.jpeg_quality = 12;
+  c.jpeg_quality = 8;
   c.fb_count = 2;
   c.fb_location = CAMERA_FB_IN_PSRAM;
   c.grab_mode = CAMERA_GRAB_LATEST;
@@ -133,7 +133,7 @@ bool cam_photo(uint8_t **jpg, size_t *len) {
   if (sn) {
     if (camSleeping) sensor_sleep_locked(sn, false);
     if (sn->set_framesize) sn->set_framesize(sn, FRAMESIZE_SVGA);
-    if (sn->set_quality) sn->set_quality(sn, 12);
+    if (sn->set_quality) sn->set_quality(sn, 6);
     apply_sensor_flip(sn);
   }
   vTaskDelay(pdMS_TO_TICKS(650));
@@ -155,7 +155,7 @@ bool cam_photo(uint8_t **jpg, size_t *len) {
   }
   if (sn) {
     if (sn->set_framesize) sn->set_framesize(sn, FRAMESIZE_QQVGA);
-    if (sn->set_quality) sn->set_quality(sn, 12);
+    if (sn->set_quality) sn->set_quality(sn, 6);
     apply_sensor_flip(sn);
     if (camMode != 2) {
       sensor_sleep_locked(sn, true);

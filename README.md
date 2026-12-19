@@ -15,9 +15,9 @@ Licență: **GNU GPL v3.0** (`LICENSE`).
   - `2` — Mereu ascult
 - **Cameră OV5640**: detecție de prezență / urmărire cu privirea și captură poză la cerere (`GET /api/cam`) fără conflict I2C cu ecranul OLED (`I2C_NUM_0` pentru OLED, `PORT1`/SCCB pentru cameră).
 - **AI cu fallback automat Groq → Gemini** (`ai.cpp`):
-  - **STT (transcriere vocală)**: `whisper-large-v3-turbo` (Groq) → `gemini-2.5-flash` (Gemini)
-  - **Chat**: `llama-3.3-70b-versatile` (Groq) → `gemini-2.5-flash` (Gemini)
-  - **Vision**: `meta-llama/llama-4-scout-17b-16e-instruct` (Groq) → `gemini-2.5-flash` (Gemini)
+  - **STT (transcriere vocală)**: `whisper-large-v3-turbo` (Groq) → `gemini-3.8-flash` (Gemini)
+  - **Chat**: `openai/gpt-oss-120b` (Groq) → `gemini-3.8-flash` (Gemini)
+  - **Vision**: `qwen/qwen3.8-27b` (Groq) → `gemini-3.8-flash` (Gemini)
   - Cheile API pot fi schimbate oricând din panoul web `/config` (salvate în NVS; `-` șterge cheia).
 - **Comenzi locale rapide**: `care e IP?`, `cât e ceasul?`, `trezește PC` (Wake-on-LAN), `ce vezi?`, `citește asta`.
 - **Server web permanent pe portul 80 (mobile-friendly)** + **mDNS** (`espressif/mdns`):

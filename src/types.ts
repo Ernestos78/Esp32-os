@@ -7,7 +7,13 @@ export type DeskbotMood =
   | 'sleepy'
   | 'love'
   | 'surprised'
-  | 'wink';
+  | 'wink'
+  | 'cool'
+  | 'dizzy'
+  | 'shy'
+  | 'excited'
+  | 'party'
+  | 'cyber';
 
 export interface BundleFile {
   path: string;

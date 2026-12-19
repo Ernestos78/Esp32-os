@@ -58,7 +58,25 @@ function parseMoodReply(raw: string): { mood: string; text: string } {
     const end = text.indexOf(']');
     if (end > 1 && end < 14) {
       const tag = text.slice(1, end).trim().toLowerCase();
-      if (['happy', 'sad', 'think', 'neutral', 'angry', 'sleepy', 'love', 'surprised', 'wink'].includes(tag)) {
+      if (
+        [
+          'happy',
+          'sad',
+          'think',
+          'neutral',
+          'angry',
+          'sleepy',
+          'love',
+          'surprised',
+          'wink',
+          'cool',
+          'dizzy',
+          'shy',
+          'excited',
+          'party',
+          'cyber',
+        ].includes(tag)
+      ) {
         mood = tag;
       }
       text = text.slice(end + 1).trim();

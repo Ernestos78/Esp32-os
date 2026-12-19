@@ -31,6 +31,14 @@ test('parseMoodReply extracts valid mood tags and defaults to neutral', () => {
     mood: 'happy',
     text: 'Salut, ma bucur sa te vad!',
   });
+  assert.deepEqual(parseMoodReply('[cool] Merge totul brici!'), {
+    mood: 'cool',
+    text: 'Merge totul brici!',
+  });
+  assert.deepEqual(parseMoodReply('[party] Hai sa sarbatorim!'), {
+    mood: 'party',
+    text: 'Hai sa sarbatorim!',
+  });
   assert.deepEqual(parseMoodReply('[unknown] Mesaj simplu.'), {
     mood: 'neutral',
     text: 'Mesaj simplu.',

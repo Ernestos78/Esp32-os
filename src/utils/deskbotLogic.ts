@@ -10,6 +10,12 @@ export const MOOD_LABELS: Record<DeskbotMood, string> = {
   love: 'Îndrăgostit',
   surprised: 'Mirat',
   wink: 'Clipit',
+  cool: 'Șmecher',
+  dizzy: 'Amețit',
+  shy: 'Rușinat',
+  excited: 'Entuziast',
+  party: 'Petrecere',
+  cyber: 'Scanner',
 };
 
 export const ALL_MOODS: DeskbotMood[] = [
@@ -22,6 +28,12 @@ export const ALL_MOODS: DeskbotMood[] = [
   'love',
   'surprised',
   'wink',
+  'cool',
+  'dizzy',
+  'shy',
+  'excited',
+  'party',
+  'cyber',
 ];
 
 export const DEFAULT_PIN_CONFIG: PinConfigState = {

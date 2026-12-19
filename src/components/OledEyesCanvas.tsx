@@ -21,6 +21,12 @@ const POSES: Record<DeskbotMood, Pose> = {
   surprised: [[30, 44, 15, 0, 0, 0, -2, 0], [30, 44, 15, 0, 0, 0, -2, 0], 12, 0, 1, 0],
   wink: [[28, 32, 12, 0, 0, 0.5, -1, 0], [28, 4, 2, 0, 0, 0, 0, 0], 22, 0.9, 0, 3],
   think: [[21, 26, 8, 0.18, 0.5, 0, 1, 0], [27, 36, 11, 0, 0, 0, -2, 0], 9, -0.1, 0, 12],
+  cool: [[34, 14, 4, 0.14, 0.35, 0, 1, 0], [34, 14, 4, 0.14, 0.35, 0, 1, 0], 16, 0.65, 0, 4],
+  dizzy: [[28, 28, 14, 0, 0, 0, -1, 0], [22, 22, 11, 0, 0, 0, 2, 0], 10, 0, 0.75, 0],
+  shy: [[23, 28, 10, 0.08, -0.25, 0.38, 3, 0], [23, 28, 10, 0.08, -0.25, 0.38, 3, 0], 8, 0.35, 0, -2],
+  excited: [[30, 38, 14, 0, 0, 0.48, -2, 0], [30, 38, 14, 0, 0, 0.48, -2, 0], 26, 1.15, 0, 0],
+  party: [[28, 32, 12, 0, 0, 0.42, -1, 0], [28, 32, 12, 0, 0, 0.42, -1, 0], 22, 1, 0, 0],
+  cyber: [[34, 11, 2, 0, 0, 0, 0, 0], [34, 11, 2, 0, 0, 0, 0, 0], 14, 0, 0, 0],
 };
 
 function flattenPose(mood: DeskbotMood): number[] {
@@ -159,6 +165,10 @@ export function OledEyesCanvas({
       } else if (m === 'surprised' && t - tear > 1200) {
         tear = t;
         add = [6, 110, 12, 0, 0, 36];
+      } else if ((m === 'excited' || m === 'party') && r < 0.24) {
+        add = [4, 10 + Math.random() * 108, 12 + Math.random() * 34, (Math.random() - 0.5) * 0.3, -0.45, 16];
+      } else if (m === 'dizzy' && r < 0.18) {
+        add = [4, 22 + Math.random() * 84, 10 + Math.random() * 16, (Math.random() - 0.5) * 0.5, -0.25, 14];
       }
       if (add && pt.length < 8) {
         emT = t;
@@ -230,6 +240,18 @@ export function OledEyesCanvas({
       if (m === 'think' && !(propsRef.current.trackCursor && pointerRef.current.active)) {
         tx = 0.75;
         ty = -0.7;
+      } else if (m === 'dizzy') {
+        tx = Math.cos(t * 0.009) * 0.85;
+        ty = Math.sin(t * 0.009) * 0.75;
+      } else if (m === 'shy' && !(propsRef.current.trackCursor && pointerRef.current.active)) {
+        tx = -0.55 + Math.sin(t * 0.003) * 0.15;
+        ty = 0.55;
+      } else if (m === 'party') {
+        tx = Math.sin(t * 0.007) * 0.65;
+        ty = Math.sin(t * 0.014) * 0.35;
+      } else if (m === 'cyber') {
+        tx = Math.sin(t * 0.0055) * 0.9;
+        ty = 0;
       }
       if (t >= drT) {
         drT = t + 160;
@@ -330,7 +352,30 @@ export function OledEyesCanvas({
         ctx.arc(X + w / 2, Y + h + Rr - p[5] * h * 0.95, Rr, 0, Math.PI * 2);
         ctx.fill();
       }
-      if (h > 18 && p[3] < 0.2 && p[5] < 0.1 && m !== 'sleepy' && blV < 0.2) {
+      if (m === 'cool' && h > 6) {
+        const sx = X + ((t * 0.03 + i * 16) % (w + 18)) - 9;
+        ctx.strokeStyle = '#000';
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.moveTo(sx - 5, Y + h + 2);
+        ctx.lineTo(sx + 6, Y - 2);
+        ctx.stroke();
+      } else if (m === 'dizzy' && h > 10) {
+        const ang = t * 0.011 + i * Math.PI;
+        const rx = X + w / 2 + Math.cos(ang) * (w * 0.22);
+        const ry = Y + h / 2 + Math.sin(ang) * (h * 0.22);
+        ctx.beginPath();
+        ctx.arc(rx, ry, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (m === 'cyber' && h > 4) {
+        const scan = (Math.sin(t * 0.007) * 0.5 + 0.5) * (w - 8) + 4;
+        ctx.fillStyle = '#000';
+        ctx.fillRect(X, Y + h * 0.38, w, 2.2);
+        ctx.fillStyle = FG;
+        ctx.beginPath();
+        ctx.arc(X + scan, Y + h / 2, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (h > 18 && p[3] < 0.2 && p[5] < 0.1 && m !== 'sleepy' && blV < 0.2) {
         const sx = X + w / 2 - gX * 3 - w / 4;
         const sy = Y + h / 4 - gY * 2;
         ctx.beginPath();
@@ -356,7 +401,14 @@ export function OledEyesCanvas({
       const ex = gX * 9 + Math.round(1.6 * Math.sin(t / 9000));
       const ey = gY * 5 + Math.round(Math.sin(t / 13000));
       const jx = m === 'angry' ? trX : 0;
-      const jy = lg > 0 ? (3 * Math.sin(t * 0.045) * lg) / 24 : 0;
+      const jy =
+        m === 'party'
+          ? Math.abs(Math.sin(t * 0.014)) * -4.5
+          : m === 'excited'
+            ? Math.sin(t * 0.022) * 2.2
+            : lg > 0
+              ? (3 * Math.sin(t * 0.045) * lg) / 24
+              : 0;
 
       for (let i = 0; i < 2; i++) {
         const p = cur.slice(i * 8, i * 8 + 8);
@@ -364,12 +416,25 @@ export function OledEyesCanvas({
         const w = p[0] * k * (1 + 0.04 * sq);
         let h = p[1] * (1 - 0.18 * sq) * k;
         h += br * 0.9 * (m === 'sleepy' ? 2.4 : 1);
+        if (m === 'party') h *= 0.8 + 0.24 * Math.sin(t * 0.014 + i * 1.4);
         h *= 1 + 0.16 * gX * (i ? 1 : -1);
         h *= 1 - 0.1 * gY;
         const bh = Math.max(2, h * (1 - 0.93 * blV));
         const x = (i ? 90 : 38) + ex + jx;
-        const y = 29 + p[6] + ey * 0.8 + jy;
+        const y = 29 + p[6] + ey * 0.8 + jy + (m === 'party' ? Math.sin(t * 0.014 + i * 2) * 2.2 : 0);
         if (k > 0.04) drawEye(i, x, y, w, bh, p, h);
+        if (m === 'shy') {
+          ctx.strokeStyle = FG;
+          ctx.lineWidth = 1.2;
+          for (let b = -1; b <= 1; b++) {
+            const bx = x + b * 4;
+            const by = y + bh / 2 + 4;
+            ctx.beginPath();
+            ctx.moveTo(bx - 1.5, by + 2.5);
+            ctx.lineTo(bx + 1.5, by);
+            ctx.stroke();
+          }
+        }
         if (p[7] > 0.04) {
           ctx.fillStyle = FG;
           heart(x, y + 1, 6 + p[7] * (7 + 1.2 * sq + 1.2 * Math.sin(t * 0.011)));
@@ -493,7 +558,7 @@ export function OledEyesCanvas({
         pt = [];
         tear = t;
         act = t;
-        if (m === 'happy') lg = 20;
+        if (m === 'happy' || m === 'excited' || m === 'party') lg = 20;
       }
 
       while (acc >= ST) {

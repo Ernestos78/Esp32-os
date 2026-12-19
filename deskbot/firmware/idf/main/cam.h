@@ -19,12 +19,16 @@ typedef struct {
   bool ok;
   int diff;
   uint32_t frames;
+  int mode;
+  bool sleeping;
 } deskbot_presence_t;
 
 void cam_start_presence(bool mirror);
 void cam_pause_presence(bool paused);
 void cam_set_flip(bool vflip, bool hmirror);
 void cam_get_flip(bool *vflip, bool *hmirror);
+void cam_set_mode(int mode);
+int cam_get_mode(void);
 deskbot_presence_t cam_presence(void);
 
 #ifdef __cplusplus

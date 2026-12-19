@@ -185,13 +185,25 @@ static void micTask(void *) {
   }
 }
 
+static void copyCfgSafe(deskbot_cfg_t *out) {
+  if (!out) return;
+  if (stateMux && xSemaphoreTake(stateMux, pdMS_TO_TICKS(50)) == pdTRUE) {
+    *out = cfg;
+    xSemaphoreGive(stateMux);
+  } else {
+    *out = cfg;
+  }
+}
+
 static bool handleLocalCmd(const std::string &heard, std::string &outText, std::string &outMood) {
   std::string n = norm_text(heard);
+  deskbot_cfg_t snapCfg;
+  copyCfgSafe(&snapCfg);
 
   if (n.find("trezeste pc") != std::string::npos || n.find("porneste pc") != std::string::npos ||
       n.find("wake pc") != std::string::npos) {
-    if (net_wol(cfg.mac)) { outText = "Trezesc PC-ul."; outMood = "happy"; }
-    else                   { outText = "Nu am MAC-ul setat."; outMood = "sad"; }
+    if (net_wol(snapCfg.mac)) { outText = "Trezesc PC-ul."; outMood = "happy"; }
+    else                       { outText = "Nu am MAC-ul setat."; outMood = "sad"; }
     return true;
   }
 
@@ -229,7 +241,7 @@ static bool handleLocalCmd(const std::string &heard, std::string &outText, std::
     const char *q = isRead ? "Citeste exact textul din imagine si spune-l pe scurt."
                            : "Descrie ce se vede in imagine; daca e o piesa electronica, rezistor sau cip, zi ce este si citeste valoarea/inscriptiile.";
     setStage("ASK_VISION");
-    bool ok = ai_vision(&cfg, jpg, len, q, raw, err);
+    bool ok = ai_vision(&snapCfg, jpg, len, q, raw, err);
     free(jpg);
     if (!ok) { outText = err; outMood = "sad"; askFailed = true; }
     else     { parse_mood_reply(raw, outMood, outText); }
@@ -257,9 +269,11 @@ static void processAskText(const std::string &heard) {
     setMoodAndText(outText, outMood);
     return;
   }
+  deskbot_cfg_t snapCfg;
+  copyCfgSafe(&snapCfg);
   std::string raw;
   setStage("ASK_CHAT");
-  if (!ai_chat(&cfg, heard, raw, err)) {
+  if (!ai_chat(&snapCfg, heard, raw, err)) {
     askFailed = true;
     setMoodAndText(err, "sad");
   } else {
@@ -277,6 +291,10 @@ static void webGetStatus(deskbot_web_status_t *out) {
   if (stateMux && xSemaphoreTake(stateMux, pdMS_TO_TICKS(20)) == pdTRUE) {
     snprintf(out->mood, sizeof(out->mood), "%s", activeFace.c_str());
     snprintf(out->subtitle, sizeof(out->subtitle), "%s", shownText.c_str());
+    snprintf(out->ai_provider, sizeof(out->ai_provider), "%s", cfg.ai_provider[0] ? cfg.ai_provider : "auto");
+    snprintf(out->ai_model, sizeof(out->ai_model), "%s", cfg.ai_model);
+    snprintf(out->vis_model, sizeof(out->vis_model), "%s", cfg.vis_model);
+    out->cam_mode = cfg.cam_mode;
     xSemaphoreGive(stateMux);
   }
   out->rssi = net_rssi();
@@ -293,6 +311,8 @@ static void webGetStatus(deskbot_web_status_t *out) {
   out->pres_frames = (unsigned int)pr.frames;
   out->pres_x = pr.x;
   out->pres_y = pr.y;
+  out->cam_mode = pr.mode;
+  out->cam_sleeping = pr.sleeping;
   out->free_heap = (unsigned int)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
   out->total_heap = (unsigned int)heap_caps_get_total_size(MALLOC_CAP_INTERNAL);
   out->min_heap = (unsigned int)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
@@ -341,12 +361,42 @@ static void webQueueChat(const char *message) {
   }
 }
 
+static void webGetCfg(deskbot_cfg_t *out) { copyCfgSafe(out); }
+
+static void webSetModel(const char *provider, const char *model, const char *visModel) {
+  std::string pv = (provider && provider[0]) ? provider : "auto";
+  if (pv != "groq" && pv != "gemini") pv = "auto";
+  std::string md = (model && strcmp(model, "auto") != 0) ? model : "";
+  std::string vm = (visModel && strcmp(visModel, "auto") != 0) ? visModel : "";
+  if (stateMux && xSemaphoreTake(stateMux, pdMS_TO_TICKS(50)) == pdTRUE) {
+    snprintf(cfg.ai_provider, sizeof(cfg.ai_provider), "%s", pv.c_str());
+    snprintf(cfg.ai_model, sizeof(cfg.ai_model), "%s", md.c_str());
+    snprintf(cfg.vis_model, sizeof(cfg.vis_model), "%s", vm.c_str());
+    xSemaphoreGive(stateMux);
+  }
+  config_set_str("aiprov", pv.c_str());
+  config_set_str("aimodel", md.c_str());
+  config_set_str("vismodel", vm.c_str());
+}
+
+static void webSetCamMode(int mode) {
+  if (mode < 0 || mode > 2) mode = 0;
+  if (stateMux && xSemaphoreTake(stateMux, pdMS_TO_TICKS(50)) == pdTRUE) {
+    cfg.cam_mode = mode;
+    xSemaphoreGive(stateMux);
+  }
+  config_set_int("cammode", mode);
+  cam_set_mode(mode);
+}
+
 static void processAskVoice(int n) {
   std::string heard, outText, outMood, err;
   askFailed = false;
+  deskbot_cfg_t snapCfg;
+  copyCfgSafe(&snapCfg);
 
   setStage("ASK_STT");
-  if (!ai_stt(&cfg, pcm, n, heard, err)) {
+  if (!ai_stt(&snapCfg, pcm, n, heard, err)) {
     askFailed = true;
     setMoodAndText(err, "sad");
     return;
@@ -366,7 +416,7 @@ static void processAskVoice(int n) {
 
   std::string raw;
   setStage("ASK_CHAT");
-  if (!ai_chat(&cfg, heard, raw, err)) {
+  if (!ai_chat(&snapCfg, heard, raw, err)) {
     askFailed = true;
     setMoodAndText(err, "sad");
   } else {
@@ -455,6 +505,7 @@ extern "C" void app_main(void) {
       nvs_close(nh);
     }
     cam_set_flip(vf != 0, hm != 0);
+    cam_set_mode(cfg.cam_mode);
   } else {
     showStatus("Camera oprita", "(merge si fara)");
   }
@@ -491,6 +542,9 @@ extern "C" void app_main(void) {
     webTriggerWake,
     webTriggerShowIp,
     webQueueChat,
+    webGetCfg,
+    webSetModel,
+    webSetCamMode,
   };
   webserver_start(&webHooks);
   char ipbuf[24] = {0};

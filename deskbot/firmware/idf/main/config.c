@@ -37,6 +37,9 @@ void config_load(deskbot_cfg_t *out) {
   copy_str(out->cam_pins, CFG_PINS_MAX, "15,4,5,11,9,8,10,12,18,17,16,6,7,13");
   copy_str(out->low_pins, CFG_PINS_MAX, "47,21");
   copy_str(out->high_pins, CFG_PINS_MAX, "3");
+  copy_str(out->ai_provider, sizeof(out->ai_provider), "auto");
+  out->ai_model[0] = '\0';
+  out->vis_model[0] = '\0';
   out->sda = 41;
   out->scl = 42;
   out->sck = 1;
@@ -45,6 +48,7 @@ void config_load(deskbot_cfg_t *out) {
   out->wake = 0;
   out->sh1106 = 0;
   out->mirror = 0;
+  out->cam_mode = 0;
 
   nvs_handle_t h;
   if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) {
@@ -61,6 +65,9 @@ void config_load(deskbot_cfg_t *out) {
   get_str(h, "campins", out->cam_pins, CFG_PINS_MAX, "15,4,5,11,9,8,10,12,18,17,16,6,7,13");
   get_str(h, "lowpins", out->low_pins, CFG_PINS_MAX, "47,21");
   get_str(h, "highpins", out->high_pins, CFG_PINS_MAX, "3");
+  get_str(h, "aiprov", out->ai_provider, sizeof(out->ai_provider), "auto");
+  get_str(h, "aimodel", out->ai_model, sizeof(out->ai_model), "");
+  get_str(h, "vismodel", out->vis_model, sizeof(out->vis_model), "");
   out->sda = get_int(h, "sda", 41);
   out->scl = get_int(h, "scl", 42);
   out->sck = get_int(h, "sck", 1);
@@ -69,9 +76,12 @@ void config_load(deskbot_cfg_t *out) {
   out->wake = get_int(h, "wake", 0);
   out->sh1106 = get_int(h, "sh1106", 0);
   out->mirror = get_int(h, "mirror", 0);
+  out->cam_mode = get_int(h, "cammode", 0);
+  if (out->cam_mode < 0 || out->cam_mode > 2) out->cam_mode = 0;
   nvs_close(h);
-  ESP_LOGI(TAG, "config loaded (ssid='%s', groq=%s, gemini=%s, wake=%d)",
-           out->ssid, out->groq_key[0] ? "set" : "-", out->gemini_key[0] ? "set" : "-", out->wake);
+  ESP_LOGI(TAG, "config loaded (ssid='%s', groq=%s, gemini=%s, prov=%s, mod=%s, cam=%d, wake=%d)",
+           out->ssid, out->groq_key[0] ? "set" : "-", out->gemini_key[0] ? "set" : "-",
+           out->ai_provider, out->ai_model[0] ? out->ai_model : "auto", out->cam_mode, out->wake);
 }
 
 bool config_set_str(const char *key, const char *val) {

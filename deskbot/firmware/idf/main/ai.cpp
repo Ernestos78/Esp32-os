@@ -8,17 +8,20 @@
 #include "cJSON.h"
 #include <string.h>
 #include <stdlib.h>
+#include <algorithm>
 #include <vector>
 
 static const char *TAG = "ai";
 static int cSTT = 0, cChat = 0, cVision = 0, cBackup = 0;
 void ai_stats(int *a, int *b, int *c, int *d) { *a = cSTT; *b = cChat; *c = cVision; *d = cBackup; }
 
-static const char *GROQ_CHAT = "https://api.groq.com/openai/v1/chat/completions";
-static const char *GROQ_STT  = "https://api.groq.com/openai/v1/audio/transcriptions";
-static const char *GEM_CHAT  = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+static const char *GROQ_CHAT   = "https://api.groq.com/openai/v1/chat/completions";
+static const char *GROQ_STT    = "https://api.groq.com/openai/v1/audio/transcriptions";
+static const char *GROQ_MODELS = "https://api.groq.com/openai/v1/models";
+static const char *GEM_CHAT    = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
 static const char *GEM_STT      = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent";
 static const char *GEM_STT_LITE = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent";
+static const char *GEM_MODELS   = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100";
 static const char *GROQ_MODEL_CHAT      = "openai/gpt-oss-120b";
 static const char *GROQ_MODEL_CHAT_FAST = "openai/gpt-oss-20b";
 static const char *GROQ_MODEL_VISION    = "qwen/qwen3.8-27b";
@@ -33,19 +36,23 @@ static std::vector<std::pair<std::string, std::string>> hist;
 
 static esp_err_t onHttp(esp_http_client_event_t *e) {
   if (e->event_id == HTTP_EVENT_ON_DATA && e->user_data && e->data_len > 0) {
-    ((std::string *)e->user_data)->append((const char *)e->data, e->data_len);
+    std::string *s = (std::string *)e->user_data;
+    if (s->size() + (size_t)e->data_len <= 131072u) {
+      s->append((const char *)e->data, e->data_len);
+    }
   }
   return ESP_OK;
 }
 
-static int httpPost(const char *url, const char *ctype, const char *auth, const char *googKey,
-                    const uint8_t *body, size_t len, std::string &resp) {
+static int httpReq(esp_http_client_method_t method, const char *url, const char *ctype,
+                   const char *auth, const char *googKey,
+                   const uint8_t *body, size_t len, int timeoutMs, std::string &resp) {
   net_wait_time(5000);
   resp.clear();
   esp_http_client_config_t cfgH = {};
   cfgH.url = url;
-  cfgH.method = HTTP_METHOD_POST;
-  cfgH.timeout_ms = 30000;
+  cfgH.method = method;
+  cfgH.timeout_ms = timeoutMs;
   cfgH.crt_bundle_attach = esp_crt_bundle_attach;
   cfgH.event_handler = onHttp;
   cfgH.user_data = &resp;
@@ -58,12 +65,23 @@ static int httpPost(const char *url, const char *ctype, const char *auth, const 
   if (ctype)   esp_http_client_set_header(cl, "Content-Type", ctype);
   if (auth)    esp_http_client_set_header(cl, "Authorization", auth);
   if (googKey) esp_http_client_set_header(cl, "x-goog-api-key", googKey);
-  esp_http_client_set_post_field(cl, (const char *)body, (int)len);
+  if (method == HTTP_METHOD_POST && body && len > 0) {
+    esp_http_client_set_post_field(cl, (const char *)body, (int)len);
+  }
 
   esp_err_t e = esp_http_client_perform(cl);
   int code = (e == ESP_OK) ? esp_http_client_get_status_code(cl) : -1;
   esp_http_client_cleanup(cl);
   return code;
+}
+
+static int httpPost(const char *url, const char *ctype, const char *auth, const char *googKey,
+                    const uint8_t *body, size_t len, std::string &resp) {
+  return httpReq(HTTP_METHOD_POST, url, ctype, auth, googKey, body, len, 30000, resp);
+}
+
+static int httpGet(const char *url, const char *auth, const char *googKey, std::string &resp) {
+  return httpReq(HTTP_METHOD_GET, url, nullptr, auth, googKey, nullptr, 0, 8000, resp);
 }
 
 static std::string codeMsg(int code, const char *src) {
@@ -189,7 +207,8 @@ bool ai_stt(const deskbot_cfg_t *c, const int16_t *pcm, int n, std::string &text
   if (!c->groq_key[0] && !c->gemini_key[0]) { err = "Lipseste cheia API"; return false; }
   int code = 0;
   const char *src = nullptr;
-  if (c->groq_key[0]) {
+  bool preferGem = (strcmp(c->ai_provider, "gemini") == 0 && c->gemini_key[0]) || !c->groq_key[0];
+  if (!preferGem) {
     cSTT++;
     src = "Groq";
     if (sttGroq(c->groq_key, pcm, n, text, code)) return true;
@@ -204,6 +223,11 @@ bool ai_stt(const deskbot_cfg_t *c, const int16_t *pcm, int n, std::string &text
     src = "Gemini";
     if (sttGemini(GEM_STT, c->gemini_key, pcm, n, text, code)) return true;
     if (sttGemini(GEM_STT_LITE, c->gemini_key, pcm, n, text, code)) return true;
+    if (c->groq_key[0]) {
+      cBackup++;
+      src = "Groq";
+      if (sttGroq(c->groq_key, pcm, n, text, code)) return true;
+    }
   }
   err = codeMsg(code, src);
   return false;
@@ -219,14 +243,39 @@ static void stripThinkTags(std::string &s) {
   }
 }
 
-static bool openaiChat(const char *url, const char *key, const char *model,
-                       cJSON *msgs, std::string &reply, int &code, bool isGroq) {
+static bool supportsReasoningParam(const char *model) {
+  if (!model) return false;
+  return strstr(model, "gpt-oss") != nullptr ||
+         strstr(model, "qwen") != nullptr ||
+         strstr(model, "deepseek") != nullptr ||
+         strstr(model, "gemini-3") != nullptr ||
+         strstr(model, "gemini-2.5") != nullptr;
+}
+
+static bool looksLikeGeminiModel(const char *model) {
+  if (!model) return false;
+  return strncmp(model, "gemini", 6) == 0 || strncmp(model, "gemma", 5) == 0;
+}
+
+static std::string cleanModelId(const char *raw) {
+  if (!raw) return "";
+  std::string s(raw);
+  trim_str(s);
+  if (s.rfind("models/", 0) == 0) s = s.substr(7);
+  if (s == "auto") return "";
+  return s;
+}
+
+static bool openaiChatAttempt(const char *url, const char *key, const char *model,
+                              cJSON *msgs, std::string &reply, int &code, bool isGroq, bool useReasoning) {
   cJSON *req = cJSON_CreateObject();
   cJSON_AddStringToObject(req, "model", model);
   cJSON_AddNumberToObject(req, "max_tokens", 768);
   cJSON_AddNumberToObject(req, "temperature", 0.6);
-  cJSON_AddStringToObject(req, "reasoning_effort", "low");
-  if (isGroq) cJSON_AddStringToObject(req, "reasoning_format", "parsed");
+  if (useReasoning) {
+    cJSON_AddStringToObject(req, "reasoning_effort", "low");
+    if (isGroq) cJSON_AddStringToObject(req, "reasoning_format", "parsed");
+  }
   cJSON_AddItemToObject(req, "messages", cJSON_Duplicate(msgs, 1));
   char *body = cJSON_PrintUnformatted(req);
   cJSON_Delete(req);
@@ -252,6 +301,48 @@ static bool openaiChat(const char *url, const char *key, const char *model,
   return !reply.empty();
 }
 
+static bool openaiChat(const char *url, const char *key, const char *model,
+                       cJSON *msgs, std::string &reply, int &code, bool isGroq) {
+  bool reason = supportsReasoningParam(model);
+  if (openaiChatAttempt(url, key, model, msgs, reply, code, isGroq, reason)) return true;
+  if (reason && code == 400) {
+    ESP_LOGI(TAG, "Retry %s fara reasoning params", model);
+    return openaiChatAttempt(url, key, model, msgs, reply, code, isGroq, false);
+  }
+  return false;
+}
+
+static bool runDefaultChain(const deskbot_cfg_t *c, cJSON *msgs, std::string &reply, int &code,
+                            const char *&src, bool vision, const char *preferProv) {
+  bool tryGroqFirst = (strcmp(preferProv, "gemini") != 0) && c->groq_key[0];
+  bool onlyProv = (strcmp(preferProv, "groq") == 0 || strcmp(preferProv, "gemini") == 0);
+  if (tryGroqFirst) {
+    src = "Groq";
+    bool ok = openaiChat(GROQ_CHAT, c->groq_key, vision ? GROQ_MODEL_VISION : GROQ_MODEL_CHAT, msgs, reply, code, true);
+    if (!ok && !vision) ok = openaiChat(GROQ_CHAT, c->groq_key, GROQ_MODEL_CHAT_FAST, msgs, reply, code, true);
+    if (!ok && !onlyProv && c->gemini_key[0]) {
+      cBackup++;
+      src = "Gemini";
+      ok = openaiChat(GEM_CHAT, c->gemini_key, GEM_MODEL_MAIN, msgs, reply, code, false);
+      if (!ok) ok = openaiChat(GEM_CHAT, c->gemini_key, GEM_MODEL_LITE, msgs, reply, code, false);
+    }
+    return ok;
+  }
+  if (c->gemini_key[0]) {
+    src = "Gemini";
+    bool ok = openaiChat(GEM_CHAT, c->gemini_key, GEM_MODEL_MAIN, msgs, reply, code, false);
+    if (!ok) ok = openaiChat(GEM_CHAT, c->gemini_key, GEM_MODEL_LITE, msgs, reply, code, false);
+    if (!ok && !onlyProv && c->groq_key[0]) {
+      cBackup++;
+      src = "Groq";
+      ok = openaiChat(GROQ_CHAT, c->groq_key, vision ? GROQ_MODEL_VISION : GROQ_MODEL_CHAT, msgs, reply, code, true);
+      if (!ok && !vision) ok = openaiChat(GROQ_CHAT, c->groq_key, GROQ_MODEL_CHAT_FAST, msgs, reply, code, true);
+    }
+    return ok;
+  }
+  return false;
+}
+
 bool ai_chat(const deskbot_cfg_t *c, const std::string &user, std::string &reply, std::string &err) {
   if (!c->groq_key[0] && !c->gemini_key[0]) { err = "Lipseste cheia API"; return false; }
   cJSON *msgs = cJSON_CreateArray();
@@ -268,23 +359,32 @@ bool ai_chat(const deskbot_cfg_t *c, const std::string &user, std::string &reply
   int code = 0;
   const char *src = nullptr;
   bool ok = false;
-  if (c->groq_key[0]) {
-    cChat++;
-    src = "Groq";
-    ok = openaiChat(GROQ_CHAT, c->groq_key, GROQ_MODEL_CHAT, msgs, reply, code, true);
-    if (!ok) ok = openaiChat(GROQ_CHAT, c->groq_key, GROQ_MODEL_CHAT_FAST, msgs, reply, code, true);
-    if (!ok && c->gemini_key[0]) {
+  cChat++;
+  const char *prov = c->ai_provider[0] ? c->ai_provider : "auto";
+  std::string chosen = cleanModelId(c->ai_model);
+
+  if (!chosen.empty()) {
+    bool useGem = (strcmp(prov, "gemini") == 0) || (strcmp(prov, "auto") == 0 && looksLikeGeminiModel(chosen.c_str()));
+    if (useGem && !c->gemini_key[0] && strcmp(prov, "auto") == 0 && c->groq_key[0]) useGem = false;
+    if (!useGem && !c->groq_key[0] && strcmp(prov, "auto") == 0 && c->gemini_key[0]) useGem = true;
+    src = useGem ? "Gemini" : "Groq";
+    const char *key = useGem ? c->gemini_key : c->groq_key;
+    if (key[0]) {
+      ESP_LOGI(TAG, "Chat model: %s (%s)", chosen.c_str(), src);
+      ok = openaiChat(useGem ? GEM_CHAT : GROQ_CHAT, key, chosen.c_str(), msgs, reply, code, !useGem);
+    } else {
+      code = 401;
+    }
+    if (!ok && strcmp(prov, "auto") == 0) {
       cBackup++;
-      src = "Gemini";
-      ok = openaiChat(GEM_CHAT, c->gemini_key, GEM_MODEL_MAIN, msgs, reply, code, false);
-      if (!ok) ok = openaiChat(GEM_CHAT, c->gemini_key, GEM_MODEL_LITE, msgs, reply, code, false);
+      ok = runDefaultChain(c, msgs, reply, code, src, false, "auto");
     }
   } else {
-    cChat++;
-    src = "Gemini";
-    ok = openaiChat(GEM_CHAT, c->gemini_key, GEM_MODEL_MAIN, msgs, reply, code, false);
-    if (!ok) ok = openaiChat(GEM_CHAT, c->gemini_key, GEM_MODEL_LITE, msgs, reply, code, false);
+    if (strcmp(prov, "groq") == 0 && !c->groq_key[0]) { code = 401; src = "Groq"; }
+    else if (strcmp(prov, "gemini") == 0 && !c->gemini_key[0]) { code = 401; src = "Gemini"; }
+    else ok = runDefaultChain(c, msgs, reply, code, src, false, prov);
   }
+
   cJSON_Delete(msgs);
   if (!ok) { err = codeMsg(code, src); return false; }
 
@@ -317,23 +417,144 @@ bool ai_vision(const deskbot_cfg_t *c, const uint8_t *jpg, size_t len, const std
   int code = 0;
   const char *src = nullptr;
   bool ok = false;
-  if (c->groq_key[0]) {
-    cVision++;
-    src = "Groq";
-    ok = openaiChat(GROQ_CHAT, c->groq_key, GROQ_MODEL_VISION, msgs, reply, code, true);
-    if (!ok && c->gemini_key[0]) {
+  cVision++;
+  const char *prov = c->ai_provider[0] ? c->ai_provider : "auto";
+  std::string chosen = cleanModelId(c->vis_model);
+
+  if (!chosen.empty()) {
+    bool useGem = (strcmp(prov, "gemini") == 0) || (strcmp(prov, "auto") == 0 && looksLikeGeminiModel(chosen.c_str()));
+    if (useGem && !c->gemini_key[0] && strcmp(prov, "auto") == 0 && c->groq_key[0]) useGem = false;
+    if (!useGem && !c->groq_key[0] && strcmp(prov, "auto") == 0 && c->gemini_key[0]) useGem = true;
+    src = useGem ? "Gemini" : "Groq";
+    const char *key = useGem ? c->gemini_key : c->groq_key;
+    if (key[0]) {
+      ESP_LOGI(TAG, "Vision model: %s (%s)", chosen.c_str(), src);
+      ok = openaiChat(useGem ? GEM_CHAT : GROQ_CHAT, key, chosen.c_str(), msgs, reply, code, !useGem);
+    } else {
+      code = 401;
+    }
+    if (!ok && strcmp(prov, "auto") == 0) {
       cBackup++;
-      src = "Gemini";
-      ok = openaiChat(GEM_CHAT, c->gemini_key, GEM_MODEL_MAIN, msgs, reply, code, false);
-      if (!ok) ok = openaiChat(GEM_CHAT, c->gemini_key, GEM_MODEL_LITE, msgs, reply, code, false);
+      ok = runDefaultChain(c, msgs, reply, code, src, true, "auto");
     }
   } else {
-    cVision++;
-    src = "Gemini";
-    ok = openaiChat(GEM_CHAT, c->gemini_key, GEM_MODEL_MAIN, msgs, reply, code, false);
-    if (!ok) ok = openaiChat(GEM_CHAT, c->gemini_key, GEM_MODEL_LITE, msgs, reply, code, false);
+    if (strcmp(prov, "groq") == 0 && !c->groq_key[0]) { code = 401; src = "Groq"; }
+    else if (strcmp(prov, "gemini") == 0 && !c->gemini_key[0]) { code = 401; src = "Gemini"; }
+    else ok = runDefaultChain(c, msgs, reply, code, src, true, prov);
   }
+
   cJSON_Delete(msgs);
   if (!ok) { err = codeMsg(code, src); return false; }
+  return true;
+}
+
+static bool hasPrefix(const char *s, const char *p) { return s && strncmp(s, p, strlen(p)) == 0; }
+
+static void addUnique(std::vector<std::string> &v, const std::string &id) {
+  if (id.empty() || id.size() >= 64) return;
+  for (const auto &x : v) {
+    if (x == id) return;
+  }
+  v.push_back(id);
+}
+
+bool ai_list_models(const deskbot_cfg_t *c, std::string &jsonOut) {
+  std::vector<std::string> groqList;
+  std::vector<std::string> gemList;
+  bool fetchedGroq = false, fetchedGem = false;
+
+  if (c->groq_key[0]) {
+    std::string resp;
+    std::string auth = std::string("Bearer ") + c->groq_key;
+    int code = httpGet(GROQ_MODELS, auth.c_str(), nullptr, resp);
+    if (code == 200 && !resp.empty()) {
+      cJSON *j = cJSON_Parse(resp.c_str());
+      resp.clear();
+      if (j) {
+        cJSON *arr = cJSON_GetObjectItem(j, "data");
+        int n = cJSON_GetArraySize(arr);
+        for (int i = 0; i < n && groqList.size() < 64; i++) {
+          cJSON *it = cJSON_GetArrayItem(arr, i);
+          cJSON *id = cJSON_GetObjectItem(it, "id");
+          if (!cJSON_IsString(id) || !id->valuestring[0]) continue;
+          const char *s = id->valuestring;
+          if (hasPrefix(s, "whisper") || strstr(s, "-tts") || strstr(s, "orpheus") || strstr(s, "playai")) continue;
+          addUnique(groqList, s);
+        }
+        cJSON_Delete(j);
+        fetchedGroq = !groqList.empty();
+      }
+    } else {
+      ESP_LOGW(TAG, "Groq /models HTTP %d", code);
+    }
+  }
+  addUnique(groqList, GROQ_MODEL_CHAT);
+  addUnique(groqList, GROQ_MODEL_CHAT_FAST);
+  addUnique(groqList, GROQ_MODEL_VISION);
+  addUnique(groqList, "llama-3.1-8b-instant");
+
+  if (c->gemini_key[0]) {
+    std::string resp;
+    int code = httpGet(GEM_MODELS, nullptr, c->gemini_key, resp);
+    if (code == 200 && !resp.empty()) {
+      cJSON *j = cJSON_Parse(resp.c_str());
+      resp.clear();
+      if (j) {
+        cJSON *arr = cJSON_GetObjectItem(j, "models");
+        int n = cJSON_GetArraySize(arr);
+        for (int i = 0; i < n && gemList.size() < 64; i++) {
+          cJSON *it = cJSON_GetArrayItem(arr, i);
+          cJSON *nm = cJSON_GetObjectItem(it, "name");
+          if (!cJSON_IsString(nm) || !nm->valuestring[0]) continue;
+          std::string id = cleanModelId(nm->valuestring);
+          if (id.empty()) continue;
+          if (id.find("embedding") != std::string::npos || id.find("imagen") != std::string::npos ||
+              id.find("veo") != std::string::npos || id.find("tts") != std::string::npos ||
+              id.find("aqa") != std::string::npos || id.find("robotics") != std::string::npos) continue;
+          cJSON *meth = cJSON_GetObjectItem(it, "supportedGenerationMethods");
+          bool canGen = !cJSON_IsArray(meth);
+          if (cJSON_IsArray(meth)) {
+            int mn = cJSON_GetArraySize(meth);
+            for (int k = 0; k < mn; k++) {
+              cJSON *m = cJSON_GetArrayItem(meth, k);
+              if (cJSON_IsString(m) && strcmp(m->valuestring, "generateContent") == 0) { canGen = true; break; }
+            }
+          }
+          if (canGen) addUnique(gemList, id);
+        }
+        cJSON_Delete(j);
+        fetchedGem = !gemList.empty();
+      }
+    } else {
+      ESP_LOGW(TAG, "Gemini /models HTTP %d", code);
+    }
+  }
+  addUnique(gemList, GEM_MODEL_MAIN);
+  addUnique(gemList, GEM_MODEL_LITE);
+  addUnique(gemList, "gemini-2.5-flash");
+
+  std::sort(groqList.begin(), groqList.end());
+  std::sort(gemList.begin(), gemList.end());
+
+  cJSON *root = cJSON_CreateObject();
+  cJSON_AddBoolToObject(root, "ok", true);
+  cJSON_AddBoolToObject(root, "has_groq", c->groq_key[0] != '\0');
+  cJSON_AddBoolToObject(root, "has_gemini", c->gemini_key[0] != '\0');
+  cJSON_AddBoolToObject(root, "fetched_groq", fetchedGroq);
+  cJSON_AddBoolToObject(root, "fetched_gemini", fetchedGem);
+  cJSON_AddStringToObject(root, "provider", c->ai_provider[0] ? c->ai_provider : "auto");
+  cJSON_AddStringToObject(root, "model", c->ai_model);
+  cJSON_AddStringToObject(root, "vis_model", c->vis_model);
+
+  cJSON *ga = cJSON_AddArrayToObject(root, "groq");
+  for (const auto &m : groqList) cJSON_AddItemToArray(ga, cJSON_CreateString(m.c_str()));
+  cJSON *ma = cJSON_AddArrayToObject(root, "gemini");
+  for (const auto &m : gemList) cJSON_AddItemToArray(ma, cJSON_CreateString(m.c_str()));
+
+  char *raw = cJSON_PrintUnformatted(root);
+  cJSON_Delete(root);
+  if (!raw) return false;
+  jsonOut = raw;
+  cJSON_free(raw);
   return true;
 }

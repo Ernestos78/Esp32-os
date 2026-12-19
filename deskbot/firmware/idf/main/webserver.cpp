@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "webserver.h"
 #include "config.h"
+#include "ai.h"
 #include "net.h"
 #include "cam.h"
 #include "esp_http_server.h"
@@ -138,6 +139,25 @@ static bool getBoolParam(const std::string &body, const char *key, bool fallback
   return fallback;
 }
 
+static int getIntParam(const std::string &body, const char *key, int fallback) {
+  std::string s = jsonGetStr(body, key);
+  if (!s.empty()) return atoi(s.c_str());
+  std::string needle = std::string("\"") + key + "\"";
+  size_t pos = body.find(needle);
+  if (pos != std::string::npos) {
+    pos = body.find(':', pos + needle.size());
+    if (pos != std::string::npos) {
+      while (pos + 1 < body.size() && (body[pos + 1] == ' ' || body[pos + 1] == '\t')) pos++;
+      if (pos + 1 < body.size() && (body[pos + 1] == '-' || (body[pos + 1] >= '0' && body[pos + 1] <= '9'))) {
+        return atoi(body.c_str() + pos + 1);
+      }
+    }
+  }
+  auto f = parseForm(body);
+  if (f.count(key) && !f[key].empty()) return atoi(f[key].c_str());
+  return fallback;
+}
+
 static void addCors(httpd_req_t *r) {
   httpd_resp_set_hdr(r, "Access-Control-Allow-Origin", "*");
   httpd_resp_set_hdr(r, "Access-Control-Allow-Methods", "GET, POST, OPTIONS");
@@ -238,6 +258,9 @@ img.cam{width:100%;height:100%;object-fit:contain;display:none;transform-origin:
 img.cam.ok{display:block}
 .cam-btns{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:10px}
 .cam-btns button{min-height:34px;padding:5px 4px;font-size:11px}
+.cam-modes{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:8px}
+.cam-modes button{min-height:32px;padding:5px 4px;font-size:11px}
+.mgrid{display:grid;grid-template-columns:1fr 1.35fr 1.2fr;gap:8px}
 .log{max-height:195px;overflow-y:auto;display:flex;flex-direction:column}
 .log-i{padding:8px 0;border-bottom:1px solid var(--line);font-size:12px}
 .log-i:first-child{padding-top:0}.log-i:last-child{border-bottom:0;padding-bottom:0}
@@ -281,7 +304,7 @@ footer{border-top:1px solid #1e242b;padding:14px 16px}
 .ftr-in{max-width:1200px;margin:0 auto;display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;font-size:12px;color:#7c8794}
 footer a{color:var(--acc);text-decoration:none}
 @media(max-width:920px){.grid-sim,.grid-pin,.mem-grid{grid-template-columns:1fr}.cgrid{grid-template-columns:repeat(4,1fr)}}
-@media(max-width:680px){nav.tabs{display:none}nav.mtabs{display:flex}.hdr-in{height:54px}.moods{grid-template-columns:repeat(3,1fr)}.pgrid{grid-template-columns:repeat(2,1fr)}.gpio{grid-template-columns:repeat(4,1fr)}main{padding:14px 12px 24px}.card{padding:14px}}
+@media(max-width:680px){nav.tabs{display:none}nav.mtabs{display:flex}.hdr-in{height:54px}.moods{grid-template-columns:repeat(3,1fr)}.pgrid{grid-template-columns:repeat(2,1fr)}.gpio{grid-template-columns:repeat(4,1fr)}.mgrid{grid-template-columns:1fr}main{padding:14px 12px 24px}.card{padding:14px}}
 </style>
 </head>
 <body>
@@ -344,7 +367,7 @@ footer a{color:var(--acc);text-decoration:none}
         </section>
 
         <section class="card">
-          <div class="card-h"><h2>Vorbește cu Deskbot</h2><span class="meta">Comenzi locale sau AI (Groq → Gemini)</span></div>
+          <div class="card-h"><h2>Vorbește cu Deskbot</h2><span class="meta mono" id="ai-cur">Auto (Groq → Gemini)</span></div>
           <form class="formrow" onsubmit="event.preventDefault();sendAsk()">
             <input id="ask" placeholder="ex: cât e ceasul / trezește PC / spune o glumă..." maxlength="240">
             <button class="pri" type="submit">Trimite AI</button>
@@ -355,6 +378,35 @@ footer a{color:var(--acc);text-decoration:none}
             <button type="button" onclick="quickAsk('Care e IP?')">Care e IP?</button>
             <button type="button" onclick="quickAsk('Trezește PC')">Trezește PC</button>
             <button type="button" onclick="quickAsk('Ce vezi acum?')">Ce vezi acum?</button>
+          </div>
+          <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:8px">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+              <span class="meta" id="mod-st">Modele AI din cheile Groq &amp; Gemini salvate</span>
+              <button type="button" id="btn-mref" onclick="loadModels(true)" style="min-height:28px;padding:4px 10px;font-size:11px">Încarcă toate modelele</button>
+            </div>
+            <div class="mgrid">
+              <div>
+                <label for="ai-prov">Provider</label>
+                <select id="ai-prov" onchange="fillModelSelects()">
+                  <option value="auto">Auto (Groq → Gemini)</option>
+                  <option value="groq">Doar Groq</option>
+                  <option value="gemini">Doar Gemini</option>
+                </select>
+              </div>
+              <div>
+                <label for="ai-mod">Model Chat</label>
+                <select id="ai-mod" onchange="onModPick('ai-mod','ai-cust')"></select>
+              </div>
+              <div>
+                <label for="ai-vis">Model Vision</label>
+                <select id="ai-vis" onchange="onModPick('ai-vis','vis-cust')"></select>
+              </div>
+            </div>
+            <div class="formrow" style="align-items:center">
+              <input id="ai-cust" placeholder="Sau scrie ID model chat (ex: llama-3.3-70b-versatile / gemini-2.5-flash)" maxlength="63">
+              <input id="vis-cust" placeholder="ID Vision (opțional)" maxlength="63" style="max-width:190px">
+              <button type="button" class="pri" onclick="saveModel()">Aplică model</button>
+            </div>
           </div>
         </section>
       </div>
@@ -384,7 +436,12 @@ footer a{color:var(--acc);text-decoration:none}
             <button id="cb-hm" onclick="camFlip('hm')">Oglindă H</button>
             <button id="cb-inv" onclick="camInv()">Invert</button>
           </div>
-          <div class="meta" id="cam-note" style="margin-top:8px">ISP tuning activ (SVGA 800×600, AWB/AEC/LENC). Flip V/H se salvează în NVS.</div>
+          <div class="cam-modes">
+            <button id="cm-0" class="act" onclick="setCamMode(0)" title="Standby 0x3008 între verificări scurte (~5% timp activ)">Eco (Rece)</button>
+            <button id="cm-1" onclick="setCamMode(1)" title="Senzor în standby permanent până la poză">Doar poză (0°C)</button>
+            <button id="cm-2" onclick="setCamMode(2)" title="Urmărire continuă la 10 MHz">Continuu 10MHz</button>
+          </div>
+          <div class="meta" id="cam-note" style="margin-top:8px">OV5640 la 10 MHz + standby hardware 0x3008 pentru temperatură redusă.</div>
           <div class="meta mono" id="cam-pres" style="margin-top:4px">Prezență: inițializare...</div>
         </section>
 
@@ -695,6 +752,88 @@ function snap(){
   img.src='/api/cam?t='+Date.now();
 }
 
+let modCat={groq:['openai/gpt-oss-120b','openai/gpt-oss-20b','qwen/qwen3.8-27b','llama-3.1-8b-instant'],gemini:['gemini-3.8-flash','gemini-3.5-flash-lite','gemini-2.5-flash']};
+let curMod={provider:'auto',model:'',vis_model:''};
+function fillOneSelect(id,list,prov,curVal,custId){
+  const sel=document.getElementById(id);if(!sel)return;
+  let html='<option value="auto">Auto (implicit recomandat)</option>';
+  const addGrp=(lbl,arr)=>{
+    if(!arr||!arr.length)return;
+    html+='<optgroup label="'+esc(lbl)+'">'+arr.map(m=>'<option value="'+esc(m)+'">'+esc(m)+'</option>').join('')+'</optgroup>';
+  };
+  if(prov!=='gemini')addGrp('Groq',list.groq);
+  if(prov!=='groq')addGrp('Gemini',list.gemini);
+  const all=(prov==='groq'?list.groq:prov==='gemini'?list.gemini:[...list.groq,...list.gemini]);
+  if(curVal&&!all.includes(curVal))html+='<option value="'+esc(curVal)+'">'+esc(curVal)+' (activ)</option>';
+  sel.innerHTML=html;
+  sel.value=curVal||'auto';
+  const ci=document.getElementById(custId);if(ci&&!ci.value)ci.value='';
+}
+function fillModelSelects(){
+  const p=document.getElementById('ai-prov').value||'auto';
+  fillOneSelect('ai-mod',modCat,p,curMod.model,'ai-cust');
+  fillOneSelect('ai-vis',modCat,p,curMod.vis_model,'vis-cust');
+}
+function onModPick(selId,custId){
+  document.getElementById(custId).value='';
+}
+async function loadModels(userClick){
+  const b=document.getElementById('btn-mref'),st=document.getElementById('mod-st');
+  if(b){b.disabled=true;b.textContent='Se încarcă...';}
+  if(userClick&&st)st.textContent='Interoghez api.groq.com & generativelanguage.googleapis.com...';
+  try{
+    const r=await fetch('/api/models',{cache:'no-store'});
+    if(r.ok){
+      const d=await r.json();
+      if(Array.isArray(d.groq)&&d.groq.length)modCat.groq=d.groq;
+      if(Array.isArray(d.gemini)&&d.gemini.length)modCat.gemini=d.gemini;
+      curMod={provider:d.provider||'auto',model:d.model||'',vis_model:d.vis_model||''};
+      document.getElementById('ai-prov').value=curMod.provider;
+      fillModelSelects();
+      if(st){
+        const gC=modCat.groq.length,mC=modCat.gemini.length;
+        st.textContent=(d.fetched_groq||d.fetched_gemini?'Live API: ':'Implicit: ')+gC+' Groq · '+mC+' Gemini disponibile';
+      }
+      if(userClick)logEv('ai','Modele încărcate ('+modCat.groq.length+' Groq, '+modCat.gemini.length+' Gemini)',state.mood);
+    }
+  }catch(e){
+    if(st)st.textContent='Nu am putut prelua lista live (folosesc implicit).';
+  }finally{
+    if(b){b.disabled=false;b.textContent='Încarcă toate modelele';}
+  }
+}
+async function saveModel(){
+  const prov=document.getElementById('ai-prov').value||'auto';
+  const cChat=document.getElementById('ai-cust').value.trim();
+  const cVis=document.getElementById('vis-cust').value.trim();
+  const sChat=document.getElementById('ai-mod').value;
+  const sVis=document.getElementById('ai-vis').value;
+  const model=cChat||(sChat==='auto'?'':sChat);
+  const vis_model=cVis||(sVis==='auto'?'':sVis);
+  try{
+    const r=await fetch('/api/model',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({provider:prov,model,vis_model})});
+    if(r.ok){
+      curMod={provider:prov,model,vis_model};
+      fillModelSelects();
+      document.getElementById('ai-cust').value=cChat;
+      document.getElementById('vis-cust').value=cVis;
+      document.getElementById('mod-st').textContent='Model salvat în NVS (activ imediat, fără repornire).';
+      logEv('ai','Model activ: '+(model||'auto')+' ('+prov+')',state.mood);
+      setTimeout(poll,120);
+    }
+  }catch(e){}
+}
+async function setCamMode(m){
+  try{
+    const r=await fetch('/api/cam-mode',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:m})});
+    if(r.ok){
+      const lbl=m===1?'Doar poză (0°C standby)':m===2?'Continuu 10MHz':'Eco (Rece standby)';
+      logEv('cam','Mod cameră: '+lbl,state.mood);
+      setTimeout(poll,120);
+    }
+  }catch(e){}
+}
+
 function toggleReboot(show){document.getElementById('reb-box').classList.toggle('on',show);}
 async function doReboot(){
   toggleReboot(false);
@@ -716,7 +855,7 @@ async function poll(){
     document.getElementById('st-mem').textContent=Math.round((s.free_heap||0)/1024)+'K / '+Math.round((s.free_psram||0)/1024)+'K';
     const m=Math.floor((s.uptime_s||0)/60),sc=(s.uptime_s||0)%60;
     document.getElementById('st-up').textContent=m+'m '+sc+'s';
-    const hw='Cam: '+(s.cam_ok?'OK':'OFF')+' · Mic: '+(s.mic_ok?'OK':'OFF');
+    const hw='Cam: '+(s.cam_ok?(s.cam_sleeping?'STBY':'ON'):'OFF')+' · Mic: '+(s.mic_ok?'OK':'OFF');
     document.getElementById('st-hw').textContent=hw;
     document.getElementById('ftr-hw').textContent='ESP32-S3 N16R8 · '+hw;
     const wm=s.wake_mode===0?'Hi ESP':s.wake_mode===1?'Buton BOOT':'Mereu ascult';
@@ -726,16 +865,25 @@ async function poll(){
     if(s.sub_on&&s.subtitle&&s.subtitle!==lastSub){lastSub=s.subtitle;setOledSub(s.subtitle);}
     else if(!s.sub_on&&!s.subtitle){lastSub='';}
     document.querySelectorAll('#moods button').forEach(b=>b.classList.toggle('act',b.dataset.m===s.mood));
+    const ac=document.getElementById('ai-cur');
+    if(ac){
+      const pv=s.ai_provider||'auto',md=s.ai_model||'auto (gpt-oss-120b → gemini)';
+      ac.textContent=(pv==='auto'?'Auto: ':pv.toUpperCase()+': ')+md;
+    }
     if(typeof s.cam_vflip==='boolean'){cVf=s.cam_vflip;cHm=!!s.cam_hmirror;applyCamFx();}
+    const cm=typeof s.cam_mode==='number'?s.cam_mode:0;
+    [0,1,2].forEach(i=>{const b=document.getElementById('cm-'+i);if(b)b.classList.toggle('act',cm===i);});
     const cp=document.getElementById('cam-pres');
     if(cp){
       const px=typeof s.pres_x==='number'?((s.pres_x>=0?'+':'')+s.pres_x.toFixed(2)):'0.00';
       const py=typeof s.pres_y==='number'?((s.pres_y>=0?'+':'')+s.pres_y.toFixed(2)):'0.00';
+      const sl=s.cam_sleeping?' · Senzor în standby (rece)':' · 10 MHz';
       if(!s.cam_ok)cp.textContent='Prezență: cameră indisponibilă';
-      else if(!s.pres_ok||!(s.pres_frames>0))cp.textContent='Prezență: nu decodează cadre ('+(s.pres_frames||0)+')';
-      else if(s.moving)cp.textContent='Prezență: Mișcare (diff '+(s.pres_diff||0)+' · privire '+px+', '+py+')';
-      else if(s.away)cp.textContent='Prezență: Plecat → sleepy ('+(s.pres_frames||0)+' cadre)';
-      else cp.textContent='Prezență: Activ ('+(s.pres_frames||0)+' cadre · diff '+(s.pres_diff||0)+')';
+      else if(cm===1)cp.textContent='Cameră: Doar la poză (0°C standby permanent)';
+      else if(!s.pres_ok||!(s.pres_frames>0))cp.textContent='Prezență: așteaptă cadru ('+(s.pres_frames||0)+')'+sl;
+      else if(s.moving)cp.textContent='Prezență: Mișcare (diff '+(s.pres_diff||0)+' · '+px+', '+py+')'+sl;
+      else if(s.away)cp.textContent='Prezență: Plecat → sleepy ('+(s.pres_frames||0)+' cadre)'+sl;
+      else cp.textContent='Prezență: Eco activ ('+(s.pres_frames||0)+' cadre · diff '+(s.pres_diff||0)+')'+sl;
     }
     if(curTab==='audit')renderAudit(s);
   }catch(e){}
@@ -778,12 +926,13 @@ function renderAudit(s){
   add(s.ask_worker_ok?'ok':'err',s.ask_worker_ok?'Worker AI persistent activ':'Worker AI nepornit',
     s.ask_worker_ok?'Task-ul askWorker este pre-alocat din boot (evită eroarea „Memorie insuficientă” la întrebări).':'Stiva task-ului askWorker nu a putut fi alocată la pornire.','main.cpp');
 
-  add(s.cam_ok?'ok':'warn',s.cam_ok?'Cameră OV5640 activă':'Cameră indisponibilă',
-    s.cam_ok?'ISP tuning activ (AWB/AEC/LENC), captură SVGA 800×600. Flip V='+(s.cam_vflip?'DA':'NU')+', Oglindă H='+(s.cam_hmirror?'DA':'NU')+'.':'Verifică cei 14 pini și alimentarea camerei în tabul Pini.','cam.c');
+  const cmLbl=s.cam_mode===1?'Doar la poză (0°C standby)':s.cam_mode===2?'Continuu 10 MHz':'Eco (Standby 0x3008 între cadre)';
+  add(s.cam_ok?'ok':'warn',s.cam_ok?'Cameră OV5640 activă ('+cmLbl+')':'Cameră indisponibilă',
+    s.cam_ok?'Clock 10 MHz + ISP SVGA · Standby 0x3008='+(s.cam_sleeping?'DA (rece)':'NU')+' · Flip V='+(s.cam_vflip?'DA':'NU')+', H='+(s.cam_hmirror?'DA':'NU')+'.':'Verifică cei 14 pini și alimentarea camerei în tabul Pini.','cam.c');
 
   const prOk=!!(s.pres_ok&&(s.pres_frames||0)>0);
-  add(prOk?'ok':'warn',prOk?'Detecție prezență cameră activă':'Detecție prezență fără cadre',
-    prOk?('Cadre decodate: '+(s.pres_frames||0)+' · diff: '+(s.pres_diff||0)+' · stare: '+(s.moving?'Mișcare':s.away?'Plecat (sleepy)':'Prezent (calm)')+'. Timeout somn: 35s.'):'Task-ul presTask nu a decodat încă cadre QQVGA valide (160×120 JPEG).','cam.c');
+  add((s.cam_mode===1||prOk)?'ok':'warn',s.cam_mode===1?'Prezență oprită (mod Doar poză — rece)':prOk?'Detecție prezență cameră activă':'Detecție prezență fără cadre',
+    s.cam_mode===1?'Senzorul OV5640 stă în standby 0x3008 (0°C) și pornește doar la /api/cam sau comenzi Vision.':prOk?('Cadre decodate: '+(s.pres_frames||0)+' · diff: '+(s.pres_diff||0)+' · stare: '+(s.moving?'Mișcare':s.away?'Plecat (sleepy)':'Prezent (calm)')+'. Timeout somn: 35s.'):'Task-ul presTask nu a decodat încă cadre QQVGA valide (160×120 JPEG).','cam.c');
 
   add(s.mic_ok?'ok':'warn',s.mic_ok?'Microfon I2S activ':'Eroare microfon I2S',
     s.mic_ok?'Mod trezire: '+(s.wake_mode===0?'WakeNet „Hi ESP” (Core 1)':s.wake_mode===1?'Buton BOOT':'Mereu ascult')+'.':'Verifică pinii SCK/WS/SD în tabul Pini.','audio.c');
@@ -796,10 +945,10 @@ function renderAudit(s){
   const rBad=[4,5,6,7,9].includes(rr);
   add(rBad?'warn':'ok','Ultimul motiv de reset',(RESETS[rr]||('Cod '+rr))+(s.last_stage?' · Ultima etapă: '+s.last_stage:''),'esp_reset_reason()');
 
-  add((s.has_groq||s.has_gemini)?'ok':'warn','Chei AI în NVS',
-    'Groq: '+(s.has_groq?'salvată':'lipsă')+' · Gemini: '+(s.has_gemini?'salvată':'lipsă')+' · MAC WoL: '+(s.has_mac?'setat':'opțional')+'. (Valorile nu sunt expuse.)','config.c');
+  add((s.has_groq||s.has_gemini)?'ok':'warn','Chei & Model AI activ',
+    'Groq: '+(s.has_groq?'salvată':'lipsă')+' · Gemini: '+(s.has_gemini?'salvată':'lipsă')+' · Provider: '+(s.ai_provider||'auto')+' · Chat: '+(s.ai_model||'auto')+' · Vision: '+(s.vis_model||'auto')+'.','ai.cpp');
 
-  add('info','Licență GNU GPL v3.0','Server HTTP port 80 permanent activ · 16 endpoint-uri înregistrate · pachet complet sursă la /license.','webserver.cpp');
+  add('info','Licență GNU GPL v3.0','Server HTTP port 80 permanent activ · 19 endpoint-uri înregistrate · pachet complet sursă la /license.','webserver.cpp');
 
   const okC=items.filter(x=>x.sev==='ok').length,wC=items.filter(x=>x.sev==='warn').length,eC=items.filter(x=>x.sev==='err').length;
   document.getElementById('aud-sum').textContent=okC+' ok · '+wC+' atenție'+(eC?' · '+eC+' erori':'');
@@ -1085,6 +1234,8 @@ function setOledSub(txt){
 
 poll();setInterval(poll,1500);
 loadCfg();
+fillModelSelects();
+setTimeout(()=>loadModels(false),450);
 </script>
 </body>
 </html>
@@ -1139,6 +1290,15 @@ static esp_err_t onConfig(httpd_req_t *r) {
     "<option value=0" + std::string(c.wake == 0 ? " selected" : "") + ">Wake word \"Hi ESP\"</option>"
     "<option value=1" + std::string(c.wake == 1 ? " selected" : "") + ">Buton BOOT</option>"
     "<option value=2" + std::string(c.wake == 2 ? " selected" : "") + ">Mereu ascult</option></select>"
+    "<label>Cameră OV5640 (răcire)</label><select name=cammode>"
+    "<option value=0" + std::string(c.cam_mode == 0 ? " selected" : "") + ">Eco (Rece · standby 0x3008)</option>"
+    "<option value=1" + std::string(c.cam_mode == 1 ? " selected" : "") + ">Doar la poză (0°C standby permanent)</option>"
+    "<option value=2" + std::string(c.cam_mode == 2 ? " selected" : "") + ">Continuu 10 MHz</option></select>"
+    "<label>Provider AI</label><select name=aiprov>"
+    "<option value=auto" + std::string(strcmp(c.ai_provider, "groq") != 0 && strcmp(c.ai_provider, "gemini") != 0 ? " selected" : "") + ">Auto (Groq &rarr; Gemini)</option>"
+    "<option value=groq" + std::string(strcmp(c.ai_provider, "groq") == 0 ? " selected" : "") + ">Doar Groq</option>"
+    "<option value=gemini" + std::string(strcmp(c.ai_provider, "gemini") == 0 ? " selected" : "") + ">Doar Gemini</option></select>"
+    "<label>Model Chat (gol = auto; schimbare fără restart și în Panou)</label><input name=aimodel value=\"" + htmlEsc(c.ai_model) + "\" placeholder='ex: openai/gpt-oss-120b'>"
     "<label>MAC PC pentru Wake-on-LAN</label><input name=mac value=\"" + htmlEsc(c.mac) + "\" placeholder='aa:bb:cc:dd:ee:ff'>"
     "<details><summary style='margin:6px 0 10px;cursor:pointer;color:#4cc2a1;font-size:13px'>Hardware / Pini (avansat — editați și în tabul Pini)</summary>"
     "<label>Tip OLED</label><select name=sh1106><option value=0" + std::string(c.sh1106 ? "" : " selected") + ">SSD1306</option><option value=1" + std::string(c.sh1106 ? " selected" : "") + ">SH1106</option></select>"
@@ -1167,6 +1327,10 @@ static esp_err_t onConfigJson(httpd_req_t *r) {
   j += "\"has_pass\":" + std::string(c.pass[0] ? "true" : "false") + ",";
   j += "\"has_groq\":" + std::string(c.groq_key[0] ? "true" : "false") + ",";
   j += "\"has_gemini\":" + std::string(c.gemini_key[0] ? "true" : "false") + ",";
+  j += "\"ai_provider\":\"" + jsonEsc(c.ai_provider[0] ? c.ai_provider : "auto") + "\",";
+  j += "\"ai_model\":\"" + jsonEsc(c.ai_model) + "\",";
+  j += "\"vis_model\":\"" + jsonEsc(c.vis_model) + "\",";
+  j += "\"cam_mode\":" + std::to_string(c.cam_mode) + ",";
   j += "\"mac\":\"" + jsonEsc(c.mac) + "\",";
   j += "\"wake\":" + std::to_string(c.wake) + ",";
   j += "\"sh1106\":" + std::to_string(c.sh1106) + ",";
@@ -1207,6 +1371,9 @@ static esp_err_t onSave(httpd_req_t *r) {
   saveKey("geminikey", f["gemini"]);
   if (f.count("mac")) config_set_str("mac", f["mac"].c_str());
   if (f.count("wake")) config_set_int("wake", atoi(f["wake"].c_str()));
+  if (f.count("cammode")) config_set_int("cammode", atoi(f["cammode"].c_str()));
+  if (f.count("aiprov")) config_set_str("aiprov", f["aiprov"].c_str());
+  if (f.count("aimodel")) config_set_str("aimodel", f["aimodel"].c_str());
   if (f.count("sh1106")) config_set_int("sh1106", atoi(f["sh1106"].c_str()));
   if (f.count("mirror")) {
     int nm = atoi(f["mirror"].c_str());
@@ -1276,6 +1443,11 @@ static esp_err_t onStatus(httpd_req_t *r) {
   j += "\"has_groq\":" + std::string(st.has_groq ? "true" : "false") + ",";
   j += "\"has_gemini\":" + std::string(st.has_gemini ? "true" : "false") + ",";
   j += "\"has_mac\":" + std::string(st.has_mac ? "true" : "false") + ",";
+  j += "\"ai_provider\":\"" + jsonEsc(st.ai_provider[0] ? st.ai_provider : "auto") + "\",";
+  j += "\"ai_model\":\"" + jsonEsc(st.ai_model) + "\",";
+  j += "\"vis_model\":\"" + jsonEsc(st.vis_model) + "\",";
+  j += "\"cam_mode\":" + std::to_string(st.cam_mode) + ",";
+  j += "\"cam_sleeping\":" + std::string(st.cam_sleeping ? "true" : "false") + ",";
   j += "\"free_heap\":" + std::to_string(st.free_heap) + ",";
   j += "\"total_heap\":" + std::to_string(st.total_heap) + ",";
   j += "\"min_heap\":" + std::to_string(st.min_heap) + ",";
@@ -1400,6 +1572,64 @@ static esp_err_t onCamFlipPost(httpd_req_t *r) {
   return ESP_OK;
 }
 
+static esp_err_t onModelsGet(httpd_req_t *r) {
+  addCors(r);
+  deskbot_cfg_t c;
+  if (gHooks.get_cfg) gHooks.get_cfg(&c);
+  else config_load(&c);
+  std::string out;
+  if (!ai_list_models(&c, out)) {
+    httpd_resp_set_status(r, "500 Internal Server Error");
+    httpd_resp_set_type(r, "application/json");
+    httpd_resp_sendstr(r, "{\"ok\":false}");
+    return ESP_OK;
+  }
+  httpd_resp_set_type(r, "application/json; charset=utf-8");
+  httpd_resp_set_hdr(r, "Cache-Control", "no-store");
+  httpd_resp_send(r, out.c_str(), out.size());
+  return ESP_OK;
+}
+
+static esp_err_t onModelPost(httpd_req_t *r) {
+  addCors(r);
+  std::string body = readBody(r, 512);
+  std::string prov = getParam(body, "provider");
+  std::string mod  = getParam(body, "model");
+  std::string vis  = getParam(body, "vis_model");
+  if (prov.empty()) prov = "auto";
+  if (gHooks.set_model) {
+    gHooks.set_model(prov.c_str(), mod.c_str(), vis.c_str());
+  } else {
+    config_set_str("aiprov", prov.c_str());
+    config_set_str("aimodel", mod == "auto" ? "" : mod.c_str());
+    config_set_str("vismodel", vis == "auto" ? "" : vis.c_str());
+  }
+  std::string out = "{\"ok\":true,\"provider\":\"" + jsonEsc(prov.c_str()) +
+                    "\",\"model\":\"" + jsonEsc(mod == "auto" ? "" : mod.c_str()) +
+                    "\",\"vis_model\":\"" + jsonEsc(vis == "auto" ? "" : vis.c_str()) + "\"}";
+  httpd_resp_set_type(r, "application/json; charset=utf-8");
+  httpd_resp_send(r, out.c_str(), out.size());
+  return ESP_OK;
+}
+
+static esp_err_t onCamModePost(httpd_req_t *r) {
+  addCors(r);
+  std::string body = readBody(r, 256);
+  int mode = getIntParam(body, "mode", cam_get_mode());
+  if (mode < 0 || mode > 2) mode = 0;
+  if (gHooks.set_cam_mode) {
+    gHooks.set_cam_mode(mode);
+  } else {
+    config_set_int("cammode", mode);
+    cam_set_mode(mode);
+  }
+  char buf[48];
+  snprintf(buf, sizeof(buf), "{\"ok\":true,\"mode\":%d}", mode);
+  httpd_resp_set_type(r, "application/json");
+  httpd_resp_sendstr(r, buf);
+  return ESP_OK;
+}
+
 static esp_err_t onReboot(httpd_req_t *r) {
   addCors(r);
   httpd_resp_set_type(r, "application/json");
@@ -1422,7 +1652,7 @@ bool webserver_start(const deskbot_web_hooks_t *hooks) {
   if (hooks) gHooks = *hooks;
   httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
   hc.server_port = 80;
-  hc.max_uri_handlers = 20;
+  hc.max_uri_handlers = 24;
   hc.stack_size = 10240;
   hc.lru_purge_enable = true;
   hc.uri_match_fn = httpd_uri_match_wildcard;
@@ -1437,6 +1667,8 @@ bool webserver_start(const deskbot_web_hooks_t *hooks) {
   reg("/license", HTTP_GET, onLicense);
   reg("/api/status", HTTP_GET, onStatus);
   reg("/api/config", HTTP_GET, onConfigJson);
+  reg("/api/models", HTTP_GET, onModelsGet);
+  reg("/api/model", HTTP_POST, onModelPost);
   reg("/api/mood", HTTP_POST, onMood);
   reg("/api/say", HTTP_POST, onSay);
   reg("/api/wake", HTTP_POST, onWake);
@@ -1445,6 +1677,7 @@ bool webserver_start(const deskbot_web_hooks_t *hooks) {
   reg("/api/cam", HTTP_GET, onCam);
   reg("/api/cam-flip", HTTP_GET, onCamFlipGet);
   reg("/api/cam-flip", HTTP_POST, onCamFlipPost);
+  reg("/api/cam-mode", HTTP_POST, onCamModePost);
   reg("/api/reboot", HTTP_POST, onReboot);
   reg("/api/*", HTTP_OPTIONS, onOptions);
 

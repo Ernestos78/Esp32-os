@@ -13,11 +13,11 @@ Licență: **GNU GPL v3.0** (`LICENSE`).
   - `0` — Wake word **„Hi ESP”** (ESP-SR WakeNet9 stocat în flash)
   - `1` — Buton **BOOT** (scurt pentru ascultare)
   - `2` — Mereu ascult
-- **Cameră OV5640**: detecție de prezență / urmărire cu privirea și captură poză la cerere (`GET /api/cam`) fără conflict I2C cu ecranul OLED (`I2C_NUM_0` pentru OLED, `PORT1`/SCCB pentru cameră).
-- **AI cu fallback automat Groq → Gemini** (`ai.cpp`):
+- **Cameră OV5640 cu moduri de răcire** (`cam.c`): clock `10 MHz` + standby hardware `0x3008` între cadre în modul **Eco** (implicit), **Doar la poză (0°C)** (standby permanent până la captură) sau **Continuu 10 MHz**, fără conflict I2C cu OLED-ul (`I2C_NUM_0` pentru OLED, `PORT1`/SCCB pentru cameră).
+- **AI cu fallback automat Groq → Gemini & selector live de modele** (`ai.cpp`):
   - **STT (transcriere vocală)**: `whisper-large-v3-turbo` (Groq) → `gemini-3.8-flash` (Gemini)
-  - **Chat**: `openai/gpt-oss-120b` (Groq) → `gemini-3.8-flash` (Gemini)
-  - **Vision**: `qwen/qwen3.8-27b` (Groq) → `gemini-3.8-flash` (Gemini)
+  - **Chat**: implicit `openai/gpt-oss-120b` → `gemini-3.8-flash`, sau **orice model** disponibil pe cheile Groq / Gemini încărcat live din Panou (`GET /api/models`, `POST /api/model`, salvat în NVS fără repornire).
+  - **Vision**: implicit `qwen/qwen3.8-27b` → `gemini-3.8-flash` (sau model Vision ales manual).
   - Cheile API pot fi schimbate oricând din panoul web `/config` (salvate în NVS; `-` șterge cheia).
 - **Comenzi locale rapide**: `care e IP?`, `cât e ceasul?`, `trezește PC` (Wake-on-LAN), `ce vezi?`, `citește asta`.
 - **Server web permanent pe portul 80 (mobile-friendly)** + **mDNS** (`espressif/mdns`):
@@ -31,16 +31,19 @@ Licență: **GNU GPL v3.0** (`LICENSE`).
 
 | Rută | Metodă | Descriere |
 | --- | --- | --- |
-| `/` | `GET` | Panou web responsive (previzualizare OLED, expresii, text, chat AI, cameră) |
-| `/config` | `GET` | Configurare WiFi, chei Groq / Gemini, mod microfon, MAC WoL și pini NVS |
+| `/` | `GET` | Panou web responsive (previzualizare OLED, expresii, chat AI, selector modele, cameră & moduri răcire) |
+| `/config` | `GET` | Configurare WiFi, chei Groq / Gemini, provider/model AI, mod cameră, microfon, MAC WoL și pini NVS |
 | `/save` | `POST` | Salvează setările în NVS și repornește robotul |
-| `/api/status` | `GET` | Stare JSON (`ip`, `mdns`, `ssid`, `rssi`, `mood`, `subtitle`, heap/PSRAM, uptime) |
+| `/api/status` | `GET` | Stare JSON (`ip`, `mdns`, `ssid`, `rssi`, `mood`, `ai_model`, `cam_mode`, heap/PSRAM, uptime) |
+| `/api/models` | `GET` | Listează live toate modelele disponibile pe cheile Groq & Gemini salvate |
+| `/api/model` | `POST` | Schimbă instant în NVS și RAM provider-ul și modelele Chat / Vision fără repornire |
 | `/api/mood` | `POST` | Schimbă expresia ochilor (`{"mood":"happy"}`) |
 | `/api/say` | `POST` | Afișează text pe OLED (`{"text":"Salut!","mood":"happy"}`) |
 | `/api/chat` | `POST` | Trimite o comandă locală sau întrebare AI (`{"message":"..."}`) |
 | `/api/wake` | `POST` | Declanșează ascultarea microfonului |
 | `/api/show-ip` | `POST` | Afișează IP-ul și `deskbot.local` pe ecranul OLED |
 | `/api/cam` | `GET` | Captură JPEG live de la camera OV5640 |
+| `/api/cam-mode` | `POST` | Schimbă modul de putere/răcire cameră (`0` Eco, `1` Doar poză 0°C, `2` Continuu 10MHz) |
 | `/license` | `GET` | Notă licență GNU GPL v3.0 |
 
 ---

@@ -44,6 +44,11 @@ typedef struct {
   bool has_groq;
   bool has_gemini;
   bool has_mac;
+  char ai_provider[16];
+  char ai_model[64];
+  char vis_model[64];
+  int cam_mode;
+  bool cam_sleeping;
 } deskbot_web_status_t;
 
 typedef struct {
@@ -53,6 +58,9 @@ typedef struct {
   void (*trigger_wake)(void);
   void (*trigger_show_ip)(void);
   void (*queue_chat)(const char *message);
+  void (*get_cfg)(deskbot_cfg_t *out);
+  void (*set_model)(const char *provider, const char *model, const char *vis_model);
+  void (*set_cam_mode)(int mode);
 } deskbot_web_hooks_t;
 
 bool webserver_start(const deskbot_web_hooks_t *hooks);

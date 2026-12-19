@@ -15,12 +15,23 @@ static bool ok = false;
 static bool camMirror = false;
 static bool camVFlip = false;
 static bool camHMirror = false;
+static volatile int camMode = 0; // 0=Eco (duty-cycle standby), 1=Doar la poza (0C standby), 2=Continuu (10MHz)
+static volatile bool camSleeping = false;
 static SemaphoreHandle_t camMtx = NULL;
 static portMUX_TYPE presSpin = portMUX_INITIALIZER_UNLOCKED;
 static deskbot_presence_t pres = {0};
 static int64_t lastMoveUs = 0;
 static bool wasAway = false;
 static volatile bool presPaused = false;
+
+static void sensor_sleep_locked(sensor_t *sn, bool sleep) {
+  if (!sn || !sn->set_reg) return;
+  // OV5640 / OV3660 register 0x3008 bit 6 (0x40) = software power down (<1mA, pastreaza registrii SCCB)
+  if (sn->id.PID == 0x5640 || sn->id.PID == 0x3660) {
+    sn->set_reg(sn, 0x3008, 0x40, sleep ? 0x40 : 0x00);
+    camSleeping = sleep;
+  }
+}
 
 static void apply_sensor_flip(sensor_t *sn) {
   if (!sn) return;
@@ -87,7 +98,7 @@ bool deskbot_cam_init(const char *pins) {
   c.pin_vsync = p[11];
   c.pin_href = p[12];
   c.pin_pclk = p[13];
-  c.xclk_freq_hz = 20000000;
+  c.xclk_freq_hz = 10000000; // 10 MHz in loc de 20 MHz -> reduce drastic incalzirea OV5640
   c.ledc_timer = LEDC_TIMER_0;
   c.ledc_channel = LEDC_CHANNEL_0;
   c.pixel_format = PIXFORMAT_JPEG;
@@ -109,7 +120,7 @@ bool deskbot_cam_init(const char *pins) {
   }
   camMtx = xSemaphoreCreateMutex();
   ok = true;
-  ESP_LOGI(TAG, "Camera OK (OV5640 ISP tuning activ)");
+  ESP_LOGI(TAG, "Camera OK (OV5640 10 MHz + software standby 0x3008)");
   return true;
 }
 
@@ -120,6 +131,7 @@ bool cam_photo(uint8_t **jpg, size_t *len) {
   xSemaphoreTake(camMtx, portMAX_DELAY);
   sensor_t *sn = esp_camera_sensor_get();
   if (sn) {
+    if (camSleeping) sensor_sleep_locked(sn, false);
     if (sn->set_framesize) sn->set_framesize(sn, FRAMESIZE_SVGA);
     if (sn->set_quality) sn->set_quality(sn, 12);
     apply_sensor_flip(sn);
@@ -145,9 +157,13 @@ bool cam_photo(uint8_t **jpg, size_t *len) {
     if (sn->set_framesize) sn->set_framesize(sn, FRAMESIZE_QQVGA);
     if (sn->set_quality) sn->set_quality(sn, 12);
     apply_sensor_flip(sn);
-    for (int i = 0; i < 2; i++) {
-      camera_fb_t *d = esp_camera_fb_get();
-      if (d) esp_camera_fb_return(d);
+    if (camMode != 2) {
+      sensor_sleep_locked(sn, true);
+    } else {
+      for (int i = 0; i < 2; i++) {
+        camera_fb_t *d = esp_camera_fb_get();
+        if (d) esp_camera_fb_return(d);
+      }
     }
   }
   xSemaphoreGive(camMtx);
@@ -170,14 +186,62 @@ static void presTask(void *arg) {
   uint32_t decFail = 0;
 
   for (;;) {
-    vTaskDelay(pdMS_TO_TICKS(220));
-    if (!ok || presPaused) continue;
-    if (xSemaphoreTake(camMtx, pdMS_TO_TICKS(50)) != pdTRUE) continue;
+    int mode = camMode;
+    if (!ok || presPaused) {
+      if (ok && presPaused && !camSleeping && camMtx && xSemaphoreTake(camMtx, pdMS_TO_TICKS(50)) == pdTRUE) {
+        sensor_sleep_locked(esp_camera_sensor_get(), true);
+        xSemaphoreGive(camMtx);
+      }
+      vTaskDelay(pdMS_TO_TICKS(250));
+      continue;
+    }
+
+    if (mode == 1) {
+      if (!camSleeping && camMtx && xSemaphoreTake(camMtx, pdMS_TO_TICKS(100)) == pdTRUE) {
+        sensor_sleep_locked(esp_camera_sensor_get(), true);
+        xSemaphoreGive(camMtx);
+      }
+      taskENTER_CRITICAL(&presSpin);
+      pres.ok = true;
+      pres.moving = false;
+      pres.away = false;
+      pres.mode = 1;
+      pres.sleeping = camSleeping;
+      taskEXIT_CRITICAL(&presSpin);
+      vTaskDelay(pdMS_TO_TICKS(350));
+      continue;
+    }
+
+    if (mode == 0) {
+      // Mod Eco (Rece): doarme in standby hardware 0x3008 intre verificari (~5% duty-cycle)
+      for (int s = 0; s < 12; s++) {
+        vTaskDelay(pdMS_TO_TICKS(200));
+        if (camMode != 0 || presPaused || !ok) break;
+      }
+      if (camMode != 0 || presPaused || !ok) continue;
+    } else {
+      // Mod Continuu (10 MHz)
+      vTaskDelay(pdMS_TO_TICKS(450));
+      if (camMode != 2 || presPaused || !ok) continue;
+    }
+
+    if (xSemaphoreTake(camMtx, pdMS_TO_TICKS(80)) != pdTRUE) continue;
+    sensor_t *sn = esp_camera_sensor_get();
+    if (camSleeping && sn) {
+      sensor_sleep_locked(sn, false);
+      vTaskDelay(pdMS_TO_TICKS(110));
+      camera_fb_t *stale = esp_camera_fb_get();
+      if (stale) esp_camera_fb_return(stale);
+    }
     camera_fb_t *fb = esp_camera_fb_get();
     bool validSize = (fb != NULL && fb->format == PIXFORMAT_JPEG && fb->width == 160 && fb->height == 120 && fb->len > 0);
     bool dec = validSize && fmt2rgb888(fb->buf, fb->len, PIXFORMAT_JPEG, rgb);
     if (fb) esp_camera_fb_return(fb);
+    if (camMode != 2 && sn) {
+      sensor_sleep_locked(sn, true);
+    }
     xSemaphoreGive(camMtx);
+
     if (!dec) {
       if (validSize && ++decFail % 20 == 1) {
         ESP_LOGW(TAG, "fmt2rgb888 esuat (%u)", (unsigned)decFail);
@@ -213,6 +277,8 @@ static void presTask(void *arg) {
     pres.ok = true;
     pres.diff = diffCnt;
     pres.frames = frameCnt;
+    pres.mode = camMode;
+    pres.sleeping = camSleeping;
     if (realMove) {
       float nx = sumX / (float)diffCnt;
       if (camMirror && !camHMirror) nx = -nx;
@@ -243,7 +309,10 @@ void cam_set_flip(bool vflip, bool hmirror) {
   camMirror = hmirror;
   if (ok && camMtx && xSemaphoreTake(camMtx, pdMS_TO_TICKS(500)) == pdTRUE) {
     sensor_t *sn = esp_camera_sensor_get();
+    bool wasSleep = camSleeping;
+    if (wasSleep) sensor_sleep_locked(sn, false);
     apply_sensor_flip(sn);
+    if (wasSleep) sensor_sleep_locked(sn, true);
     xSemaphoreGive(camMtx);
   }
 }
@@ -252,6 +321,32 @@ void cam_get_flip(bool *vflip, bool *hmirror) {
   if (vflip) *vflip = camVFlip;
   if (hmirror) *hmirror = camHMirror;
 }
+
+void cam_set_mode(int mode) {
+  if (mode < 0 || mode > 2) mode = 0;
+  camMode = mode;
+  if (ok && camMtx && xSemaphoreTake(camMtx, pdMS_TO_TICKS(400)) == pdTRUE) {
+    sensor_t *sn = esp_camera_sensor_get();
+    if (mode == 2) {
+      if (camSleeping) sensor_sleep_locked(sn, false);
+    } else {
+      sensor_sleep_locked(sn, true);
+    }
+    xSemaphoreGive(camMtx);
+  }
+  taskENTER_CRITICAL(&presSpin);
+  pres.mode = camMode;
+  pres.sleeping = camSleeping;
+  if (mode == 1) {
+    pres.moving = false;
+    pres.away = false;
+  }
+  taskEXIT_CRITICAL(&presSpin);
+  ESP_LOGI(TAG, "Camera mode -> %d (%s)", camMode,
+           camMode == 1 ? "Doar la poza (0C standby)" : camMode == 2 ? "Continuu 10MHz" : "Eco (Rece standby)");
+}
+
+int cam_get_mode(void) { return camMode; }
 
 void cam_pause_presence(bool paused) { presPaused = paused; }
 
@@ -267,6 +362,8 @@ void cam_start_presence(bool mirror) {
 deskbot_presence_t cam_presence(void) {
   taskENTER_CRITICAL(&presSpin);
   deskbot_presence_t p = pres;
+  p.mode = camMode;
+  p.sleeping = camSleeping;
   pres.arrived = false;
   taskEXIT_CRITICAL(&presSpin);
   return p;

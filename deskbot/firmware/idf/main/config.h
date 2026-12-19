@@ -30,11 +30,15 @@ typedef struct {
   char cam_pins[CFG_PINS_MAX];
   char low_pins[CFG_PINS_MAX];
   char high_pins[CFG_PINS_MAX];
+  char ai_provider[16];
+  char ai_model[64];
+  char vis_model[64];
   int sda, scl;
   int sck, ws, sd;
   int wake;
   int sh1106;
   int mirror;
+  int cam_mode;
 } deskbot_cfg_t;
 
 void config_load(deskbot_cfg_t *out);

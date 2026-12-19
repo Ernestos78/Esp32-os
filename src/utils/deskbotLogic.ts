@@ -391,7 +391,7 @@ export function buildPatchAudit(files: BundleFile[]): AuditFinding[] {
       severity: 'pass',
       title: 'Header-ul eyes.h inclus direct pentru compilare',
       file: 'deskbot/firmware/idf/main/eyes.h',
-      detail: 'Motorul de ochi expresivi (9 expresii, clipit, privire, mod compact pentru subtitrări, indicator ascultare) este inclus complet în pachet — nu mai trebuie copiat separat.',
+      detail: 'Motorul de ochi expresivi (15 expresii, clipit, privire, mod compact pentru subtitrări, indicator ascultare) este inclus complet în pachet — nu mai trebuie copiat separat.',
     });
   }
 
@@ -453,13 +453,23 @@ export function buildPatchAudit(files: BundleFile[]): AuditFinding[] {
 
   // 6. Check Gemini model consistency between firmware and server
   const aiCpp = byPath.get('deskbot/firmware/idf/main/ai.cpp') || '';
+  const camC = byPath.get('deskbot/firmware/idf/main/cam.c') || '';
   if (aiCpp.includes('api.groq.com') && aiCpp.includes('generativelanguage.googleapis.com')) {
     findings.push({
       id: 'ai-fallback',
       severity: 'pass',
-      title: 'Lanț STT / Chat / Vision cu rezervă Groq → Gemini',
+      title: 'Selector live modele AI & fallback Groq → Gemini',
       file: 'deskbot/firmware/idf/main/ai.cpp',
-      detail: 'Cererile încearcă primar Groq (whisper-large-v3-turbo, openai/gpt-oss-120b, qwen/qwen3.8-27b) și trec automat pe Gemini (gemini-3.8-flash / gemini-3.5-flash-lite) dacă lipsește cheia sau apare o eroare.',
+      detail: 'Listează live toate modelele din conturile Groq & Gemini (/api/models) și permite comutarea instant fără repornire (/api/model), cu fallback automat Groq → Gemini.',
+    });
+  }
+  if (camC.includes('0x3008') && camC.includes('10000000')) {
+    findings.push({
+      id: 'cam-cool',
+      severity: 'pass',
+      title: 'Răcire cameră OV5640 activă (10 MHz + standby 0x3008)',
+      file: 'deskbot/firmware/idf/main/cam.c',
+      detail: 'Mod Eco (duty-cycle ~5% cu standby între verificări), Doar la poză (0°C standby permanent) sau Continuu 10 MHz.',
     });
   }
 

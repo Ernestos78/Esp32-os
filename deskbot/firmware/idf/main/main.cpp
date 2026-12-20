@@ -52,6 +52,9 @@ static int64_t subT = 0;
 static bool subOn = false;
 static int64_t greetUntil = 0;
 static int64_t waveCooldown = 0;
+static int64_t nextIdleExprAt = 0;
+static int64_t idleExprUntil = 0;
+static std::string idleExpr = "";
 static std::string activeFace = "neutral";
 static bool gCamReady = false;
 static bool gMicReady = false;
@@ -232,6 +235,67 @@ static bool handleLocalCmd(const std::string &heard, std::string &outText, std::
                   n.find("ce este asta") != std::string::npos || n.find("ce i asta") != std::string::npos ||
                   n.find("what is this") != std::string::npos || n.find("what do you see") != std::string::npos;
   bool isRead   = n.find("citeste asta") != std::string::npos || n.find("read this") != std::string::npos;
+
+  // Explicit facial-expression commands (visual-only reactions, no AI round-trip).
+  struct MoodCmd { const char *keys[4]; const char *mood; };
+  static const MoodCmd kMoodCmds[] = {
+    {{"arata ca esti suparat", "fii suparat", "estii suparat", "be angry"},        "angry"},
+    {{"fa pe fericit", "zambeste", "rade", "be happy"},                            "happy"},
+    {{"fa trist", "estii trist", "sunt tristi", "be sad"},                         "sad"},
+    {{"trimite dragoste", "te iubesc", "fa iubire", "love me"},                    "love"},
+    {{"clipeste din ochi", "fa wink", "wink"},                                     "wink"},
+    {{"ochi surprinsi", "surprinde ma", "act surprised", "be surprised"},          "surprised"},
+    {{"fa pe cool", "portocale", "smecher", "look cool"},                           "cool"},
+    {{"ameteste", "invarteste ochii", "dizzy"},                                    "dizzy"},
+    {{"rusineaza te", "fi rusinat", "be shy"},                                     "shy"},
+    {{"entuziasmeaza te", "excita te", "be excited"},                              "excited"},
+    {{"fa petrecere", "party time", "distreaza te"},                               "party"},
+    {{"mod cyber", "scanereaza", "cyber mode"},                                    "cyber"},
+    {{"adormi", "fa somn", "sleepy mode"},                                         "sleepy"},
+    {{"gandeste tare", "think hard"},                                              "think"},
+  };
+  for (const MoodCmd &mc : kMoodCmds) {
+    for (const char *k : mc.keys) {
+      if (!k) continue;
+      if (n.find(k) != std::string::npos) {
+        outMood = mc.mood;
+        outText = "";  // pure visual reaction, no subtitle needed
+        return true;
+      }
+    }
+  }
+
+  // Vision quality self-test: capture a frame and report exposure/gain telemetry.
+  if (n.find("test camera") != std::string::npos || n.find("verifica camera") != std::string::npos ||
+      n.find("camera ok") != std::string::npos) {
+    if (!cam_ok()) { outText = "Nu am camera."; outMood = "sad"; return true; }
+    uint8_t *jpg = nullptr; size_t len = 0;
+    setStage("CAM_PHOTO");
+    if (!cam_photo(&jpg, &len)) { outText = "Poza a esuat."; outMood = "sad"; return true; }
+    free(jpg);
+    deskbot_presence_t pr = cam_presence();
+    char buf[64];
+    snprintf(buf, sizeof(buf), "Camera OK. JPEG %u KB, mod %d.", (unsigned)(len / 1024), pr.mode);
+    outText = buf; outMood = "happy";
+    return true;
+  }
+
+  // Sleep reminder: long continuous presence on the desk.
+  if (n.find("am lucrat mult") != std::string::npos || n.find("de cat cuanto lucrez") != std::string::npos ||
+      n.find("how long have i worked") != std::string::npos) {
+    unsigned long mins = (unsigned long)(nowMs() / 60000);
+    char buf[64];
+    if (mins >= 45) {
+      snprintf(buf, sizeof(buf), "Sesiune de ~%lu min. Ia o pauza!", mins);
+      outMood = "sleepy";
+    } else {
+      snprintf(buf, sizeof(buf), "Lucrezi de %lu min. inca e bine.", mins);
+      outMood = "cool";
+    }
+    outText = buf;
+    return true;
+  }
+
   if (isVision || isRead) {
     if (!cam_ok()) { outText = "Nu am camera."; outMood = "sad"; return true; }
     uint8_t *jpg = nullptr; size_t len = 0;
@@ -678,6 +742,22 @@ extern "C" void app_main(void) {
       if (askBusy) face = "think";
       else if (now < greetUntil) face = "happy";
       else if (pr.away && face == "neutral") face = "sleepy";
+
+      // Idle micro-behaviors: when nothing is happening for a while, the robot
+      // spontaneously shows short-lived personality expressions. The scheduler
+      // only runs on neutral idle faces so it never overrides an AI mood,
+      // a greeting or the sleepy-away state.
+      const bool idleCalm = !askBusy && now >= greetUntil && !pr.away && face == "neutral";
+      if (idleCalm && now >= nextIdleExprAt) {
+        static const char *kIdleExprs[] = {"wink", "cool", "excited", "shy", "dizzy", "cyber", "party"};
+        uint32_t pick = (uint32_t)(now ^ (uint32_t)esp_timer_get_time());
+        idleExpr = kIdleExprs[pick % (sizeof(kIdleExprs) / sizeof(kIdleExprs[0]))];
+        idleExprUntil = now + 1800 + (int64_t)(pick % 1800u);   // 1.8 s .. 3.6 s show
+        nextIdleExprAt = idleExprUntil + 15000 + (int64_t)((pick >> 8) % 20000u); // 16.5 s .. 36.5 s later
+      }
+      if (!idleCalm || now >= idleExprUntil) idleExpr.clear();
+      if (face == "neutral" && !idleExpr.empty()) face = idleExpr;
+
       if (stateMux && xSemaphoreTake(stateMux, 0) == pdTRUE) {
         activeFace = face;
         xSemaphoreGive(stateMux);

@@ -30,7 +30,9 @@ static const char *GEM_MODEL_LITE       = "gemini-3.5-flash-lite";
 
 static const char *SYS_PROMPT =
   "Esti un robot mic de birou, prietenos. Raspunde in romana, in maximum doua propozitii scurte, "
-  "fara emoji si fara liste. Incepe raspunsul cu una din etichetele [happy] [neutral] [think] [sad].";
+  "fara emoji si fara liste. Nu ai difuzor: exprima tonul doar vizual, prin expresia fetei. "
+  "Incepe raspunsul cu una din etichetele [happy] [neutral] [think] [sad] [angry] [sleepy] [love] "
+  "[surprised] [wink] [cool] [dizzy] [shy] [excited] [party] [cyber].";
 
 static std::vector<std::pair<std::string, std::string>> hist;
 
@@ -404,7 +406,7 @@ bool ai_vision(const deskbot_cfg_t *c, const uint8_t *jpg, size_t len, const std
   cJSON *content = cJSON_AddArrayToObject(u, "content");
   cJSON *p1 = cJSON_CreateObject();
   cJSON_AddStringToObject(p1, "type", "text");
-  std::string q = question + " Raspunde in romana in 1-2 propozitii scurte si incepe cu [happy] [neutral] [think] sau [sad].";
+  std::string q = question + " Raspunde in romana in 1-2 propozitii scurte si incepe cu [happy] [neutral] [think] [sad] [surprised] [cool] [excited] sau [cyber].";
   cJSON_AddStringToObject(p1, "text", q.c_str());
   cJSON_AddItemToArray(content, p1);
   cJSON *p2 = cJSON_CreateObject();

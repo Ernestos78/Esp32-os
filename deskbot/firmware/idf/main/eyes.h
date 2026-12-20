@@ -16,7 +16,13 @@ enum class Expr : uint8_t {
   SLEEPY,
   LOVE,
   SURPRISED,
-  WINK
+  WINK,
+  COOL,
+  DIZZY,
+  SHY,
+  EXCITED,
+  PARTY,
+  CYBER
 };
 
 inline Expr exprFromName(const char *name) {
@@ -29,6 +35,12 @@ inline Expr exprFromName(const char *name) {
   if (strcasecmp(name, "love") == 0)      return Expr::LOVE;
   if (strcasecmp(name, "surprised") == 0) return Expr::SURPRISED;
   if (strcasecmp(name, "wink") == 0)      return Expr::WINK;
+  if (strcasecmp(name, "cool") == 0)      return Expr::COOL;
+  if (strcasecmp(name, "dizzy") == 0)     return Expr::DIZZY;
+  if (strcasecmp(name, "shy") == 0)       return Expr::SHY;
+  if (strcasecmp(name, "excited") == 0)   return Expr::EXCITED;
+  if (strcasecmp(name, "party") == 0)     return Expr::PARTY;
+  if (strcasecmp(name, "cyber") == 0)     return Expr::CYBER;
   return Expr::NEUTRAL;
 }
 
@@ -42,8 +54,17 @@ public:
 
   void setExpression(Expr e) {
     if (e != expr_) {
+      bool wasAnim = isAnimated(expr_);
       expr_ = e;
-      if (e == Expr::HAPPY) bounce_ = 1.0f;
+      // Entry "pop" animations: a single bounded hop on the Y axis.
+      if (e == Expr::HAPPY || e == Expr::EXCITED || e == Expr::PARTY) bounce_ = 1.0f;
+      // Leaving an expression with forced gaze (dizzy/shy): hand the eyes back
+      // to the presence/idle system immediately instead of snapping from the
+      // last forced pose back to center.
+      if (wasAnim && !isAnimated(e)) {
+        nextSaccade_ = lastNow_;
+        gazeReqUntil_ = 0u;
+      }
     }
   }
 
@@ -97,9 +118,19 @@ public:
     cur_.mouthC += (tgt_.mouthC - cur_.mouthC) * k;
     cur_.mouthO += (tgt_.mouthO - cur_.mouthO) * k;
 
-    // Gaze target (camera presence or idle saccade or think look-up)
+    // Gaze target (camera presence, think look-up, expression overrides or idle saccade)
+    const float tSecGlobal = (float)nowMs * 0.001f;
     float tx = 0.0f, ty = 0.0f;
-    if (nowMs < gazeReqUntil_) {
+    if (expr_ == Expr::DIZZY) {
+      // Spiral pursuit: gaze traces a circle, faster while dizzy.
+      float a = tSecGlobal * 5.2f;
+      tx = cosf(a) * 0.9f;
+      ty = sinf(a) * 0.45f;
+    } else if (expr_ == Expr::SHY) {
+      // Shy eyes peek away from the camera and down.
+      tx = -0.85f;
+      ty = 0.75f;
+    } else if (nowMs < gazeReqUntil_) {
       tx = gazeReqX_;
       ty = gazeReqY_;
     } else if (expr_ == Expr::THINK) {
@@ -155,6 +186,12 @@ public:
       shakeX = sinf(tSec * 36.0f) * 5.0f;
     } else if (expr_ == Expr::ANGRY) {
       shakeX = ((int)(rng() % 3u) - 1) * 0.7f;
+    } else if (expr_ == Expr::DIZZY) {
+      // Slow drunken sway while dizzy.
+      shakeX = sinf(tSec * 3.4f) * 2.2f;
+    } else if (expr_ == Expr::EXCITED) {
+      // Fast nervous jitter while excited.
+      shakeX = sinf(tSec * 22.0f) * 1.2f;
     }
     float bounceY = bounce_ > 0.0f ? -sinf(bounce_ * 3.14159f) * 2.5f : 0.0f;
 
@@ -205,6 +242,71 @@ public:
         int sy = y + h / 4 - (int)lroundf(gazeY_ * 1.5f);
         g_.rbox(sx, sy, 4, 4, 1);
       }
+
+      const bool anim = !compact_;
+
+      switch (expr_) {
+        case Expr::COOL: {
+          // Sunglasses: solid dark bar across both eyes with two bright glare slashes.
+          g_.color(1);
+          int by = cy - h / 4;
+          g_.box(cx - w / 2 - 3, by, w + 6, std::max(4, h / 2));
+          g_.color(0);
+          int off = anim ? (int)(sinf(tSec * 1.7f + i * 2.0f) * 2.0f) : 0;
+          g_.line(cx - 4 + off, by + 1, cx - 1 + off, by + 2);
+          g_.line(cx + off, by + 1, cx + 3 + off, by + 2);
+          break;
+        }
+        case Expr::DIZZY: {
+          if (!anim) break;
+          // Rotating spiral pupil in each eye, counter-rotated L/R.
+          g_.color(0);
+          float dir = (i == 0) ? 1.0f : -1.0f;
+          float base = tSec * 4.0f * dir;
+          for (float th = 0.0f; th < 6.0f * 3.14159f; th += 0.28f) {
+            float rr = 0.55f * th;
+            int pxp = cx + (int)lroundf(cosf(th + base) * rr);
+            int pyp = cy + (int)lroundf(sinf(th + base) * rr * 0.75f);
+            g_.px(pxp, pyp);
+            g_.px(pxp + 1, pyp);
+          }
+          break;
+        }
+        case Expr::SHY: {
+          // Lower-lash dots ("peeking" eyelids) under the eyes.
+          g_.color(0);
+          for (int k = -1; k <= 1; k++) g_.px(cx + k * 4, y + h - 1);
+          break;
+        }
+        case Expr::CYBER: {
+          if (!anim) break;
+          // Scantron: a bright line sweeping up and down inside each eye block.
+          int span = std::max(1, h - 2);
+          float ph = 0.5f + 0.5f * sinf(tSec * 3.0f + i * 0.9f);
+          int sy2 = y + 1 + (int)(ph * (float)(span - 2));
+          g_.color(0);
+          g_.box(x + 1, sy2, w - 2, 2);
+          break;
+        }
+        case Expr::PARTY: {
+          if (!anim) break;
+          // Strobe: alternate eyes invert every ~120 ms, plus confetti pixels.
+          uint32_t phase = (lastNow_ / 120u) & 3u;
+          if (phase == (uint32_t)i) {
+            g_.color(0);
+            g_.rbox(x, y, w, h, r);
+          }
+          uint32_t cell = rng() % 26u;
+          int fx = 6 + (int)(cell * 5u) % 116;
+          int fy = 2 + (int)((cell * 13u + lastNow_ / 90u) % 12u);
+          g_.color((int)((lastNow_ / 60u) & 1u));
+          g_.px(fx, fy);
+          g_.px(fx + 2, fy + 3);
+          break;
+        }
+        default:
+          break;
+      }
     }
 
     // Subtle mouth when not showing subtitles
@@ -241,6 +343,12 @@ private:
     EyeP eye[2];
     float mouthW, mouthC, mouthO;
   };
+
+  // Expressions that force the gaze or add per-frame overlays in render().
+  static bool isAnimated(Expr e) {
+    return e == Expr::DIZZY || e == Expr::SHY || e == Expr::COOL ||
+           e == Expr::CYBER || e == Expr::PARTY;
+  }
 
   uint32_t rng() {
     seed_ = seed_ * 1664525u + 1013904223u;
@@ -298,6 +406,37 @@ private:
         p.eye[0] = {21.0f, 26.0f, 8.0f,  0.18f, 0.50f, 0.0f, 1.0f,  0.0f};
         p.eye[1] = {27.0f, 36.0f, 10.0f, 0.0f,  0.0f,  0.0f, -2.0f, 0.0f};
         p.mouthW = 9.0f; p.mouthC = -0.10f;
+        break;
+      case Expr::COOL:
+        // Half-lidded relaxed eyes under the sunglasses bar (drawn in render()).
+        p.eye[0] = p.eye[1] = {30.0f, 26.0f, 4.0f, 0.10f, 0.0f, 0.0f, 0.0f, 0.0f};
+        p.mouthW = 14.0f; p.mouthC = 0.35f;
+        break;
+      case Expr::DIZZY:
+        // Uneven wide eyes; rotating spirals + sway are animated in tick()/render().
+        p.eye[0] = {26.0f, 34.0f, 10.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f};
+        p.eye[1] = {23.0f, 30.0f, 9.0f,  0.0f, 0.0f, 0.0f, 2.0f,  0.0f};
+        p.mouthW = 12.0f; p.mouthC = -0.55f;
+        break;
+      case Expr::SHY:
+        // Small downcast eyes with strong happy cheeks ("blush"); lashes drawn in render().
+        p.eye[0] = p.eye[1] = {20.0f, 24.0f, 9.0f, 0.12f, -0.30f, 0.85f, 4.0f, 0.0f};
+        p.mouthW = 8.0f; p.mouthC = 0.30f;
+        break;
+      case Expr::EXCITED:
+        // Big sparkling eyes, open smile; jitter + hop are animated.
+        p.eye[0] = p.eye[1] = {29.0f, 40.0f, 13.0f, 0.0f, 0.0f, 0.30f, -1.0f, 0.0f};
+        p.mouthW = 18.0f; p.mouthC = 1.0f; p.mouthO = 0.45f;
+        break;
+      case Expr::PARTY:
+        // Squinting joy arcs; strobe/confetti are animated in render().
+        p.eye[0] = p.eye[1] = {27.0f, 26.0f, 11.0f, 0.0f, 0.0f, 0.55f, -1.0f, 0.0f};
+        p.mouthW = 20.0f; p.mouthC = 1.0f; p.mouthO = 0.30f;
+        break;
+      case Expr::CYBER:
+        // Narrow focused rectangles; scan sweep is animated in render().
+        p.eye[0] = p.eye[1] = {30.0f, 22.0f, 2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+        p.mouthW = 16.0f; p.mouthC = 0.0f;
         break;
       case Expr::NEUTRAL:
       default:

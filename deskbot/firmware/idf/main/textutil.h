@@ -82,7 +82,8 @@ inline void parse_mood_reply(const std::string &raw, std::string &mood, std::str
     if (e != std::string::npos && e > 1 && e < 12) {
       std::string tag = norm_text(text.substr(1, e - 1));
       if (tag == "happy" || tag == "sad" || tag == "think" || tag == "neutral" ||
-          tag == "angry" || tag == "sleepy" || tag == "love" || tag == "surprised" || tag == "wink") {
+          tag == "angry" || tag == "sleepy" || tag == "love" || tag == "surprised" || tag == "wink" ||
+          tag == "cool" || tag == "dizzy" || tag == "shy" || tag == "excited" || tag == "party" || tag == "cyber") {
         mood = tag;
       }
       text = text.substr(e + 1);

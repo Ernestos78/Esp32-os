@@ -628,7 +628,7 @@ footer a{color:var(--acc);text-decoration:none}
 </footer>
 
 <script>
-const MOODS=[['neutral','Neutru'],['happy','Vesel'],['sad','Trist'],['think','Gândește'],['angry','Furios'],['sleepy','Somnoros'],['love','Îndrăgostit'],['surprised','Mirat'],['wink','Clipit']];
+const MOODS=[['neutral','Neutru'],['happy','Vesel'],['sad','Trist'],['think','Gândește'],['angry','Furios'],['sleepy','Somnoros'],['love','Îndrăgostit'],['surprised','Mirat'],['wink','Clipit'],['cool','Șmecher'],['dizzy','Amețit'],['shy','Rușinat'],['excited','Entuziast'],['party','Petrecere'],['cyber','Scanner']];
 const M_LBL=Object.fromEntries(MOODS);
 const CAM_LBL=['XCLK','SIOD','SIOC','D0','D1','D2','D3','D4','D5','D6','D7','VSYNC','HREF','PCLK'];
 const DEF_CAM='15,4,5,11,9,8,10,12,18,17,16,6,7,13';

@@ -231,6 +231,30 @@ async function createServer() {
     }
   });
 
+  app.get('/api/preview-html', (_req, res) => {
+    try {
+      const diskHtmlPath = path.join(__dirname, 'deskbot', 'firmware', 'idf', 'main', 'index.html');
+      const html = fs.existsSync(diskHtmlPath)
+        ? fs.readFileSync(diskHtmlPath, 'utf8')
+        : getPatch().files['deskbot/firmware/idf/main/index.html'] ?? '';
+      if (!html) {
+        res.status(404).type('text/plain').send('Fișierul deskbot/firmware/idf/main/index.html nu există.');
+        return;
+      }
+      // Leave deskbot/firmware/idf/main/index.html untouched on disk/bundle;
+      // only skip the initial same-origin auto-connect in preview so DEMO mode loads cleanly without an OFFLINE error toast.
+      const previewHtml = html.replace(
+        'if(hosted||saved!==null)setTimeout(connect,350);',
+        'if(saved!==null)setTimeout(connect,350);',
+      );
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).send(previewHtml);
+    } catch (err) {
+      res.status(500).type('text/plain').send(err instanceof Error ? err.message : 'Eroare preview HTML.');
+    }
+  });
+
   app.post('/api/deskbot/chat', async (req, res) => {
     const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
     const historyRaw = Array.isArray(req.body?.history) ? req.body.history : [];

@@ -120,8 +120,10 @@ void behavior_tick(behavior_frame_t *out) {
 }
 
 void behavior_trigger_attention(int8_t gx, int8_t gy) {
-    if (gx < -2) gx = -2; if (gx > 2) gx = 2;
-    if (gy < -1) gy = -1; if (gy > 1) gy = 1;
+    if (gx < -2) gx = -2;
+    if (gx > 2) gx = 2;
+    if (gy < -1) gy = -1;
+    if (gy > 1) gy = 1;
     xSemaphoreTake(s_mux, portMAX_DELAY);
     s_gaze_x = gx; s_gaze_y = gy;
     s_attention_until_ms = now_ms() + 2500;

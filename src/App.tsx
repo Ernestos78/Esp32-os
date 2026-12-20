@@ -14,9 +14,10 @@ import { BundleExplorerView } from './components/BundleExplorerView';
 import { AuditView } from './components/AuditView';
 import { FlashingView } from './components/FlashingView';
 
-type ActiveTab = 'simulator' | 'pins' | 'files' | 'audit' | 'flash';
+type ActiveTab = 'preview' | 'simulator' | 'pins' | 'files' | 'audit' | 'flash';
 
 const NAV_ITEMS: Array<{ id: ActiveTab; label: string }> = [
+  { id: 'preview', label: 'Preview HTML' },
   { id: 'simulator', label: 'Simulator' },
   { id: 'pins', label: 'Pini' },
   { id: 'files', label: 'Fișiere' },
@@ -38,7 +39,7 @@ function loadSavedPins(): PinConfigState {
 }
 
 export default function App() {
-  const [tab, setTab] = useState<ActiveTab>('simulator');
+  const [tab, setTab] = useState<ActiveTab>('preview');
   const [pinConfig, setPinConfig] = useState<PinConfigState>(loadSavedPins);
   const [bundle, setBundle] = useState<DeskbotBundle | null>(null);
   const [bundleError, setBundleError] = useState('');
@@ -120,14 +121,14 @@ export default function App() {
           {/* Zone 1: Single text element wordmark */}
           <button
             type="button"
-            onClick={() => handleTabChange('simulator')}
+            onClick={() => handleTabChange('preview')}
             className="text-lg font-bold tracking-tight text-[#eceff3] whitespace-nowrap shrink-0 hover:text-[#4cc2a1] transition-colors"
             style={{ fontFamily: 'var(--font-display)' }}
           >
             Deskbot Studio
           </button>
 
-          {/* Zone 2: 5 concise single-line nav links */}
+          {/* Zone 2: concise single-line nav links */}
           <nav className="hidden md:flex items-center gap-6" aria-label="Navigare principală">
             {NAV_ITEMS.map((item) => {
               const active = tab === item.id;
@@ -185,52 +186,78 @@ export default function App() {
         </nav>
       </header>
 
-      <main className="flex-1 w-full max-w-[1200px] mx-auto px-4 sm:px-6 py-6 sm:py-8">
-        {dlError && (
-          <div role="alert" className="mb-4 rounded-xl border border-[#e06c75]/50 bg-[#211416] px-4 py-3 text-xs text-[#f29aa2] flex items-center justify-between gap-3">
-            <span>{dlError}</span>
-            <button type="button" onClick={() => setDlError('')} className="text-[#eceff3] hover:underline shrink-0">
-              Închide
-            </button>
+      {tab === 'preview' ? (
+        <main className="flex-1 w-full flex flex-col min-h-0">
+          <div className="bg-[#11151a] border-b border-[#262c33] px-4 sm:px-6 h-10 flex items-center justify-between gap-4 text-xs text-[#94a0ad]">
+            <span className="truncate">
+              Preview live: <code className="text-[#eceff3]">deskbot/firmware/idf/main/index.html</code> (mod DEMO interactiv)
+            </span>
+            <a
+              href="/api/preview-html"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[#4cc2a1] hover:underline whitespace-nowrap shrink-0 font-medium"
+            >
+              Deschide pe ecran complet
+            </a>
           </div>
-        )}
-        {tab === 'simulator' && (
-          <SimulatorView pinConfig={pinConfig} events={events} onLogEvent={handleLogEvent} />
-        )}
+          <iframe
+            src="/api/preview-html"
+            title="Deskbot Web UI Preview"
+            className="w-full flex-1 border-0 bg-[#0b0e12]"
+            style={{ minHeight: 'calc(100vh - 6.5rem)' }}
+          />
+        </main>
+      ) : (
+        <main className="flex-1 w-full max-w-[1200px] mx-auto px-4 sm:px-6 py-6 sm:py-8">
+          {dlError && (
+            <div role="alert" className="mb-4 rounded-xl border border-[#e06c75]/50 bg-[#211416] px-4 py-3 text-xs text-[#f29aa2] flex items-center justify-between gap-3">
+              <span>{dlError}</span>
+              <button type="button" onClick={() => setDlError('')} className="text-[#eceff3] hover:underline shrink-0">
+                Închide
+              </button>
+            </div>
+          )}
+          {tab === 'simulator' && (
+            <SimulatorView pinConfig={pinConfig} events={events} onLogEvent={handleLogEvent} />
+          )}
 
-        {tab === 'pins' && (
-          <PinoutConfigView config={pinConfig} onChange={setPinConfig} />
-        )}
+          {tab === 'pins' && (
+            <PinoutConfigView config={pinConfig} onChange={setPinConfig} />
+          )}
 
-        {(tab === 'files' || tab === 'audit' || tab === 'flash') && (
-          <>
-            {bundleError ? (
-              <div className="rounded-2xl border border-[#e06c75]/50 bg-[#211416] p-6 text-sm text-[#f29aa2]">
-                Nu am putut încărca pachetul de fișiere: {bundleError}
-              </div>
-            ) : !bundle ? (
-              <div className="rounded-2xl border border-[#262c33] bg-[#15191e] p-12 text-center text-sm text-[#94a0ad]">
-                Se încarcă fișierele Deskbot...
-              </div>
-            ) : tab === 'files' ? (
-              <BundleExplorerView bundle={bundle} />
-            ) : tab === 'audit' ? (
-              <AuditView bundle={bundle} />
-            ) : (
-              <FlashingView bundle={bundle} />
-            )}
-          </>
-        )}
-      </main>
+          {(tab === 'files' || tab === 'audit' || tab === 'flash') && (
+            <>
+              {bundleError ? (
+                <div className="rounded-2xl border border-[#e06c75]/50 bg-[#211416] p-6 text-sm text-[#f29aa2]">
+                  Nu am putut încărca pachetul de fișiere: {bundleError}
+                </div>
+              ) : !bundle ? (
+                <div className="rounded-2xl border border-[#262c33] bg-[#15191e] p-12 text-center text-sm text-[#94a0ad]">
+                  Se încarcă fișierele Deskbot...
+                </div>
+              ) : tab === 'files' ? (
+                <BundleExplorerView bundle={bundle} />
+              ) : tab === 'audit' ? (
+                <AuditView bundle={bundle} />
+              ) : (
+                <FlashingView bundle={bundle} />
+              )}
+            </>
+          )}
+        </main>
+      )}
 
-      <footer className="border-t border-[#1e242b] py-5">
-        <div className="max-w-[1200px] mx-auto px-4 sm:px-6 flex flex-wrap items-center justify-between gap-2 text-xs text-[#7c8794]">
-          <span>Deskbot ESP-IDF · Licență {bundle?.licenta ?? 'GPL-3.0'} · Server local http://deskbot.local</span>
-          <span className="tabular-nums">
-            {bundle ? `${bundle.totalFiles} fișiere verificate` : 'ESP32-S3 N16R8'}
-          </span>
-        </div>
-      </footer>
+      {tab !== 'preview' && (
+        <footer className="border-t border-[#1e242b] py-5">
+          <div className="max-w-[1200px] mx-auto px-4 sm:px-6 flex flex-wrap items-center justify-between gap-2 text-xs text-[#7c8794]">
+            <span>Deskbot ESP-IDF · Licență {bundle?.licenta ?? 'GPL-3.0'} · Server local http://deskbot.local</span>
+            <span className="tabular-nums">
+              {bundle ? `${bundle.totalFiles} fișiere verificate` : 'ESP32-S3 N16R8'}
+            </span>
+          </div>
+        </footer>
+      )}
     </div>
   );
 }

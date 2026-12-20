@@ -309,6 +309,7 @@ static bool handleLocalCmd(const std::string &heard, std::string &outText, std::
     return true;
   }
 
+  std::string n = norm_text(heard);
   bool isVision = n.find("ce e asta") != std::string::npos || n.find("ce este asta") != std::string::npos ||
                   n.find("ce i asta") != std::string::npos || n.find("what is this") != std::string::npos ||
                   n.find("what do you see") != std::string::npos;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include "config.h"
 
 #ifdef __cplusplus
@@ -52,6 +53,16 @@ typedef struct {
 } deskbot_web_status_t;
 
 typedef struct {
+  float gx;
+  float gy;
+  float scale;
+  float breath;
+  float blink;
+  bool spark;
+  bool compact;
+} deskbot_eyes_cfg_t;
+
+typedef struct {
   void (*get_status)(deskbot_web_status_t *out);
   void (*set_mood)(const char *mood);
   void (*set_subtitle)(const char *text, const char *mood);
@@ -61,6 +72,8 @@ typedef struct {
   void (*get_cfg)(deskbot_cfg_t *out);
   void (*set_model)(const char *provider, const char *model, const char *vis_model);
   void (*set_cam_mode)(int mode);
+  void (*set_eyes)(const deskbot_eyes_cfg_t *cfg);
+  bool (*exec_local)(const char *message, char *out_text, size_t out_cap, char *out_mood, size_t mood_cap);
 } deskbot_web_hooks_t;
 
 bool webserver_start(const deskbot_web_hooks_t *hooks);

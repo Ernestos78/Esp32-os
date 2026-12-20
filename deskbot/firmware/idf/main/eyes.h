@@ -16,7 +16,13 @@ enum class Expr : uint8_t {
   SLEEPY,
   LOVE,
   SURPRISED,
-  WINK
+  WINK,
+  COOL,
+  DIZZY,
+  SHY,
+  EXCITED,
+  PARTY,
+  CYBER
 };
 
 inline Expr exprFromName(const char *name) {
@@ -29,6 +35,12 @@ inline Expr exprFromName(const char *name) {
   if (strcasecmp(name, "love") == 0)      return Expr::LOVE;
   if (strcasecmp(name, "surprised") == 0) return Expr::SURPRISED;
   if (strcasecmp(name, "wink") == 0)      return Expr::WINK;
+  if (strcasecmp(name, "cool") == 0)      return Expr::COOL;
+  if (strcasecmp(name, "dizzy") == 0)     return Expr::DIZZY;
+  if (strcasecmp(name, "shy") == 0)       return Expr::SHY;
+  if (strcasecmp(name, "excited") == 0)   return Expr::EXCITED;
+  if (strcasecmp(name, "party") == 0)     return Expr::PARTY;
+  if (strcasecmp(name, "cyber") == 0)     return Expr::CYBER;
   return Expr::NEUTRAL;
 }
 
@@ -43,12 +55,23 @@ public:
   void setExpression(Expr e) {
     if (e != expr_) {
       expr_ = e;
-      if (e == Expr::HAPPY) bounce_ = 1.0f;
+      if (e == Expr::HAPPY || e == Expr::EXCITED || e == Expr::PARTY) {
+        bounce_ = 1.0f;
+      }
     }
   }
 
   void setCompact(bool compact) { compact_ = compact; }
+  void setUserCompact(bool compact) { userCompact_ = compact; }
   void setListening(bool listen) { listening_ = listen; }
+  void setSparkles(bool on) { spark_ = on; }
+  void setScale(float s) { scale_ = std::max(0.6f, std::min(1.4f, s)); }
+  void setBreathMul(float m) { breathMul_ = std::max(0.0f, std::min(2.5f, m)); }
+  void setBlinkMul(float m) { blinkMul_ = std::max(0.3f, std::min(2.5f, m)); }
+  void setBaseGaze(float x, float y) {
+    baseGX_ = std::max(-1.0f, std::min(1.0f, x));
+    baseGY_ = std::max(-1.0f, std::min(1.0f, y));
+  }
 
   void confused() { confusedUntil_ = lastNow_ + 900u; }
 
@@ -70,8 +93,9 @@ public:
     float dt = (float)dtMs / 1000.0f;
     float k = std::min(1.0f, dt * 11.0f);
 
+    bool comp = compact_ || userCompact_;
     applyTarget(expr_, tgt_);
-    if (compact_) {
+    if (comp) {
       for (int i = 0; i < 2; i++) {
         tgt_.eye[i].w *= 0.80f;
         tgt_.eye[i].h *= 0.70f;
@@ -79,8 +103,12 @@ public:
       }
       tgt_.mouthW = 0.0f;
     }
+    for (int i = 0; i < 2; i++) {
+      tgt_.eye[i].w *= scale_;
+      tgt_.eye[i].h *= scale_;
+    }
 
-    // Smooth pose interpolation
+    // Smooth pose interpolation (1:1 with Studio tickEyes)
     for (int i = 0; i < 2; i++) {
       EyeP &c = cur_.eye[i];
       const EyeP &t = tgt_.eye[i];
@@ -97,7 +125,7 @@ public:
     cur_.mouthC += (tgt_.mouthC - cur_.mouthC) * k;
     cur_.mouthO += (tgt_.mouthO - cur_.mouthO) * k;
 
-    // Gaze target (camera presence or idle saccade or think look-up)
+    // Gaze target (1:1 with Studio tickEyes)
     float tx = 0.0f, ty = 0.0f;
     if (nowMs < gazeReqUntil_) {
       tx = gazeReqX_;
@@ -105,9 +133,25 @@ public:
     } else if (expr_ == Expr::THINK) {
       tx = 0.75f;
       ty = -0.65f;
+    } else if (expr_ == Expr::DIZZY) {
+      tx = cosf((float)nowMs * 0.009f) * 0.85f;
+      ty = sinf((float)nowMs * 0.009f) * 0.75f;
+    } else if (expr_ == Expr::SHY) {
+      tx = -0.55f + sinf((float)nowMs * 0.003f) * 0.15f;
+      ty = 0.55f;
+    } else if (expr_ == Expr::PARTY) {
+      tx = sinf((float)nowMs * 0.007f) * 0.65f;
+      ty = sinf((float)nowMs * 0.014f) * 0.35f;
+    } else if (expr_ == Expr::CYBER) {
+      tx = sinf((float)nowMs * 0.0055f) * 0.90f;
+      ty = 0.0f;
+    } else if (fabsf(baseGX_) > 0.02f || fabsf(baseGY_) > 0.02f) {
+      tx = baseGX_;
+      ty = baseGY_;
     } else {
       if (nowMs >= nextSaccade_) {
-        nextSaccade_ = nowMs + 1400u + (rng() % 2800u);
+        uint32_t span = 1400u + (rng() % 2800u);
+        nextSaccade_ = nowMs + (uint32_t)((float)span / blinkMul_);
         if ((rng() % 10u) < 3u) {
           idleGX_ = 0.0f;
           idleGY_ = 0.0f;
@@ -132,7 +176,8 @@ public:
         nextBlink_ = nowMs + 280u;
       } else {
         doubleBlink_ = false;
-        nextBlink_ = nowMs + 2200u + (rng() % 3800u);
+        uint32_t span = 2200u + (rng() % 3800u);
+        nextBlink_ = nowMs + (uint32_t)((float)span / blinkMul_);
       }
     }
     if (nowMs - blinkStart_ > (expr_ == Expr::SLEEPY ? 520u : 110u)) {
@@ -146,8 +191,9 @@ public:
 
   void render() {
     g_.clear();
+    bool comp = compact_ || userCompact_;
     float tSec = (float)lastNow_ * 0.001f;
-    float breath = sinf(tSec * 2.1f) * (expr_ == Expr::SLEEPY ? 1.8f : 0.8f);
+    float breath = sinf(tSec * 2.1f) * (expr_ == Expr::SLEEPY ? 1.8f : 0.8f) * breathMul_;
     float ex = gazeX_ * 9.0f;
     float ey = gazeY_ * 4.5f;
     float shakeX = 0.0f;
@@ -157,6 +203,11 @@ public:
       shakeX = ((int)(rng() % 3u) - 1) * 0.7f;
     }
     float bounceY = bounce_ > 0.0f ? -sinf(bounce_ * 3.14159f) * 2.5f : 0.0f;
+    if (expr_ == Expr::PARTY) {
+      bounceY += -fabsf(sinf(tSec * 14.0f)) * 4.2f;
+    } else if (expr_ == Expr::EXCITED) {
+      bounceY += sinf(tSec * 22.0f) * 2.0f;
+    }
 
     for (int i = 0; i < 2; i++) {
       const EyeP &p = cur_.eye[i];
@@ -169,6 +220,9 @@ public:
       }
 
       float fullH = p.h + breath;
+      if (expr_ == Expr::PARTY) {
+        fullH *= (0.80f + 0.24f * sinf(tSec * 14.0f + (float)i * 1.4f));
+      }
       fullH *= (1.0f + 0.12f * gazeX_ * (i == 1 ? 1.0f : -1.0f));
       int w = std::max(6, (int)lroundf(p.w));
       int h = std::max(2, (int)lroundf(fullH * (1.0f - 0.90f * blink_)));
@@ -177,10 +231,13 @@ public:
 
       int x = cx - w / 2;
       int y = cy - h / 2;
+      if (expr_ == Expr::PARTY) {
+        y += (int)lroundf(sinf(tSec * 14.0f + (float)i * 2.0f) * 2.0f);
+      }
       g_.color(1);
       g_.rbox(x, y, w, h, r);
 
-      // Slanted top eyelids (sad / angry / sleepy / think)
+      // Slanted top eyelids (sad / angry / sleepy / think / cool / shy)
       g_.color(0);
       float lid = p.lid * fullH;
       if (lid > 0.8f && h > 6) {
@@ -192,23 +249,59 @@ public:
         g_.tri(x - 1, y - 1, x + w + 1, y + aR, x - 1, y + aL);
       }
 
-      // Happy cheek cutout
+      // Happy / shy / excited / party cheek cutout
       if (p.cheek > 0.08f && h > 6) {
         int rad = (int)lroundf((float)w * 0.82f);
         int cutY = y + h + rad - (int)lroundf(p.cheek * (float)h * 0.92f);
         g_.disc(cx, cutY, rad);
       }
 
-      // Catchlight highlight
-      if (h > 18 && p.lid < 0.20f && p.cheek < 0.10f && blink_ < 0.20f && expr_ != Expr::SLEEPY) {
+      // Special expression details (1:1 with Studio renderEyes)
+      if (expr_ == Expr::COOL && h > 6) {
+        int sw = (((int)floorf(tSec * 30.0f) + i * 16) % (w + 14)) - 7;
+        g_.color(0);
+        g_.line(x + sw - 4, y + h, x + sw + 5, y);
+        g_.line(x + sw - 3, y + h, x + sw + 6, y);
+      } else if (expr_ == Expr::DIZZY && h > 10) {
+        float a = tSec * 11.0f + (float)i * 3.14159265f;
+        g_.color(0);
+        g_.disc(cx + (int)lroundf(cosf(a) * (float)w * 0.22f),
+                cy + (int)lroundf(sinf(a) * (float)h * 0.22f), 3);
+      } else if (expr_ == Expr::CYBER && h > 4) {
+        int sc = (int)lroundf((sinf(tSec * 7.0f) * 0.5f + 0.5f) * (float)(w - 8)) + 4;
+        g_.color(0);
+        g_.box(x, y + h / 2 - 1, w, 3);
+        g_.color(1);
+        g_.disc(x + sc, y + h / 2, 3);
+      } else if (h > 18 && p.lid < 0.20f && p.cheek < 0.10f && blink_ < 0.20f && expr_ != Expr::SLEEPY) {
         int sx = x + w / 4 - (int)lroundf(gazeX_ * 2.0f);
         int sy = y + h / 4 - (int)lroundf(gazeY_ * 1.5f);
+        g_.color(0);
         g_.rbox(sx, sy, 4, 4, 1);
+      }
+
+      if (expr_ == Expr::SHY) {
+        g_.color(1);
+        for (int b = -1; b <= 1; b++) {
+          g_.line(cx + b * 4 - 1, y + h + 5, cx + b * 4 + 1, y + h + 3);
+        }
       }
     }
 
-    // Subtle mouth when not showing subtitles
-    if (!compact_ && cur_.mouthW > 3.0f) {
+    // Animated sparkles for excited / party / dizzy
+    if (spark_ && !comp && (expr_ == Expr::EXCITED || expr_ == Expr::PARTY || expr_ == Expr::DIZZY)) {
+      g_.color(1);
+      for (uint32_t s = 0; s < 3u; s++) {
+        uint32_t ph = (lastNow_ / 180u) + s * 37u;
+        int sx = 12 + (int)((ph * 53u) % 104u);
+        int sy = 8 + (int)((ph * 29u) % 42u);
+        g_.line(sx - 2, sy, sx + 2, sy);
+        g_.line(sx, sy - 2, sx, sy + 2);
+      }
+    }
+
+    // Subtle mouth when not showing subtitles / compact mode
+    if (!comp && cur_.mouthW > 3.0f) {
       int mx = (int)lroundf(64.0f + ex * 0.45f + shakeX * 0.5f);
       int my = (int)lroundf(54.0f + breath * 0.5f + ey * 0.25f);
       g_.color(1);
@@ -299,6 +392,31 @@ private:
         p.eye[1] = {27.0f, 36.0f, 10.0f, 0.0f,  0.0f,  0.0f, -2.0f, 0.0f};
         p.mouthW = 9.0f; p.mouthC = -0.10f;
         break;
+      case Expr::COOL:
+        p.eye[0] = p.eye[1] = {34.0f, 14.0f, 4.0f, 0.14f, 0.35f, 0.0f, 1.0f, 0.0f};
+        p.mouthW = 16.0f; p.mouthC = 0.65f;
+        break;
+      case Expr::DIZZY:
+        p.eye[0] = {28.0f, 28.0f, 14.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f};
+        p.eye[1] = {22.0f, 22.0f, 11.0f, 0.0f, 0.0f, 0.0f,  2.0f, 0.0f};
+        p.mouthW = 10.0f; p.mouthC = 0.0f; p.mouthO = 0.75f;
+        break;
+      case Expr::SHY:
+        p.eye[0] = p.eye[1] = {23.0f, 28.0f, 10.0f, 0.08f, -0.25f, 0.38f, 3.0f, 0.0f};
+        p.mouthW = 8.0f; p.mouthC = 0.35f;
+        break;
+      case Expr::EXCITED:
+        p.eye[0] = p.eye[1] = {30.0f, 38.0f, 14.0f, 0.0f, 0.0f, 0.48f, -2.0f, 0.0f};
+        p.mouthW = 24.0f; p.mouthC = 1.10f;
+        break;
+      case Expr::PARTY:
+        p.eye[0] = p.eye[1] = {28.0f, 32.0f, 12.0f, 0.0f, 0.0f, 0.42f, -1.0f, 0.0f};
+        p.mouthW = 22.0f; p.mouthC = 1.0f;
+        break;
+      case Expr::CYBER:
+        p.eye[0] = p.eye[1] = {34.0f, 11.0f, 2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+        p.mouthW = 14.0f; p.mouthC = 0.0f;
+        break;
       case Expr::NEUTRAL:
       default:
         break;
@@ -309,7 +427,13 @@ private:
   int defaultR_;
   Expr expr_ = Expr::NEUTRAL;
   bool compact_ = false;
+  bool userCompact_ = false;
   bool listening_ = false;
+  bool spark_ = true;
+  float scale_ = 1.0f;
+  float breathMul_ = 1.0f;
+  float blinkMul_ = 1.0f;
+  float baseGX_ = 0.0f, baseGY_ = 0.0f;
   Pose cur_{};
   Pose tgt_{};
 

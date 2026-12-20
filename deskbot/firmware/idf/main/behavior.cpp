@@ -164,7 +164,7 @@ void behavior_on_mood(uint8_t mood_id) {
     if (!suppress) {
         s_state          = BEH_IDLE_WANDER;
         s_state_enter_ms = now_ms();
-        s_dwell_ms       = 2500;
+        s_dwell_ms       = 9000;
         s_gaze_enter_ms  = now_ms();
         s_mood           = mood_id;
         s_last_idle_mood = mood_id;

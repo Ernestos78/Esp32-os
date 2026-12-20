@@ -50,13 +50,6 @@ static uint8_t moodIdFromName(const char *name) {
 }
 
 static Expr exprFromMoodName(const char *name) {
-  if (!name || !name[0]) return Expr::NEUTRAL;
-  if (strcasecmp(name, "cool") == 0)    return Expr::WINK;
-  if (strcasecmp(name, "dizzy") == 0)   return Expr::SURPRISED;
-  if (strcasecmp(name, "shy") == 0)     return Expr::SLEEPY;
-  if (strcasecmp(name, "excited") == 0) return Expr::HAPPY;
-  if (strcasecmp(name, "party") == 0)   return Expr::HAPPY;
-  if (strcasecmp(name, "cyber") == 0)   return Expr::THINK;
   return exprFromName(name);
 }
 
@@ -84,6 +77,7 @@ static int64_t subT = 0;
 static bool subOn = false;
 static int64_t greetUntil = 0;
 static int64_t waveCooldown = 0;
+static int64_t manualMoodUntil = 0;
 static std::string activeFace = "neutral";
 static bool gCamReady = false;
 static bool gMicReady = false;
@@ -95,6 +89,8 @@ static volatile int askVoiceSamples = 0;
 static std::string askTextReq;
 static std::string webMoodReq, webSubReq, webSubMood, webChatReq;
 static volatile bool webWakeReq = false, webShowIpReq = false;
+static volatile bool webEyesDirty = false;
+static deskbot_eyes_cfg_t webEyesReq = {0.0f, 0.0f, 1.0f, 1.0f, 1.0f, true, false};
 
 #define RTC_STAGE_MAGIC 0xDB07BEEFu
 RTC_NOINIT_ATTR static uint32_t rtcStageMagic;
@@ -229,20 +225,30 @@ static void copyCfgSafe(deskbot_cfg_t *out) {
   }
 }
 
-static bool handleLocalCmd(const std::string &heard, std::string &outText, std::string &outMood) {
+static bool tryInstantLocalCmd(const std::string &heard, std::string &outText, std::string &outMood, bool allowSntpWait) {
   std::string n = norm_text(heard);
   deskbot_cfg_t snapCfg;
   copyCfgSafe(&snapCfg);
 
   if (n.find("trezeste pc") != std::string::npos || n.find("porneste pc") != std::string::npos ||
-      n.find("wake pc") != std::string::npos) {
-    if (net_wol(snapCfg.mac)) { outText = "Trezesc PC-ul."; outMood = "happy"; }
-    else                       { outText = "Nu am MAC-ul setat."; outMood = "sad"; }
+      n.find("wake pc") != std::string::npos || n.find("wake on lan") != std::string::npos ||
+      n == "wol") {
+    if (!snapCfg.mac[0]) {
+      outText = "Nu am MAC-ul setat.";
+      outMood = "sad";
+    } else if (net_wol(snapCfg.mac)) {
+      outText = "Trezesc PC-ul.";
+      outMood = "happy";
+    } else {
+      outText = "MAC invalid sau WiFi.";
+      outMood = "sad";
+    }
     return true;
   }
 
-  if (n.find("care e ip") != std::string::npos || n.find("adresa ip") != std::string::npos ||
-      n.find("ce ip") != std::string::npos || n.find("ce retea") != std::string::npos) {
+  if (n == "ip" || n.find("care e ip") != std::string::npos || n.find("adresa ip") != std::string::npos ||
+      n.find("ce ip") != std::string::npos || n.find("ce retea") != std::string::npos ||
+      n.find("show ip") != std::string::npos || n.find("arata ip") != std::string::npos) {
     char ipbuf[24] = {0};
     net_ip(ipbuf, sizeof(ipbuf));
     outText = std::string("IP: ") + ipbuf + " (" DESKBOT_HOSTNAME ".local)";
@@ -250,17 +256,35 @@ static bool handleLocalCmd(const std::string &heard, std::string &outText, std::
     return true;
   }
 
-  if (n.find("cat e ceasul") != std::string::npos || n.find("ce ora") != std::string::npos) {
+  if (n == "ceas" || n == "ora" || n.find("cat e ceasul") != std::string::npos ||
+      n.find("ce ora") != std::string::npos || n.find("cat este ora") != std::string::npos) {
     int h = 0, m = 0;
-    if (net_time(&h, &m, nullptr, nullptr, nullptr)) {
+    bool ok = net_time(&h, &m, nullptr, nullptr, nullptr);
+    if (!ok && allowSntpWait) {
+      net_wait_time(2000);
+      ok = net_time(&h, &m, nullptr, nullptr, nullptr);
+    }
+    if (ok) {
       char buf[32];
       snprintf(buf, sizeof(buf), "Este ora %02d:%02d.", h, m);
-      outText = buf; outMood = "neutral";
+      outText = buf;
+      outMood = "neutral";
     } else {
-      outText = "Nu stiu inca ora."; outMood = "sad";
+      outText = "Nu stiu inca ora.";
+      outMood = "sad";
     }
     return true;
   }
+
+  return false;
+}
+
+static bool handleLocalCmd(const std::string &heard, std::string &outText, std::string &outMood) {
+  if (tryInstantLocalCmd(heard, outText, outMood, true)) {
+    return true;
+  }
+  deskbot_cfg_t snapCfg;
+  copyCfgSafe(&snapCfg);
 
   bool needVision = false;
   vision_mode_t vMode = VISION_SEE;
@@ -314,6 +338,7 @@ static void setMoodAndText(const std::string &newText, const std::string &newMoo
     shownText = newText;
     mood = newMood;
   }
+  behavior_on_mood(moodIdFromName(newMood.c_str()));
 }
 
 static void processAskText(const std::string &heard) {
@@ -442,6 +467,29 @@ static void webSetCamMode(int mode) {
   }
   config_set_int("cammode", mode);
   cam_set_mode(mode);
+}
+
+static void webSetEyes(const deskbot_eyes_cfg_t *ec) {
+  if (!ec) return;
+  if (stateMux && xSemaphoreTake(stateMux, pdMS_TO_TICKS(50)) == pdTRUE) {
+    webEyesReq = *ec;
+    webEyesDirty = true;
+    xSemaphoreGive(stateMux);
+  } else {
+    webEyesReq = *ec;
+    webEyesDirty = true;
+  }
+}
+
+static bool webExecLocal(const char *message, char *outText, size_t outCap, char *outMood, size_t moodCap) {
+  if (!message || !message[0]) return false;
+  std::string txt, md;
+  if (!tryInstantLocalCmd(message, txt, md, false)) return false;
+  if (outText && outCap > 0) snprintf(outText, outCap, "%s", txt.c_str());
+  if (outMood && moodCap > 0) snprintf(outMood, moodCap, "%s", md.c_str());
+  webSetSubtitle(txt.c_str(), md.c_str());
+  ESP_LOGI(TAG, "Comanda locala: '%s' -> [%s] %s", message, md.c_str(), txt.c_str());
+  return true;
 }
 
 static void processAskVoice(int n) {
@@ -641,6 +689,8 @@ extern "C" void app_main(void) {
     webGetCfg,
     webSetModel,
     webSetCamMode,
+    webSetEyes,
+    webExecLocal,
   };
   webserver_start(&webHooks);
   char ipbuf[24] = {0};
@@ -680,29 +730,51 @@ extern "C" void app_main(void) {
     if (webWakeReq && !askBusy && !utterReady) {
       webWakeReq = false;
       bootListenUntil = now + 6000;
+      behavior_on_mic_trigger();
     }
     if (webShowIpReq) {
       webShowIpReq = false;
       char ipbuf[24] = {0};
       net_ip(ipbuf, sizeof(ipbuf));
       std::string ipTxt = std::string("http://") + ipbuf + " | " DESKBOT_HOSTNAME ".local";
+      overlay_clear_low();
       if (stateMux && xSemaphoreTake(stateMux, pdMS_TO_TICKS(20)) == pdTRUE) {
         shownText = ipTxt;
+        mood = "happy";
         xSemaphoreGive(stateMux);
       }
+      manualMoodUntil = now + 6000;
+      behavior_on_mood(moodIdFromName("happy"));
       setSubtitle(ipTxt);
+      ESP_LOGI(TAG, "Show IP: %s", ipTxt.c_str());
     }
     if (stateMux && xSemaphoreTake(stateMux, 0) == pdTRUE) {
+      if (webEyesDirty) {
+        deskbot_eyes_cfg_t ec = webEyesReq;
+        webEyesDirty = false;
+        eyes.setBaseGaze(ec.gx, ec.gy);
+        eyes.setScale(ec.scale);
+        eyes.setBreathMul(ec.breath);
+        eyes.setBlinkMul(ec.blink);
+        eyes.setSparkles(ec.spark);
+        eyes.setUserCompact(ec.compact);
+      }
       if (!webMoodReq.empty()) {
         mood = webMoodReq;
+        manualMoodUntil = now + 9000;
         behavior_on_mood(moodIdFromName(mood.c_str()));
         webMoodReq.clear();
       }
       if (!webSubMood.empty()) {
         shownText = webSubReq;
         mood = webSubMood;
-        if (shownText.empty()) subOn = false;
-        else setSubtitle(shownText);
+        overlay_clear_low();
+        if (shownText.empty()) {
+          subOn = false;
+        } else {
+          setSubtitle(shownText);
+          manualMoodUntil = now + 9000;
+        }
         behavior_on_mood(moodIdFromName(mood.c_str()));
         webSubReq.clear();
         webSubMood.clear();
@@ -729,11 +801,16 @@ extern "C" void app_main(void) {
       askDone = false;
       cam_pause_presence(micListening);
       if (askFailed) { askFailed = false; eyes.confused(); }
-      std::string subCopy;
+      std::string subCopy, moodCopy;
       if (stateMux && xSemaphoreTake(stateMux, pdMS_TO_TICKS(20)) == pdTRUE) {
         subCopy = shownText;
         if (mood == "think" || mood.empty()) mood = "neutral";
+        moodCopy = mood;
         xSemaphoreGive(stateMux);
+      }
+      if (!moodCopy.empty()) {
+        behavior_on_mood(moodIdFromName(moodCopy.c_str()));
+        manualMoodUntil = now + 9000;
       }
       if (!subCopy.empty()) setSubtitle(subCopy);
     }
@@ -780,13 +857,26 @@ extern "C" void app_main(void) {
         greetUntil = now + 2200;
         waveCooldown = now + 15000;
       }
-      if (pr.moving) eyes.lookAt(pr.x, pr.y);
-      else eyes.lookAt((float)bf.gaze_x * 0.4f, (float)bf.gaze_y * 0.5f);
+      if (pr.moving) {
+        eyes.lookAt(pr.x, pr.y);
+      }
 
-      std::string face = moodNameFromId(bf.mood);
-      if (askBusy) face = "think";
-      else if (now < greetUntil) face = "happy";
-      else if (pr.away && face == "neutral") face = "sleepy";
+      std::string face;
+      if (askBusy) {
+        face = "think";
+      } else if (now < manualMoodUntil) {
+        if (stateMux && xSemaphoreTake(stateMux, 0) == pdTRUE) {
+          face = mood;
+          xSemaphoreGive(stateMux);
+        } else {
+          face = moodNameFromId(bf.mood);
+        }
+      } else if (now < greetUntil) {
+        face = "happy";
+      } else {
+        face = moodNameFromId(bf.mood);
+        if (pr.away && face == "neutral") face = "sleepy";
+      }
       if (stateMux && xSemaphoreTake(stateMux, 0) == pdTRUE) {
         activeFace = face;
         xSemaphoreGive(stateMux);

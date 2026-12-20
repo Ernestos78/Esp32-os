@@ -2,6 +2,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -15,6 +16,7 @@ int net_rssi(void);
 void net_start_mdns(const char *hostname);
 void net_start_sntp(void);
 bool net_wait_time(int timeoutMs);
+bool net_set_epoch(int64_t epochSec);
 bool net_time(int *h, int *m, int *day, int *mon, int *wday);
 bool net_wol(const char *mac);
 

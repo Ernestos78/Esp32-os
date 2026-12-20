@@ -11,6 +11,8 @@
 #include "freertos/event_groups.h"
 #include "lwip/sockets.h"
 #include <time.h>
+#include <sys/time.h>
+#include <stdint.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +24,7 @@ static const int FAILED = BIT1;
 static volatile int lastReason = 0;
 static volatile bool connected = false;
 static esp_ip4_addr_t ipAddr = {0};
+static esp_ip4_addr_t netmaskAddr = {0};
 static bool inited = false;
 static bool wantRetry = false;
 static bool sntpStarted = false;
@@ -46,6 +49,7 @@ static void onEvent(void *arg, esp_event_base_t base, int32_t id, void *data) {
   } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
     ip_event_got_ip_t *d = (ip_event_got_ip_t *)data;
     ipAddr = d->ip_info.ip;
+    netmaskAddr = d->ip_info.netmask;
     connected = true;
     wantRetry = true;
     if (eg) xEventGroupSetBits(eg, GOT_IP);
@@ -167,6 +171,18 @@ bool net_wait_time(int timeoutMs) {
   return time(NULL) > 1700000000;
 }
 
+bool net_set_epoch(int64_t epochSec) {
+  if (epochSec < 1700000000LL || epochSec > 4102444800LL) return false;
+  setenv("TZ", "EET-2EEST,M3.5.0/3,M10.5.0/4", 1);
+  tzset();
+  struct timeval tv;
+  tv.tv_sec = (time_t)epochSec;
+  tv.tv_usec = 0;
+  if (settimeofday(&tv, NULL) != 0) return false;
+  ESP_LOGI(TAG, "Ceas sincronizat local (epoch=%lld)", (long long)epochSec);
+  return true;
+}
+
 bool net_time(int *h, int *m, int *day, int *mon, int *wday) {
   time_t now = time(NULL);
   if (now < 1700000000) return false;
@@ -181,7 +197,10 @@ bool net_time(int *h, int *m, int *day, int *mon, int *wday) {
 }
 
 bool net_wol(const char *mac) {
-  if (!mac) return false;
+  if (!mac || !mac[0]) {
+    ESP_LOGW(TAG, "WoL: MAC lipsa");
+    return false;
+  }
   uint8_t m[6];
   int cnt = 0, hi = -1;
   for (const char *p = mac; *p; p++) {
@@ -191,23 +210,58 @@ bool net_wol(const char *mac) {
     else if (c >= 'a' && c <= 'f') v = c - 'a' + 10;
     else if (c >= 'A' && c <= 'F') v = c - 'A' + 10;
     if (v < 0) continue;
-    if (hi < 0) hi = v;
-    else { if (cnt < 6) m[cnt++] = (uint8_t)((hi << 4) | v); hi = -1; }
+    if (hi < 0) {
+      hi = v;
+    } else {
+      if (cnt < 6) m[cnt++] = (uint8_t)((hi << 4) | v);
+      hi = -1;
+    }
   }
-  if (cnt != 6) return false;
+  if (cnt != 6) {
+    ESP_LOGW(TAG, "WoL: MAC invalid '%s'", mac);
+    return false;
+  }
   uint8_t pkt[102];
   memset(pkt, 0xFF, 6);
   for (int i = 0; i < 16; i++) memcpy(pkt + 6 + i * 6, m, 6);
   int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-  if (s < 0) return false;
+  if (s < 0) {
+    ESP_LOGW(TAG, "WoL: socket UDP esuat");
+    return false;
+  }
   int bc = 1;
   setsockopt(s, SOL_SOCKET, SO_BROADCAST, &bc, sizeof(bc));
+
+  uint32_t targets[2];
+  int nTargets = 0;
+  targets[nTargets++] = INADDR_BROADCAST;
+  if (ipAddr.addr != 0 && netmaskAddr.addr != 0) {
+    uint32_t subBc = (ipAddr.addr & netmaskAddr.addr) | (~netmaskAddr.addr);
+    if (subBc != 0 && subBc != INADDR_BROADCAST) {
+      targets[nTargets++] = subBc;
+    }
+  }
+  const uint16_t ports[2] = {9, 7};
+  int sentOk = 0;
   struct sockaddr_in dst;
-  memset(&dst, 0, sizeof(dst));
-  dst.sin_family = AF_INET;
-  dst.sin_port = htons(9);
-  dst.sin_addr.s_addr = INADDR_BROADCAST;
-  sendto(s, pkt, sizeof(pkt), 0, (struct sockaddr *)&dst, sizeof(dst));
+  for (int round = 0; round < 2; round++) {
+    for (int ti = 0; ti < nTargets; ti++) {
+      for (int pi = 0; pi < 2; pi++) {
+        memset(&dst, 0, sizeof(dst));
+        dst.sin_family = AF_INET;
+        dst.sin_port = htons(ports[pi]);
+        dst.sin_addr.s_addr = targets[ti];
+        if (sendto(s, pkt, sizeof(pkt), 0, (struct sockaddr *)&dst, sizeof(dst)) > 0) {
+          sentOk++;
+        }
+      }
+    }
+  }
   close(s);
-  return true;
+  if (sentOk > 0) {
+    ESP_LOGI(TAG, "WoL trimis catre %s (%d pachete)", mac, sentOk);
+    return true;
+  }
+  ESP_LOGW(TAG, "WoL: sendto esuat pentru %s", mac);
+  return false;
 }

@@ -166,6 +166,44 @@ static int getIntParam(const std::string &body, const char *key, int fallback) {
   return fallback;
 }
 
+static float getFloatParam(const std::string &body, const char *key, float fallback) {
+  std::string s = jsonGetStr(body, key);
+  if (!s.empty()) return strtof(s.c_str(), nullptr);
+  std::string needle = std::string("\"") + key + "\"";
+  size_t pos = body.find(needle);
+  if (pos != std::string::npos) {
+    pos = body.find(':', pos + needle.size());
+    if (pos != std::string::npos) {
+      while (pos + 1 < body.size() && (body[pos + 1] == ' ' || body[pos + 1] == '\t')) pos++;
+      if (pos + 1 < body.size() && (body[pos + 1] == '-' || body[pos + 1] == '.' || (body[pos + 1] >= '0' && body[pos + 1] <= '9'))) {
+        return strtof(body.c_str() + pos + 1, nullptr);
+      }
+    }
+  }
+  auto f = parseForm(body);
+  if (f.count(key) && !f[key].empty()) return strtof(f[key].c_str(), nullptr);
+  return fallback;
+}
+
+static int64_t getInt64Param(const std::string &body, const char *key, int64_t fallback) {
+  std::string s = jsonGetStr(body, key);
+  if (!s.empty()) return strtoll(s.c_str(), nullptr, 10);
+  std::string needle = std::string("\"") + key + "\"";
+  size_t pos = body.find(needle);
+  if (pos != std::string::npos) {
+    pos = body.find(':', pos + needle.size());
+    if (pos != std::string::npos) {
+      while (pos + 1 < body.size() && (body[pos + 1] == ' ' || body[pos + 1] == '\t')) pos++;
+      if (pos + 1 < body.size() && (body[pos + 1] == '-' || (body[pos + 1] >= '0' && body[pos + 1] <= '9'))) {
+        return strtoll(body.c_str() + pos + 1, nullptr, 10);
+      }
+    }
+  }
+  auto f = parseForm(body);
+  if (f.count(key) && !f[key].empty()) return strtoll(f[key].c_str(), nullptr, 10);
+  return fallback;
+}
+
 static void addCors(httpd_req_t *r) {
   httpd_resp_set_hdr(r, "Access-Control-Allow-Origin", "*");
   httpd_resp_set_hdr(r, "Access-Control-Allow-Methods", "GET, POST, OPTIONS");
@@ -594,7 +632,7 @@ kbd{font:500 10px/1 var(--font-mono);padding:4px 6px;border-radius:var(--r-sm);b
 <div class="kvi"><u>Uptime</u><b id="kUp">—</b></div>
 <div class="kvi"><u>Worker AI</u><b id="kWorker">—</b></div>
 </div>
-<p class="meta" style="margin:12px 0 0">Bancul optic modifică randarea locală. Expresia, subtitrul, comenzile, camera și modelele scriu în robot.</p>
+<p class="meta" style="margin:12px 0 0">Expresia, subtitrul, comenzile, camera, modelele și Bancul optic (privire, scală, respirație, clipire, scintilei, compact) se sincronizează live cu robotul. Efectele de lentilă (grilă, scanlines, bloom, fosfor) sunt locale.</p>
 </div>
 </aside>
 </div>
@@ -859,7 +897,8 @@ const EPS=[["GET /","panou"],["GET /config","configurare"],["POST /save","NVS + 
 ["POST /api/wake","ascultare"],["POST /api/show-ip","IP pe OLED"],["POST /api/chat","comandă / AI"],
 ["GET /api/cam","JPEG SVGA"],["GET /api/cam-flip","stare flip"],["POST /api/cam-flip","vflip / hmirror"],
 ["POST /api/cam-mode","0 / 1 / 2"],["POST /api/reboot","restart"],["OPTIONS /api/*","CORS"],
-["GET /api/thermal","SoC + duty"],["POST /api/ota","stream firmware (X-OTA-Token)"]];
+["GET /api/thermal","SoC + duty"],["POST /api/ota","stream firmware (X-OTA-Token)"],
+["POST /api/eyes","ochi live (banc optic)"],["POST /api/time","sincronizare ceas"]];
 
 const POSE={
 neutral:[[26,34,10,0,0,0,0,0],[26,34,10,0,0,0,0,0],10,.25,0],
@@ -944,7 +983,14 @@ const saveOptics=()=>{try{localStorage.setItem("deskbot.optics",JSON.stringify(o
 const S={live:false,base:"",st:null,cfg:null,cat:{groq:[],gemini:[]},fetched:false,
 prov:"auto",model:"",vis:"",mood:"neutral",manualMood:false};
 let events=[],lastSub="",wakeUntil=0,liveCam=false,liveTimer=0,camRot=0,camInv=false,camVf=false,camHm=false;
-let rssiHist=[],fps=0,frames=0,fpsT=0,visible=true;
+let rssiHist=[],fps=0,frames=0,fpsT=0,visible=true,moodTimer=0,wasBusy=false;
+function holdMood(m,ms){clearTimeout(moodTimer);S.manualMood=true;S.mood=m;
+moodTimer=setTimeout(()=>{S.manualMood=false;},ms||9000);}
+function releaseMood(){clearTimeout(moodTimer);S.manualMood=false;}
+function syncClock(){if(!S.live)return Promise.resolve();
+return fetch((S.base||"")+"/api/time",{method:"POST",cache:"no-store",
+headers:{"Content-Type":"application/json"},
+body:JSON.stringify({epoch:Math.floor(Date.now()/1000)})}).catch(()=>{});}
 
 /* telemetrie demo */
 const D={t0:Date.now(),rssi:-54,frames:0,diff:0,x:0,y:0,moving:false,away:false,lastMove:Date.now(),
@@ -989,7 +1035,7 @@ return fetch((S.base||"")+path,Object.assign({cache:"no-store",signal:ctl.signal
 .finally(()=>clearTimeout(to));
 }
 async function post(path,body){
-if(!S.live){demoEffect(path,body);return{ok:true,demo:true};}
+if(!S.live)return demoEffect(path,body);
 try{
 const r=await api(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body||{})});
 if(!r.ok)throw new Error("HTTP "+r.status);
@@ -997,26 +1043,45 @@ setTimeout(poll,150);
 return await r.json().catch(()=>({ok:true}));
 }catch(e){toast("Cerere eșuată",path+" · "+e.message,"err");return null;}
 }
+function normCmd(s){return asciiFold(s||"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();}
 function demoEffect(path,b){
 b=b||{};
+let res={ok:true,demo:true};
 if(path==="/api/mood"){D.mood=b.mood;D.away=false;D.lastMove=Date.now();}
 else if(path==="/api/say"){D.sub=b.text||"";D.subOn=!!D.sub;if(b.mood)D.mood=b.mood;}
 else if(path==="/api/wake"){D.listening=true;setTimeout(()=>{D.listening=false;},2600);}
-else if(path==="/api/show-ip"){D.sub="http://192.168.1.42 | deskbot.local";D.subOn=true;}
+else if(path==="/api/show-ip"){
+D.sub="http://192.168.1.42 | deskbot.local";D.subOn=true;D.mood="happy";
+res={ok:true,demo:true,ip:"192.168.1.42",mdns:"deskbot.local",text:D.sub};}
 else if(path==="/api/cam-mode"){D.mode=b.mode;D.sleep=D.mode!==2;}
 else if(path==="/api/cam-flip"){D.vf=!!b.vflip;D.hm=!!b.hmirror;}
+else if(path==="/api/eyes"||path==="/api/time"){/* aplicat deja in simulator */}
 else if(path==="/api/chat"){
+const n=normCmd(b.message||"");
+if(n==="ceas"||n==="ora"||n.indexOf("cat e ceasul")>=0||n.indexOf("ce ora")>=0||n.indexOf("cat este ora")>=0){
+const now=new Date(),hh=String(now.getHours()).padStart(2,"0"),mm=String(now.getMinutes()).padStart(2,"0");
+const txt="Este ora "+hh+":"+mm+".";
+D.busy=false;D.mood="neutral";D.sub=txt;D.subOn=true;
+res={ok:true,demo:true,local:true,text:txt,mood:"neutral"};
+}else if(n==="ip"||n.indexOf("care e ip")>=0||n.indexOf("adresa ip")>=0||n.indexOf("ce ip")>=0||n.indexOf("ce retea")>=0||n.indexOf("show ip")>=0||n.indexOf("arata ip")>=0){
+const txt="IP: 192.168.1.42 (deskbot.local)";
+D.busy=false;D.mood="happy";D.sub=txt;D.subOn=true;
+res={ok:true,demo:true,local:true,text:txt,mood:"happy"};
+}else if(n==="wol"||n.indexOf("trezeste pc")>=0||n.indexOf("porneste pc")>=0||n.indexOf("wake pc")>=0||n.indexOf("wake on lan")>=0){
+const txt="Trezesc PC-ul.";
+D.busy=false;D.mood="happy";D.sub=txt;D.subOn=true;
+res={ok:true,demo:true,local:true,text:txt,mood:"happy"};
+}else{
 D.busy=true;D.sub="Gândesc…";D.subOn=true;
 setTimeout(()=>{D.busy=false;
-const m=(b.message||"").toLowerCase();
-const r="[happy] Demo: "+(m.indexOf("ceas")>=0?"este ora "+new Date().toTimeString().slice(0,5)+".":
-m.indexOf("ip")>=0?"IP 192.168.1.42 (deskbot.local).":
-m.indexOf("vezi")>=0?"văd un birou luminat și o siluetă în cadru.":
-m.indexOf("pc")>=0?"am trimis pachetul magic către PC.":"te ascult, sunt în mod demonstrativ.");
+const r="[happy] Demo: "+(n.indexOf("vezi")>=0?"văd un birou luminat și o siluetă în cadru.":
+n.indexOf("citeste")>=0?"textul din cadru este clar și lizibil.":"te ascult, sunt în mod demonstrativ.");
 const tag=r.match(/^\[(\w+)\]\s*/);if(tag&&POSE[tag[1]])D.mood=tag[1];
 D.sub=r.replace(/^\[\w+\]\s*/,"");D.subOn=true;},1300);
 }
+}
 setTimeout(poll,120);
+return res;
 }
 async function connect(){
 const v=$("baseUrl").value.trim().replace(/\/+$/,"");
@@ -1029,7 +1094,7 @@ S.st=await r.json();S.live=true;setPill("live");
 toast("Conectat","Telemetrie reală de la "+(S.st.ip||"robot"),"ok");
 log("net","Conectat la "+(S.base||"same-origin"));
 $("conn").classList.remove("on");
-loadCfg();loadModels(false);poll();
+syncClock();loadCfg();loadModels(false);poll();
 }catch(e){
 S.live=false;setPill("off");
 toast("Nu răspunde",(v||"same-origin")+" · "+e.message+". Rămân în DEMO.","err");
@@ -1241,6 +1306,18 @@ $("fpsBadge").textContent=fps+" fps · 128×64";}
 new IntersectionObserver(es=>{visible=es[0].isIntersecting;},{threshold:.02}).observe(bez);
 
 /* banc optic */
+let eyesTimer=0;
+function pushEyes(immediate){
+if(!S.live)return;
+clearTimeout(eyesTimer);
+const send=()=>fetch((S.base||"")+"/api/eyes",{method:"POST",cache:"no-store",
+headers:{"Content-Type":"application/json"},
+body:JSON.stringify({gx:opt.gx,gy:opt.gy,scale:opt.scale,breath:opt.breath,
+blink:opt.blink,spark:!!opt.spark,compact:!!opt.compact})}).catch(()=>{});
+if(immediate)send();
+else eyesTimer=setTimeout(send,120);
+}
+const EYE_PROPS=new Set(["gx","gy","scale","breath","blink"]);
 const ranges=[
 ["rGX","GX",v=>v.toFixed(2),v=>v/100,"gx"],
 ["rGY","GY",v=>v.toFixed(2),v=>v/100,"gy"],
@@ -1253,16 +1330,18 @@ const ranges=[
 const rangeUpd=[];
 ranges.forEach(([id,key,fmt,map,prop])=>{
 const el=$(id),out=$("v"+key);
-const upd=()=>{const raw=+el.value,v=map(raw);opt[prop]=v;
+const upd=fromUser=>{const raw=+el.value,v=map(raw);opt[prop]=v;
 el.style.setProperty("--p",((raw-el.min)/(el.max-el.min)*100)+"%");
-out.textContent=fmt(v);saveOptics();};
-el.addEventListener("input",upd);
-rangeUpd.push(()=>{el.value=Math.round(opt[prop]*100);upd();});
+out.textContent=fmt(v);saveOptics();
+if(fromUser&&EYE_PROPS.has(prop))pushEyes(false);};
+el.addEventListener("input",()=>upd(true));
+rangeUpd.push(()=>{el.value=Math.round(opt[prop]*100);upd(false);});
 });
 function syncRanges(){rangeUpd.forEach(f=>f());}
 const TGS=[["tgGrid","grid"],["tgScan","scan"],["tgAuto","auto"],["tgCursor","cursor"],
 ["tgSh","sh"],["tgMirror","mirror"],["tgSpark","spark"],["tgCompact","compact"]];
-TGS.forEach(([id,k])=>{$(id).addEventListener("click",()=>{opt[k]=!opt[k];syncToggles();saveOptics();});});
+TGS.forEach(([id,k])=>{$(id).addEventListener("click",()=>{opt[k]=!opt[k];syncToggles();saveOptics();
+if(k==="spark"||k==="compact")pushEyes(true);});});
 function syncToggles(){
 TGS.forEach(([id,k])=>$(id).classList.toggle("on",!!opt[k]));
 $("ovGrid").classList.toggle("hide",!opt.grid);
@@ -1275,7 +1354,7 @@ $("swatches").addEventListener("click",e=>{const b=e.target.closest(".sw");if(!b
 opt.phos=b.dataset.p;syncSw();saveOptics();});
 function syncSw(){document.querySelectorAll(".sw").forEach(b=>b.classList.toggle("on",b.dataset.p===opt.phos));
 $("vPhos").textContent=PHOS[opt.phos].n;}
-function resetOptics(){opt=Object.assign({},DEF_OPT);syncRanges();syncToggles();syncSw();saveOptics();
+function resetOptics(){opt=Object.assign({},DEF_OPT);syncRanges();syncToggles();syncSw();saveOptics();pushEyes(true);
 toast("Banc optic","Parametri readuși la valorile din firmware.","ok");}
 function randomize(){
 const keys=Object.keys(POSE),m=keys[Math.floor(Math.random()*keys.length)];
@@ -1285,7 +1364,7 @@ opt.blink=+(0.5+Math.random()*1.5).toFixed(2);
 opt.glow=+(0.3+Math.random()*1.0).toFixed(2);
 opt.trail=+(Math.random()*.5).toFixed(2);
 opt.phos=Object.keys(PHOS)[Math.floor(Math.random()*4)];
-syncRanges();syncSw();saveOptics();setMood(m);
+syncRanges();syncSw();saveOptics();pushEyes(true);setMood(m);
 toast("Aleator",MLAB[m]+" · fosfor "+PHOS[opt.phos].n,"ok");
 }
 function exportPng(){
@@ -1299,18 +1378,40 @@ catch(e){toast("Export eșuat",e.message,"err");}
 $("moods").innerHTML=MOODS.map(([m,l],i)=>
 '<button class="mood" data-m="'+m+'"><em>'+String(i+1).padStart(2,"0")+"</em>"+l+"</button>").join("");
 $("moods").addEventListener("click",e=>{const b=e.target.closest(".mood");if(b)setMood(b.dataset.m);});
-function setMood(m){S.manualMood=true;S.mood=m;post("/api/mood",{mood:m});
-log("oled","Expresie: "+MLAB[m]);setTimeout(()=>{S.manualMood=false;},9000);}
+function setMood(m){holdMood(m,9000);post("/api/mood",{mood:m});
+log("oled","Expresie: "+MLAB[m]);}
 function listen(){wakeUntil=performance.now()+2800;setSub("Hi ESP! Te ascult.");
 post("/api/wake",{});log("mic","Ascultare declanșată");toast("Ascultă","Fereastra de microfon este deschisă.","ok");}
-function showIp(){post("/api/show-ip",{});log("oled","IP afișat pe ecran");}
-function say(t){post("/api/say",{text:t,mood:t?"happy":"neutral"});setSub(t);
+async function showIp(){
+lastSub="";
+const r=await post("/api/show-ip",{});
+if(r&&r.text){
+holdMood("happy",6000);setSub(r.text);lastSub=r.text;
+log("oled","IP: "+r.text);toast("IP pe OLED",r.text,"ok");
+}else if(r){
+log("oled","IP afișat pe ecran");toast("IP pe OLED","Comandă trimisă.","ok");
+}
+}
+function say(t){lastSub="";post("/api/say",{text:t,mood:t?"happy":"neutral"});setSub(t);
 log("oled",t||"Subtitru curățat");if(t)toast("Pe OLED",t.slice(0,60),"ok");}
 function sayInput(){const v=$("sayIn").value.trim();if(!v){say("");return;}say(v);$("sayIn").value="";}
 function askInput(){const v=$("askIn").value.trim();if(!v)return;$("askIn").value="";quick(v);}
-function quick(t){S.manualMood=true;S.mood="think";setSub("Gândesc…");
-post("/api/chat",{message:t});log("ai","→ "+t);
-setTimeout(()=>{S.manualMood=false;},9000);}
+async function quick(t){
+lastSub="";
+const n=normCmd(t);
+if(S.live&&(n==="ceas"||n==="ora"||n.indexOf("ceas")>=0||n.indexOf("ora")>=0)){
+await syncClock();
+}
+holdMood("think",9000);setSub("Gândesc…");log("ai","→ "+t);
+const r=await post("/api/chat",{message:t});
+if(!r){releaseMood();setSub("Comanda nu a putut fi trimisă.");return;}
+if(r.local&&r.text){
+const rm=r.mood&&POSE[r.mood]?r.mood:"neutral";
+holdMood(rm,6000);setSub(r.text);lastSub=r.text;
+log("ai","← "+r.text,rm==="sad"?"err":"");
+toast(rm==="sad"?"Atenție":"Răspuns",r.text,rm==="sad"?"warn":"ok");
+}
+}
 $("sayIn").addEventListener("keydown",e=>{if(e.key==="Enter")sayInput();});
 $("askIn").addEventListener("keydown",e=>{if(e.key==="Enter")askInput();});
 
@@ -1394,8 +1495,10 @@ $("pY").textContent=(s.pres_y>=0?"+":"")+(s.pres_y||0).toFixed(2);
 $("pDiff").textContent=s.pres_diff||0;$("pFrames").textContent=s.pres_frames||0;
 $("presMeta").textContent=!s.cam_ok?"offline":cm===1?"oprit (doar poză)":s.moving?"mișcare":s.away?"plecat → sleepy":"prezent";
 drawHeat(s);
+if(wasBusy&&!s.busy)releaseMood();
+wasBusy=!!s.busy;
 if(s.sub_on&&s.subtitle&&s.subtitle!==lastSub){lastSub=s.subtitle;setSub(s.subtitle);}
-else if(!s.sub_on&&!s.subtitle){lastSub="";}
+else if(!s.sub_on){lastSub="";}
 renderAudit(s);
 }
 const heat=$("heat"),hctx=heat.getContext("2d");
@@ -1859,7 +1962,6 @@ setTimeout(()=>loadModels(false),900);
 </script>
 </body>
 </html>
-
 )DESKBOT_HTML";
 
 static esp_err_t onRoot(httpd_req_t *r) {
@@ -2141,6 +2243,28 @@ static esp_err_t onWake(httpd_req_t *r) {
 static esp_err_t onShowIp(httpd_req_t *r) {
   addCors(r);
   if (gHooks.trigger_show_ip) gHooks.trigger_show_ip();
+  char ipbuf[24] = {0};
+  net_ip(ipbuf, sizeof(ipbuf));
+  std::string txt = std::string("http://") + ipbuf + " | " DESKBOT_HOSTNAME ".local";
+  ESP_LOGI(TAG, "API /api/show-ip -> %s", txt.c_str());
+  std::string out = std::string("{\"ok\":true,\"ip\":\"") + jsonEsc(ipbuf) +
+                    "\",\"mdns\":\"" DESKBOT_HOSTNAME ".local\",\"text\":\"" +
+                    jsonEsc(txt.c_str()) + "\"}";
+  httpd_resp_set_type(r, "application/json; charset=utf-8");
+  httpd_resp_send(r, out.c_str(), out.size());
+  return ESP_OK;
+}
+
+static esp_err_t onTimePost(httpd_req_t *r) {
+  addCors(r);
+  std::string body = readBody(r, 256);
+  int64_t epoch = getInt64Param(body, "epoch", 0);
+  if (!net_set_epoch(epoch)) {
+    httpd_resp_set_status(r, "400 Bad Request");
+    httpd_resp_set_type(r, "application/json");
+    httpd_resp_sendstr(r, "{\"ok\":false,\"error\":\"invalid epoch\"}");
+    return ESP_OK;
+  }
   httpd_resp_set_type(r, "application/json");
   httpd_resp_sendstr(r, "{\"ok\":true}");
   return ESP_OK;
@@ -2155,6 +2279,19 @@ static esp_err_t onChat(httpd_req_t *r) {
     httpd_resp_set_type(r, "application/json");
     httpd_resp_sendstr(r, "{\"ok\":false,\"error\":\"empty message\"}");
     return ESP_OK;
+  }
+  ESP_LOGI(TAG, "API /api/chat: %s", msg.c_str());
+  if (gHooks.exec_local) {
+    char localTxt[160] = {0};
+    char localMood[24] = {0};
+    if (gHooks.exec_local(msg.c_str(), localTxt, sizeof(localTxt), localMood, sizeof(localMood))) {
+      std::string out = std::string("{\"ok\":true,\"local\":true,\"text\":\"") +
+                        jsonEsc(localTxt) + "\",\"mood\":\"" +
+                        jsonEsc(localMood[0] ? localMood : "neutral") + "\"}";
+      httpd_resp_set_type(r, "application/json; charset=utf-8");
+      httpd_resp_send(r, out.c_str(), out.size());
+      return ESP_OK;
+    }
   }
   if (gHooks.queue_chat) gHooks.queue_chat(msg.c_str());
   httpd_resp_set_type(r, "application/json");
@@ -2269,6 +2406,23 @@ static esp_err_t onCamModePost(httpd_req_t *r) {
   snprintf(buf, sizeof(buf), "{\"ok\":true,\"mode\":%d}", mode);
   httpd_resp_set_type(r, "application/json");
   httpd_resp_sendstr(r, buf);
+  return ESP_OK;
+}
+
+static esp_err_t onEyes(httpd_req_t *r) {
+  addCors(r);
+  std::string body = readBody(r, 512);
+  deskbot_eyes_cfg_t ec = {0.0f, 0.0f, 1.0f, 1.0f, 1.0f, true, false};
+  ec.gx      = getFloatParam(body, "gx", 0.0f);
+  ec.gy      = getFloatParam(body, "gy", 0.0f);
+  ec.scale   = getFloatParam(body, "scale", 1.0f);
+  ec.breath  = getFloatParam(body, "breath", 1.0f);
+  ec.blink   = getFloatParam(body, "blink", 1.0f);
+  ec.spark   = getBoolParam(body, "spark", true);
+  ec.compact = getBoolParam(body, "compact", false);
+  if (gHooks.set_eyes) gHooks.set_eyes(&ec);
+  httpd_resp_set_type(r, "application/json");
+  httpd_resp_sendstr(r, "{\"ok\":true}");
   return ESP_OK;
 }
 
@@ -2426,6 +2580,8 @@ bool webserver_start(const deskbot_web_hooks_t *hooks) {
   reg("/api/cam-mode", HTTP_POST, onCamModePost);
   reg("/api/thermal", HTTP_GET, thermal_handler);
   reg("/api/ota", HTTP_POST, ota_handler);
+  reg("/api/eyes", HTTP_POST, onEyes);
+  reg("/api/time", HTTP_POST, onTimePost);
   reg("/api/reboot", HTTP_POST, onReboot);
   reg("/api/*", HTTP_OPTIONS, onOptions);
 

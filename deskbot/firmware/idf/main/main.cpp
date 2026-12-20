@@ -27,6 +27,38 @@
 #include "freertos/semphr.h"
 #include "ai.h"
 #include "cam.h"
+#include "thermal.h"
+#include "behavior.h"
+#include "overlay.h"
+#include "ota.h"
+
+static const char *MOOD_NAMES_15[15] = {
+  "neutral", "happy", "sad", "think", "angry", "sleepy", "love", "surprised", "wink",
+  "cool", "dizzy", "shy", "excited", "party", "cyber"
+};
+
+static const char *moodNameFromId(uint8_t id) {
+  return (id < 15) ? MOOD_NAMES_15[id] : "neutral";
+}
+
+static uint8_t moodIdFromName(const char *name) {
+  if (!name || !name[0]) return 0;
+  for (uint8_t i = 0; i < 15; i++) {
+    if (strcasecmp(name, MOOD_NAMES_15[i]) == 0) return i;
+  }
+  return 0;
+}
+
+static Expr exprFromMoodName(const char *name) {
+  if (!name || !name[0]) return Expr::NEUTRAL;
+  if (strcasecmp(name, "cool") == 0)    return Expr::WINK;
+  if (strcasecmp(name, "dizzy") == 0)   return Expr::SURPRISED;
+  if (strcasecmp(name, "shy") == 0)     return Expr::SLEEPY;
+  if (strcasecmp(name, "excited") == 0) return Expr::HAPPY;
+  if (strcasecmp(name, "party") == 0)   return Expr::HAPPY;
+  if (strcasecmp(name, "cyber") == 0)   return Expr::THINK;
+  return exprFromName(name);
+}
 
 static const char *TAG = "deskbot";
 #define BOOT_GPIO GPIO_NUM_0
@@ -139,6 +171,7 @@ static void micTask(void *) {
       bootListenUntil = 0;
       setStage("AUDIO_REC");
       micListening = true;
+      behavior_on_mic_trigger();
       cam_pause_presence(true);
       int n = audio_record(pcm, maxSamples, 2500, &noiseFloor);
       micListening = false;
@@ -165,6 +198,7 @@ static void micTask(void *) {
         setStage("WAKE_HIT");
         ESP_LOGI(TAG, "Wake word 'Hi ESP' detectat!");
         micListening = true;
+        behavior_on_mic_trigger();
         cam_pause_presence(true);
         setStage("AUDIO_REC");
         int n = audio_record(pcm, maxSamples, 2500, &noiseFloor);
@@ -228,20 +262,41 @@ static bool handleLocalCmd(const std::string &heard, std::string &outText, std::
     return true;
   }
 
-  bool isVision = n.find("ce vezi") != std::string::npos || n.find("ce e asta") != std::string::npos ||
-                  n.find("ce este asta") != std::string::npos || n.find("ce i asta") != std::string::npos ||
-                  n.find("what is this") != std::string::npos || n.find("what do you see") != std::string::npos;
-  bool isRead   = n.find("citeste asta") != std::string::npos || n.find("read this") != std::string::npos;
+  bool needVision = false;
+  vision_mode_t vMode = VISION_SEE;
+  char localBuf[96] = {0};
+  uint8_t localMood = 0;
+  if (ai_dispatch_local(heard.c_str(), localBuf, sizeof(localBuf), &localMood, &needVision, &vMode)) {
+    if (!needVision) {
+      outText = localBuf;
+      outMood = moodNameFromId(localMood);
+      return true;
+    }
+    if (!cam_ok()) { outText = "Nu am camera."; outMood = "sad"; return true; }
+    uint8_t *jpg = nullptr; size_t len = 0;
+    setStage("CAM_PHOTO");
+    if (!cam_photo(&jpg, &len)) { outText = "Poza a esuat."; outMood = "sad"; return true; }
+    std::string raw, err;
+    setStage("ASK_VISION");
+    bool ok = ai_vision(&snapCfg, jpg, len, ai_vision_prompt(vMode), raw, err);
+    free(jpg);
+    if (!ok) { outText = err; outMood = "sad"; askFailed = true; }
+    else     { parse_mood_reply(raw, outMood, outText); }
+    return true;
+  }
+
+  bool isVision = n.find("ce e asta") != std::string::npos || n.find("ce este asta") != std::string::npos ||
+                  n.find("ce i asta") != std::string::npos || n.find("what is this") != std::string::npos ||
+                  n.find("what do you see") != std::string::npos;
+  bool isRead   = n.find("read this") != std::string::npos;
   if (isVision || isRead) {
     if (!cam_ok()) { outText = "Nu am camera."; outMood = "sad"; return true; }
     uint8_t *jpg = nullptr; size_t len = 0;
     setStage("CAM_PHOTO");
     if (!cam_photo(&jpg, &len)) { outText = "Poza a esuat."; outMood = "sad"; return true; }
     std::string raw, err;
-    const char *q = isRead ? "Citeste exact textul din imagine si spune-l pe scurt."
-                           : "Descrie ce se vede in imagine; daca e o piesa electronica, rezistor sau cip, zi ce este si citeste valoarea/inscriptiile.";
     setStage("ASK_VISION");
-    bool ok = ai_vision(&snapCfg, jpg, len, q, raw, err);
+    bool ok = ai_vision(&snapCfg, jpg, len, ai_vision_prompt(isRead ? VISION_READ : VISION_SEE), raw, err);
     free(jpg);
     if (!ok) { outText = err; outMood = "sad"; askFailed = true; }
     else     { parse_mood_reply(raw, outMood, outText); }
@@ -428,6 +483,7 @@ static void processAskVoice(int n) {
 static void askWorker(void *) {
   for (;;) {
     if (xSemaphoreTake(askSem, portMAX_DELAY) != pdTRUE) continue;
+    behavior_on_ai_start();
     if (askIsVoice) {
       int n = askVoiceSamples;
       processAskVoice(n);
@@ -440,9 +496,40 @@ static void askWorker(void *) {
       }
       processAskText(msg);
     }
+    behavior_on_ai_done();
     setStage("IDLE");
     cam_pause_presence(false);
     askDone = true;
+  }
+}
+
+static void ota_verify_task(void *arg) {
+  (void)arg;
+  const int64_t deadline_ms = 90000;
+  int64_t start = esp_timer_get_time() / 1000;
+
+  while (true) {
+    vTaskDelay(pdMS_TO_TICKS(2000));
+    int64_t elapsed = esp_timer_get_time() / 1000 - start;
+    deskbot_cfg_t c; config_load(&c);
+
+    if (!config_has_wifi(&c)) {
+      ota_mark_healthy();
+      ESP_LOGI("ota", "AP-only boot verified healthy");
+      vTaskDelete(NULL);
+      return;
+    }
+    if (net_connected()) {
+      ota_mark_healthy();
+      ESP_LOGI("ota", "verified healthy after %lld ms", (long long)elapsed);
+      vTaskDelete(NULL);
+      return;
+    }
+    if (elapsed >= deadline_ms) {
+      ESP_LOGE("ota", "WiFi down after %lld ms — rolling back", (long long)elapsed);
+      vTaskDelay(pdMS_TO_TICKS(1000));
+      esp_restart();
+    }
   }
 }
 
@@ -458,6 +545,15 @@ extern "C" void app_main(void) {
   if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
     ESP_ERROR_CHECK(nvs_flash_erase());
     ESP_ERROR_CHECK(nvs_flash_init());
+  }
+
+  thermal_init();
+  overlay_init();
+  behavior_init();
+  ota_init();
+
+  if (ota_pending_verify()) {
+    xTaskCreate(ota_verify_task, "ota_v", 3072, NULL, 3, NULL);
   }
 
   gpio_reset_pin(BOOT_GPIO);
@@ -599,6 +695,7 @@ extern "C" void app_main(void) {
     if (stateMux && xSemaphoreTake(stateMux, 0) == pdTRUE) {
       if (!webMoodReq.empty()) {
         mood = webMoodReq;
+        behavior_on_mood(moodIdFromName(mood.c_str()));
         webMoodReq.clear();
       }
       if (!webSubMood.empty()) {
@@ -606,6 +703,7 @@ extern "C" void app_main(void) {
         mood = webSubMood;
         if (shownText.empty()) subOn = false;
         else setSubtitle(shownText);
+        behavior_on_mood(moodIdFromName(mood.c_str()));
         webSubReq.clear();
         webSubMood.clear();
       }
@@ -659,22 +757,33 @@ extern "C" void app_main(void) {
       nextFrame += 25;
       if (now > nextFrame + 100) nextFrame = now + 25;
 
-      std::string curMood = "neutral";
-      if (stateMux && xSemaphoreTake(stateMux, 0) == pdTRUE) {
-        curMood = mood;
-        xSemaphoreGive(stateMux);
+      behavior_frame_t bf;
+      behavior_tick(&bf);
+      overlay_tick();
+
+      overlay_t ovl;
+      if (overlay_pop_current(&ovl)) {
+        const char *om = moodNameFromId(ovl.mood);
+        if (stateMux && xSemaphoreTake(stateMux, 0) == pdTRUE) {
+          shownText = ovl.text;
+          mood = om;
+          xSemaphoreGive(stateMux);
+        }
+        setSubtitle(ovl.text);
       }
+
       deskbot_presence_t pr = cam_presence();
       if (pr.arrived) {
         greetUntil = now + 4000;
         waveCooldown = now + 15000;
-      } else if (pr.moving && pr.diff >= 20 && curMood == "neutral" && now >= waveCooldown) {
+      } else if (pr.moving && pr.diff >= 20 && now >= waveCooldown) {
         greetUntil = now + 2200;
         waveCooldown = now + 15000;
       }
       if (pr.moving) eyes.lookAt(pr.x, pr.y);
+      else eyes.lookAt((float)bf.gaze_x * 0.4f, (float)bf.gaze_y * 0.5f);
 
-      std::string face = curMood;
+      std::string face = moodNameFromId(bf.mood);
       if (askBusy) face = "think";
       else if (now < greetUntil) face = "happy";
       else if (pr.away && face == "neutral") face = "sleepy";
@@ -684,7 +793,7 @@ extern "C" void app_main(void) {
       }
 
       eyes.setListening(micListening || (now < bootListenUntil));
-      eyes.setExpression(exprFromName(face.c_str()));
+      eyes.setExpression(exprFromMoodName(face.c_str()));
       eyes.tick((uint32_t)now);
       eyes.render();
       drawSubtitle(now);

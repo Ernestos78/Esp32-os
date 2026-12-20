@@ -4,6 +4,15 @@
 #include <string>
 #include "config.h"
 
+typedef enum {
+    VISION_SEE    = 0,
+    VISION_READ   = 1,
+    VISION_DEFECT = 2,
+    VISION_COUNT  = 3,
+} vision_mode_t;
+
+const char *ai_vision_prompt(vision_mode_t mode);
+bool ai_dispatch_local(const char *msg, char *out_text, size_t out_cap, uint8_t *out_mood, bool *need_vision, vision_mode_t *vision_mode);
 bool ai_stt(const deskbot_cfg_t *c, const int16_t *pcm, int n, std::string &text, std::string &err);
 bool ai_chat(const deskbot_cfg_t *c, const std::string &user, std::string &reply, std::string &err);
 bool ai_vision(const deskbot_cfg_t *c, const uint8_t *jpg, size_t len, const std::string &question, std::string &reply, std::string &err);

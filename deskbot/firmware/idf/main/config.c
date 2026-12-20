@@ -9,6 +9,25 @@
 static const char *TAG = "cfg";
 static const char *NS = "deskbot";
 
+#define CFG_SCHEMA_VER 2
+
+static void migrate_nvs(void) {
+  nvs_handle_t h;
+  if (nvs_open("deskbot", NVS_READWRITE, &h) != ESP_OK) return;
+  int32_t ver = 0;
+  if (nvs_get_i32(h, "cfg_ver", &ver) != ESP_OK) ver = 0;
+  if (ver < 2) {
+    int32_t v;
+    if (nvs_get_i32(h, "cammode", &v) != ESP_OK) nvs_set_i32(h, "cammode", 0);
+    char buf[16]; size_t len = sizeof(buf);
+    if (nvs_get_str(h, "aiprov", buf, &len) != ESP_OK) nvs_set_str(h, "aiprov", "auto");
+    nvs_set_i32(h, "cfg_ver", CFG_SCHEMA_VER);
+    nvs_commit(h);
+    ESP_LOGW("cfg", "NVS migrated %ld -> %d", (long)ver, CFG_SCHEMA_VER);
+  }
+  nvs_close(h);
+}
+
 static void copy_str(char *dst, size_t cap, const char *src) {
   if (!cap) return;
   size_t n = src ? strlen(src) : 0;
@@ -31,6 +50,7 @@ static int get_int(nvs_handle_t h, const char *key, int def) {
 }
 
 void config_load(deskbot_cfg_t *out) {
+  migrate_nvs();
   memset(out, 0, sizeof(*out));
   copy_str(out->server, CFG_STR_MAX, "http://192.168.1.14:8000");
   copy_str(out->token, CFG_STR_MAX, "schimba-ma");

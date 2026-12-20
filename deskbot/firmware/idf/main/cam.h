@@ -30,6 +30,7 @@ void cam_get_flip(bool *vflip, bool *hmirror);
 void cam_set_mode(int mode);
 int cam_get_mode(void);
 deskbot_presence_t cam_presence(void);
+void cam_sensor_standby(void);
 
 #ifdef __cplusplus
 }

@@ -1,0 +1,945 @@
+cd /tmp/claude-0/-home-claude/4538cd21-cb25-5bb2-87b9-43ed1384f196/scratchpad && rm -rf pz2 && mkdir pz2 && cd pz2 && unzip -qo "/mnt/user-data/attachments/4538cd21-cb25-5bb2-87b9-43ed1384f196/349e409f-deskbot-esp32s3-idf-patch.zip" && find . -type f | sort && diff -rq . ../pz | head -20; wc -l deskbot/firmware/idf/main/main.cpp
+Response
+./.github/workflows/firmware.yml
+./.gitlab-ci.yml
+./LICENSE
+./README.md
+./deskbot/firmware/idf/CMakeLists.txt
+./deskbot/firmware/idf/main/CMakeLists.txt
+./deskbot/firmware/idf/main/ai.cpp
+./deskbot/firmware/idf/main/ai.h
+./deskbot/firmware/idf/main/audio.c
+./deskbot/firmware/idf/main/audio.h
+./deskbot/firmware/idf/main/cam.c
+./deskbot/firmware/idf/main/cam.h
+./deskbot/firmware/idf/main/config.c
+./deskbot/firmware/idf/main/config.h
+./deskbot/firmware/idf/main/display.c
+./deskbot/firmware/idf/main/display.h
+./deskbot/firmware/idf/main/eyes.h
+./deskbot/firmware/idf/main/gfx.h
+./deskbot/firmware/idf/main/idf_component.yml
+./deskbot/firmware/idf/main/main.cpp
+./deskbot/firmware/idf/main/net.c
+./deskbot/firmware/idf/main/net.h
+./deskbot/firmware/idf/main/portal.cpp
+./deskbot/firmware/idf/main/portal.h
+./deskbot/firmware/idf/main/textutil.h
+./deskbot/firmware/idf/main/webserver.cpp
+./deskbot/firmware/idf/main/webserver.h
+./deskbot/firmware/idf/partitions.csv
+./deskbot/firmware/idf/platformio.ini
+./deskbot/firmware/idf/sdkconfig.defaults
+./deskbot/phone/deskbot_server.py
+./deskbot/phone/web/index.html
+Files ./README.md and ../pz/README.md differ
+Files ./deskbot/firmware/idf/main/ai.cpp and ../pz/deskbot/firmware/idf/main/ai.cpp differ
+Files ./deskbot/firmware/idf/main/ai.h and ../pz/deskbot/firmware/idf/main/ai.h differ
+Files ./deskbot/firmware/idf/main/cam.c and ../pz/deskbot/firmware/idf/main/cam.c differ
+Files ./deskbot/firmware/idf/main/cam.h and ../pz/deskbot/firmware/idf/main/cam.h differ
+Files ./deskbot/firmware/idf/main/config.c and ../pz/deskbot/firmware/idf/main/config.c differ
+Files ./deskbot/firmware/idf/main/config.h and ../pz/deskbot/firmware/idf/main/config.h differ
+Files ./deskbot/firmware/idf/main/eyes.h and ../pz/deskbot/firmware/idf/main/eyes.h differ
+Files ./deskbot/firmware/idf/main/main.cpp and ../pz/deskbot/firmware/idf/main/main.cpp differ
+Files ./deskbot/firmware/idf/main/textutil.h and ../pz/deskbot/firmware/idf/main/textutil.h differ
+Files ./deskbot/firmware/idf/main/webserver.cpp and ../pz/deskbot/firmware/idf/main/webserver.cpp differ
+Files ./deskbot/firmware/idf/main/webserver.h and ../pz/deskbot/firmware/idf/main/webserver.h differ
+696 deskbot/firmware/idf/main/main.cpp
+Shell cwd was reset to /home/claude
+Request
+cd /tmp/claude-0/-home-claude/4538cd21-cb25-5bb2-87b9-43ed1384f196/scratchpad/pz2/deskbot/firmware/idf/main && sed -n 1,200p main.cpp
+Response
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include <string>
+#include <vector>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "driver/gpio.h"
+#include "nvs_flash.h"
+#include "esp_timer.h"
+#include "esp_heap_caps.h"
+#include "esp_psram.h"
+#include "esp_system.h"
+#include "esp_attr.h"
+#include "esp_log.h"
+
+#include "config.h"
+#include "gfx.h"
+#include "eyes.h"
+#include "textutil.h"
+#include "display.h"
+#include "audio.h"
+#include "net.h"
+#include "portal.h"
+#include "webserver.h"
+#include "freertos/semphr.h"
+#include "ai.h"
+#include "cam.h"
+
+static const char *TAG = "deskbot";
+#define BOOT_GPIO GPIO_NUM_0
+
+static deskbot_cfg_t cfg;
+static Gfx gfx;
+static Eyes<Gfx> eyes(gfx, 7);
+
+static int16_t *pcm = nullptr;
+static int maxSamples = RATE * MAX_SECONDS;
+static float noiseFloor = 400.0f;
+
+static volatile bool micListening = false;
+static volatile bool utterReady = false;
+static volatile int  utterN = 0;
+static volatile int64_t bootListenUntil = 0;
+
+static volatile bool askBusy = false, askDone = false, askFailed = false;
+static std::string shownText, mood = "neutral";
+static std::vector<std::string> subLines;
+static size_t subPage = 0;
+static int64_t subT = 0;
+static bool subOn = false;
+static int64_t greetUntil = 0;
+static int64_t waveCooldown = 0;
+static std::string activeFace = "neutral";
+static bool gCamReady = false;
+static bool gMicReady = false;
+static SemaphoreHandle_t stateMux = nullptr;
+static SemaphoreHandle_t askSem = nullptr;
+static bool askWorkerReady = false;
+static volatile bool askIsVoice = false;
+static volatile int askVoiceSamples = 0;
+static std::string askTextReq;
+static std::string webMoodReq, webSubReq, webSubMood, webChatReq;
+static volatile bool webWakeReq = false, webShowIpReq = false;
+
+#define RTC_STAGE_MAGIC 0xDB07BEEFu
+RTC_NOINIT_ATTR static uint32_t rtcStageMagic;
+RTC_NOINIT_ATTR static char rtcStage[32];
+static char lastCrashStage[32] = "";
+static inline void setStage(const char *s) {
+  if (!s) return;
+  rtcStageMagic = RTC_STAGE_MAGIC;
+  strncpy(rtcStage, s, sizeof(rtcStage) - 1);
+  rtcStage[sizeof(rtcStage) - 1] = '\0';
+}
+
+static int64_t nowMs() { return esp_timer_get_time() / 1000; }
+
+static void showStatus(const char *a, const char *b = "", const char *c = "") {
+  ESP_LOGI(TAG, "[status] %s | %s | %s", a, b, c);
+  if (!display_ok()) return;
+  gfx.clear();
+  gfx.text(0, 6, a);
+  gfx.text(0, 20, b);
+  gfx.text(0, 34, c);
+  display_flush(gfx.fb, true);
+}
+
+static void setSubtitle(const std::string &raw) {
+  subLines = wrap_lines(raw, 21);
+  subPage = 0;
+  subT = nowMs();
+  subOn = !subLines.empty();
+}
+
+static void drawSubtitle(int64_t now) {
+  if (!subOn) { eyes.setCompact(false); return; }
+  eyes.setCompact(true);
+  if (now - subT > 4000) {
+    subT = now;
+    subPage++;
+    if (subPage * 2 >= subLines.size()) { subOn = false; return; }
+  }
+  for (int l = 0; l < 2 && subPage * 2 + l < subLines.size(); l++) {
+    const std::string &ln = subLines[subPage * 2 + l];
+    int x = (128 - (int)ln.size() * 6) / 2;
+    if (x < 0) x = 0;
+    gfx.text(x, 47 + l * 9, ln.c_str());
+  }
+  if ((subPage + 1) * 2 < subLines.size()) { gfx.color(1); gfx.px(126, 62); }
+}
+
+static bool bootHeld(int ms) {
+  if (gpio_get_level(BOOT_GPIO) != 0) return false;
+  int64_t t0 = nowMs();
+  while (gpio_get_level(BOOT_GPIO) == 0) {
+    if (nowMs() - t0 > ms) return true;
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
+  return false;
+}
+
+static void micTask(void *) {
+  int chunk = wake_chunk();
+  size_t wbytes = (size_t)chunk * sizeof(int16_t);
+  size_t alignBytes = (wbytes + 15u) & ~15u;
+  int16_t *wbuf = (int16_t *)heap_caps_aligned_alloc(16, alignBytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (!wbuf) wbuf = (int16_t *)heap_caps_aligned_alloc(16, alignBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!wbuf) wbuf = (int16_t *)malloc(wbytes);
+  bool resume = true;
+
+  for (;;) {
+    if (!wbuf || !pcm) { vTaskDelay(pdMS_TO_TICKS(100)); continue; }
+    if (askBusy || utterReady) { vTaskDelay(pdMS_TO_TICKS(20)); resume = true; continue; }
+
+    int64_t now 
+Output truncated
+Request
+cd /tmp/claude-0/-home-claude/4538cd21-cb25-5bb2-87b9-43ed1384f196/scratchpad/pz2/deskbot/firmware/idf/main && sed -n 200,696p main.cpp
+Response
+  deskbot_cfg_t snapCfg;
+  copyCfgSafe(&snapCfg);
+
+  if (n.find("trezeste pc") != std::string::npos || n.find("porneste pc") != std::string::npos ||
+      n.find("wake pc") != std::string::npos) {
+    if (net_wol(snapCfg.mac)) { outText = "Trezesc PC-ul."; outMood = "happy"; }
+    else                       { outText = "Nu am MAC-ul setat."; outMood = "sad"; }
+    return true;
+  }
+
+  if (n.find("care e ip") != std::string::npos || n.find("adresa ip") != std::string::npos ||
+      n.find("ce ip") != std::string::npos || n.find("ce retea") != std::string::npos) {
+    char ipbuf[24] = {0};
+    net_ip(ipbuf, sizeof(ipbuf));
+    outText = std::string("IP: ") + ipbuf + " (" DESKBOT_HOSTNAME ".local)";
+    outMood = "happy";
+    return true;
+  }
+
+  if (n.find("cat e ceasul") != std::string::npos || n.find("ce ora") != std::string::npos) {
+    int h = 0, m = 0;
+    if (net_time(&h, &m, nullptr, nullptr, nullptr)) {
+      char buf[32];
+      snprintf(buf, sizeof(buf), "Este ora %02d:%02d.", h, m);
+      outText = buf; outMood = "neutral";
+    } else {
+      outText = "Nu stiu inca ora."; outMood = "sad";
+    }
+    return true;
+  }
+
+  bool isVision = n.find("ce vezi") != std::string::npos || n.find("ce e asta") != std::string::npos ||
+                  n.find("ce este asta") != std::string::npos || n.find("ce i asta") != std::string::npos ||
+                  n.find("what is this") != std::string::npos || n.find("what do you see") != std::string::npos;
+  bool isRead   = n.find("citeste asta") != std::string::npos || n.find("read this") != std::string::npos;
+  if (isVision || isRead) {
+    if (!cam_ok()) { outText = "Nu am camera."; outMood = "sad"; return true; }
+    uint8_t *jpg = nullptr; size_t len = 0;
+    setStage("CAM_PHOTO");
+    if (!cam_photo(&jpg, &len)) { outText = "Poza a esuat."; outMood = "sad"; return true; }
+    std::string raw, err;
+    const char *q = isRead ? "Citeste exact textul din imagine si spune-l pe scurt."
+                           : "Descrie ce se vede in imagine; daca e o piesa electronica, rezistor sau cip, zi ce este si citeste valoarea/inscriptiile.";
+    setStage("ASK_VISION");
+    bool ok = ai_vision(&snapCfg, jpg, len, q, raw, err);
+    free(jpg);
+    if (!ok) { outText = err; outMood = "sad"; askFailed = true; }
+    else     { parse_mood_reply(raw, outMood, outText); }
+    return true;
+  }
+  return false;
+}
+
+static void setMoodAndText(const std::string &newText, const std::string &newMood) {
+  if (stateMux && xSemaphoreTake(stateMux, pdMS_TO_TICKS(50)) == pdTRUE) {
+    shownText = newText;
+    mood = newMood;
+    xSemaphoreGive(stateMux);
+  } else {
+    shownText = newText;
+    mood = newMood;
+  }
+}
+
+static void processAskText(const std::string &heard) {
+  std::string outText, outMood, err;
+  askFailed = false;
+  if (heard.empty()) return;
+  if (handleLocalCmd(heard, outText, outMood)) {
+    setMoodAndText(outText, outMood);
+    return;
+  }
+  deskbot_cfg_t snapCfg;
+  copyCfgSafe(&snapCfg);
+  std::string raw;
+  setStage("ASK_CHAT");
+  if (!ai_chat(&snapCfg, heard, raw, err)) {
+    askFailed = true;
+    setMoodAndText(err, "sad");
+  } else {
+    parse_mood_reply(raw, outMood, outText);
+    setMoodAndText(outText, outMood);
+  }
+}
+
+static void webGetStatus(deskbot_web_status_t *out) {
+  if (!out) return;
+  memset(out, 0, sizeof(*out));
+  net_ip(out->ip, sizeof(out->ip));
+  snprintf(out->mdns, sizeof(out->mdns), "%s.local", DESKBOT_HOSTNAME);
+  snprintf(out->ssid, sizeof(out->ssid), "%s", cfg.ssid);
+  if (stateMux && xSemaphoreTake(stateMux, pdMS_TO_TICKS(20)) == pdTRUE) {
+    snprintf(out->mood, sizeof(out->mood), "%s", activeFace.c_str());
+    snprintf(out->subtitle, sizeof(out->subtitle), "%s", shownText.c_str());
+    snprintf(out->ai_provider, sizeof(out->ai_provider), "%s", cfg.ai_provider[0] ? cfg.ai_provider : "auto");
+    snprintf(out->ai_model, sizeof(out->ai_model), "%s", cfg.ai_model);
+    snprintf(out->vis_model, sizeof(out->vis_model), "%s", cfg.vis_model);
+    out->cam_mode = cfg.cam_mode;
+    xSemaphoreGive(stateMux);
+  }
+  out->rssi = net_rssi();
+  out->wake_mode = cfg.wake;
+  out->c
+Output truncated
+
+Checking the headers and API the code relies on.
+
+Mapping where the loading cue fits into the frame loop.
+
+Planning the boot and event animations.
+
+Adding timer, clock and extra idle animations.
+
+Designing hello, sneeze, music and eyeroll animations.
+
+Planning a wake-word ping animation.
+
+Request
+cd /tmp/claude-0/-home-claude/4538cd21-cb25-5bb2-87b9-43ed1384f196/scratchpad/pz2/deskbot/firmware/idf/main && cat cam.h net.h ai.h audio.h display.h; sed -n 1,60p config.h; sed -n 1,60p eyes.h; grep -n "away\|AWAY\|arrived" cam.c | head -30; grep -n "err = \|err=\|\"Limita\|\"Cheia\|\"Nu am" ai.cpp | head -20; grep -n "inline" textutil.h
+Response
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+bool deskbot_cam_init(const char *pins);
+bool cam_ok(void);
+bool cam_photo(uint8_t **jpg, size_t *len);
+
+typedef struct {
+  bool moving;
+  float x, y;
+  bool away;
+  bool arrived;
+  bool ok;
+  int diff;
+  uint32_t frames;
+  int mode;
+  bool sleeping;
+} deskbot_presence_t;
+
+void cam_start_presence(bool mirror);
+void cam_pause_presence(bool paused);
+void cam_set_flip(bool vflip, bool hmirror);
+void cam_get_flip(bool *vflip, bool *hmirror);
+void cam_set_mode(int mode);
+int cam_get_mode(void);
+deskbot_presence_t cam_presence(void);
+
+#ifdef __cplusplus
+}
+#endif
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+void net_init(void);
+bool net_connect(const char *ssid, const char *pass, int timeoutMs, char *why, size_t whyCap);
+bool net_connected(void);
+void net_ip(char *out, size_t cap);
+int net_rssi(void);
+void net_start_mdns(const char *hostname);
+void net_start_sntp(void);
+bool net_wait_time(int timeoutMs);
+bool net_time(int *h, int *m, int *day, int *mon, int *wday);
+bool net_wol(const char *mac);
+
+#ifdef __cplusplus
+}
+#endif
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+#include <string>
+#include "config.h"
+
+bool ai_stt(const deskbot_cfg_t *c, const int16_t *pcm, int n, std::string &text, std::string &err);
+bool ai_chat(const deskbot_cfg_t *c, const std::string &user, std::string &reply, std::string &err);
+bool ai_vision(const deskbot_cfg_t *c, const uint8_t *jpg, size_t len, const std::string &question, std::string &reply, std::string &err);
+bool ai_list_models(const deskbot_cfg_t *c, std::string &jsonOut);
+void ai_stats(int *stt, int *chat, int *vision, int *backup);
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+bool audio_init(int sck, int ws, int sd);
+float audio_read(int16_t *out, int n);
+
+bool wake_init(void);
+int wake_chunk(void);
+bool wake_detect(int16_t *chunk);
+
+int audio_record(int16_t *pcm, int maxSamples, int waitMs, float *noise);
+
+#ifdef __cplusplus
+}
+#endif
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+bool display_init(int sda, int scl, bool sh1106);
+bool display_ok(void);
+void display_flush(const uint8_t *fb, bool force);
+
+#ifdef __cplusplus
+}
+#endif
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include <stdbool.h>
+
+#ifndef DESKBOT_WAKEWORD
+#define DESKBOT_WAKEWORD 1
+#endif
+
+#define DESKBOT_LICENSE "GPL-3.0-or-later"
+#define DESKBOT_HOSTNAME "deskbot"
+
+#define OLED_I2C_HZ 400000
+#define RATE 16000
+#define MAX_SECONDS 8
+#define CFG_STR_MAX 128
+#define CFG_PINS_MAX 96
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct {
+  char ssid[CFG_STR_MAX];
+  char pass[CFG_STR_MAX];
+  char server[CFG_STR_MAX];
+  char token[CFG_STR_MAX];
+  char groq_key[CFG_STR_MAX];
+  char gemini_key[CFG_STR_MAX];
+  char mac[32];
+  char cam_pins[CFG_PINS_MAX];
+  char low_pins[CFG_PINS_MAX];
+  char high_pins[CFG_PINS_MAX];
+  char ai_provider[16];
+  char ai_model[64];
+  char vis_model[64];
+  int sda, scl;
+  int sck, ws, sd;
+  int wake;
+  int sh1106;
+  int mirror;
+  int cam_mode;
+} deskbot_cfg_t;
+
+void config_load(deskbot_cfg_t *out);
+bool config_set_str(const char *key, const char *val);
+bool config_set_int(const char *key, int val);
+bool config_erase_key(const char *key);
+bool config_has_wifi(const deskbot_cfg_t *c);
+void config_drive_pins(const deskbot_cfg_t *c);
+
+#ifdef __cplusplus
+}
+#endif
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include <stdint.h>
+#include <string.h>
+#include <strings.h>
+#include <math.h>
+#include <stdlib.h>
+#include <algorithm>
+
+enum class Expr : uint8_t {
+  NEUTRAL = 0,
+  HAPPY,
+  SAD,
+  THINK,
+  ANGRY,
+  SLEEPY,
+  LOVE,
+  SURPRISED,
+  WINK,
+  COOL,
+  DIZZY,
+  SHY,
+  EXCITED,
+  PARTY,
+  CYBER
+};
+
+inline Expr exprFromName(const char *name) {
+  if (!name || !name[0]) return Expr::NEUTRAL;
+  if (strcasecmp(name, "happy") == 0)     return Expr::HAPPY;
+  if (strcasecmp(name, "sad"
+Output truncated
+Checking the existing eye expressions in the code.
+Request
+cd /tmp/claude-0/-home-claude/4538cd21-cb25-5bb2-87b9-43ed1384f196/scratchpad/pz2/deskbot/firmware/idf/main && sed -n 270,300p cam.c; sed -n 55,80p textutil.h; sed -n 60,110p eyes.h | head -80; grep -n "void \(clear\|color\|px\|line\|box\|disc\|tri\|rbox\|text\)" gfx.h
+Response
+    hasPrev = true;
+
+    // Ignora schimbarile globale bruste de lumina (ex: lampa / AEC)
+    bool realMove = (diffCnt >= 3 && diffCnt <= 140);
+    int64_t now = esp_timer_get_time();
+    bool logArr = false, logAway = false;
+    taskENTER_CRITICAL(&presSpin);
+    pres.ok = true;
+    pres.diff = diffCnt;
+    pres.frames = frameCnt;
+    pres.mode = camMode;
+    pres.sleeping = camSleeping;
+    if (realMove) {
+      float nx = sumX / (float)diffCnt;
+      if (camMirror && !camHMirror) nx = -nx;
+      float ny = sumY / (float)diffCnt;
+      pres.x += (nx - pres.x) * 0.30f;
+      pres.y += (ny - pres.y) * 0.30f;
+      pres.moving = true;
+      if (wasAway) { pres.arrived = true; wasAway = false; logArr = true; }
+      pres.away = false;
+      lastMoveUs = now;
+    } else {
+      pres.moving = false;
+      if (!wasAway && (now - lastMoveUs > 35LL * 1000000LL)) {
+        pres.away = true;
+        wasAway = true;
+        logAway = true;
+      }
+    }
+    taskEXIT_CRITICAL(&presSpin);
+  if (!cur.empty() && out.size() < 24) out.push_back(cur);
+  return out;
+}
+
+inline std::string norm_text(const std::string &s) {
+  std::string a = ascii_fold(s), o;
+  for (char ch : a) {
+    unsigned char u = (unsigned char)ch;
+    if (u >= 'A' && u <= 'Z') o.push_back((char)(u + 32));
+    else if ((u >= 'a' && u <= 'z') || (u >= '0' && u <= '9')) o.push_back((char)u);
+    else if (!o.empty() && o.back() != ' ') o.push_back(' ');
+  }
+  while (!o.empty() && o.back() == ' ') o.pop_back();
+  return o;
+}
+
+inline void trim_str(std::string &s) {
+  while (!s.empty() && (unsigned char)s.front() <= ' ') s.erase(0, 1);
+  while (!s.empty() && (unsigned char)s.back()  <= ' ') s.pop_back();
+}
+
+inline void parse_mood_reply(const std::string &raw, std::string &mood, std::string &text) {
+  text = raw;
+  trim_str(text);
+  mood = "neutral";
+  if (!text.empty() && text[0] == '[') {
+  }
+
+  void setCompact(bool compact) { compact_ = compact; }
+  void setListening(bool listen) { listening_ = listen; }
+
+  void confused() { confusedUntil_ = lastNow_ + 900u; }
+
+  void lookAt(float x, float y) {
+    gazeReqX_ = std::max(-1.0f, std::min(1.0f, x));
+    gazeReqY_ = std::max(-1.0f, std::min(1.0f, y));
+    gazeReqUntil_ = lastNow_ + 4000u;
+  }
+
+  void tick(uint32_t nowMs) {
+    if (lastNow_ == 0u) {
+      lastNow_ = nowMs;
+      nextBlink_ = nowMs + 2600u;
+      nextSaccade_ = nowMs + 1800u;
+    }
+    uint32_t dtMs = nowMs - lastNow_;
+    if (dtMs > 120u) dtMs = 120u;
+    lastNow_ = nowMs;
+    float dt = (float)dtMs / 1000.0f;
+    float k = std::min(1.0f, dt * 11.0f);
+
+    applyTarget(expr_, tgt_);
+    if (compact_) {
+      for (int i = 0; i < 2; i++) {
+        tgt_.eye[i].w *= 0.80f;
+        tgt_.eye[i].h *= 0.70f;
+        tgt_.eye[i].yoff -= 8.0f;
+      }
+      tgt_.mouthW = 0.0f;
+    }
+
+    // Smooth pose interpolation
+    for (int i = 0; i < 2; i++) {
+      EyeP &c = cur_.eye[i];
+      const EyeP &t = tgt_.eye[i];
+      c.w     += (t.w     - c.w)     * k;
+      c.h     += (t.h     - c.h)     * k;
+      c.r     += (t.r     - c.r)     * k;
+      c.lid   += (t.lid   - c.lid)   * k;
+      c.slope += (t.slope - c.slope) * k;
+      c.cheek += (t.cheek - c.cheek) * k;
+      c.yoff  += (t.yoff  - c.yoff)  * k;
+      c.heart += (t.heart - c.heart) * k;
+    }
+    cur_.mouthW += (tgt_.mouthW - cur_.mouthW) * k;
+    cur_.mouthC += (tgt_.mouthC - cur_.mouthC) * k;
+    cur_.mouthO += (tgt_.mouthO - cur_.mouthO) * k;
+33:  void clear() { memset(fb, 0, sizeof(fb)); }
+34:  void color(int v) { c = v ? 1 : 0; }
+36:  void px(int x, int y) {
+44:  void line(int x0, int y0, int x1, int y1) {
+56:  void box(int x, int y, int w, int h) {
+62:  void rbox(int x, int y, int w, int h, int r) {
+76:  void disc(int cx, int cy, int r) {
+82:  void tri(int x0, int y0, int x1, int y1, int x2, int y2) {
+95:  void text(int x, int y, const char *s) {
+Shell cwd was reset to /home/claude
+Comparing eye sizes against the base shape.
+Request
+cd /tmp/claude-0/-home-claude/4538cd21-cb25-5bb2-87b9-43ed1384f196/scratchpad/pz2/deskbot/firmware/idf/main && grep -n "NEUTRAL\|case Expr" eyes.h | head -30; grep -n "void render" -A45 eyes.h | head -90
+Response
+11:  NEUTRAL = 0,
+29:  if (!name || !name[0]) return Expr::NEUTRAL;
+44:  return Expr::NEUTRAL;
+51:    applyTarget(Expr::NEUTRAL, cur_);
+52:    applyTarget(Expr::NEUTRAL, tgt_);
+333:      case Expr::HAPPY:
+337:      case Expr::SAD:
+341:      case Expr::ANGRY:
+345:      case Expr::SLEEPY:
+349:      case Expr::LOVE:
+353:      case Expr::SURPRISED:
+357:      case Expr::WINK:
+362:      case Expr::THINK:
+367:      case Expr::COOL:
+371:      case Expr::DIZZY:
+376:      case Expr::SHY:
+380:      case Expr::EXCITED:
+384:      case Expr::PARTY:
+388:      case Expr::CYBER:
+392:      case Expr::NEUTRAL:
+400:  Expr expr_ = Expr::NEUTRAL;
+172:  void render() {
+173-    g_.clear();
+174-    float tSec = (float)lastNow_ * 0.001f;
+175-    float breath = sinf(tSec * 2.1f) * (expr_ == Expr::SLEEPY ? 1.8f : 0.8f);
+176-    float ex = gazeX_ * 9.0f;
+177-    float ey = gazeY_ * 4.5f;
+178-    float shakeX = 0.0f;
+179-    if (lastNow_ < confusedUntil_) {
+180-      shakeX = sinf(tSec * 36.0f) * 5.0f;
+181-    } else if (expr_ == Expr::ANGRY) {
+182-      shakeX = ((int)(rng() % 3u) - 1) * 0.7f;
+183-    }
+184-    float bounceY = bounce_ > 0.0f ? -sinf(bounce_ * 3.14159f) * 2.5f : 0.0f;
+185-    if (expr_ == Expr::PARTY) bounceY += -fabsf(sinf(tSec * 14.0f)) * 4.2f;
+186-    else if (expr_ == Expr::EXCITED) bounceY += sinf(tSec * 22.0f) * 2.0f;
+187-
+188-    for (int i = 0; i < 2; i++) {
+189-      const EyeP &p = cur_.eye[i];
+190-      int cx = (int)lroundf((i == 0 ? 38.0f : 90.0f) + ex + shakeX);
+191-      int cy = (int)lroundf(29.0f + p.yoff + ey * 0.8f + bounceY);
+192-
+193-      if (p.heart > 0.45f) {
+194-        drawHeart(cx, cy, (int)lroundf(8.0f + 1.2f * sinf(tSec * 10.0f)));
+195-        continue;
+196-      }
+197-
+198-      float fullH = p.h + breath;
+199-      if (expr_ == Expr::PARTY) fullH *= (0.80f + 0.24f * sinf(tSec * 14.0f + (float)i * 1.4f));
+200-      fullH *= (1.0f + 0.12f * gazeX_ * (i == 1 ? 1.0f : -1.0f));
+201-      int w = std::max(6, (int)lroundf(p.w));
+202-      int h = std::max(2, (int)lroundf(fullH * (1.0f - 0.90f * blink_)));
+203-      int r = (int)lroundf(p.r * (h < (int)fullH && fullH > 1.0f ? (float)h / fullH : 1.0f));
+204-      r = std::max(0, std::min(r, std::min(w / 2, h / 2)));
+205-
+206-      int x = cx - w / 2;
+207-      int y = cy - h / 2 + (expr_ == Expr::PARTY ? (int)lroundf(sinf(tSec * 14.0f + (float)i * 2.0f) * 2.0f) : 0);
+208-      g_.color(1);
+209-      g_.rbox(x, y, w, h, r);
+210-
+211-      // Slanted top eyelids (sad / angry / sleepy / think)
+212-      g_.color(0);
+213-      float lid = p.lid * fullH;
+214-      if (lid > 0.8f && h > 6) {
+215-        float slope = p.slope * 0.24f * (float)w * 0.5f;
+216-        int inn = (i == 0) ? 1 : -1;
+217-        int aL = std::max(0, (int)lroundf(lid + (inn == -1 ? slope : -slope)));
+Shell cwd was reset to /home/claude
+
+Am citit main.cpp-ul tau (bucla UI, workerul AI, camera, WiFi). Adaug cateva animatii noi si le leg direct de evenimentele din codul tau, ca sa nu mai trebuiasca sa le conectezi tu. Revin cu zip-ul.
+
+Request
+cd /tmp/claude-0/-home-claude/4538cd21-cb25-5bb2-87b9-43ed1384f196/scratchpad/pz2/deskbot/firmware/idf/main && sed -n 385,400p eyes.h; sed -n 1,40p gfx.h | head -40; cat webserver.h | sed -n 1,64p | grep -n "hooks\|(\*"␣
+Response
+        p.eye[0] = p.eye[1] = {28.0f, 32.0f, 12.0f, 0.0f, 0.0f, 0.42f, -1.0f, 0.0f};
+        p.mouthW = 22.0f; p.mouthC = 1.00f;
+        break;
+      case Expr::CYBER:
+        p.eye[0] = p.eye[1] = {34.0f, 11.0f, 2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+        p.mouthW = 14.0f; p.mouthC = 0.0f;
+        break;
+      case Expr::NEUTRAL:
+      default:
+        break;
+    }
+  }
+
+  G &g_;
+  int defaultR_;
+  Expr expr_ = Expr::NEUTRAL;
+#pragma once
+#include <stdint.h>
+#include <string.h>
+#include <stdlib.h>
+#include <algorithm>
+
+static const uint8_t FONT5x7[95][5] = {
+  {0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x5F,0x00,0x00},{0x00,0x07,0x00,0x07,0x00},{0x14,0x7F,0x14,0x7F,0x14},{0x24,0x2A,0x7F,0x2A,0x12},
+  {0x23,0x13,0x08,0x64,0x62},{0x36,0x49,0x56,0x20,0x50},{0x00,0x08,0x07,0x03,0x00},{0x00,0x1C,0x22,0x41,0x00},{0x00,0x41,0x22,0x1C,0x00},
+  {0x2A,0x1C,0x7F,0x1C,0x2A},{0x08,0x08,0x3E,0x08,0x08},{0x00,0x80,0x70,0x30,0x00},{0x08,0x08,0x08,0x08,0x08},{0x00,0x00,0x60,0x60,0x00},
+  {0x20,0x10,0x08,0x04,0x02},{0x3E,0x51,0x49,0x45,0x3E},{0x00,0x42,0x7F,0x40,0x00},{0x72,0x49,0x49,0x49,0x46},{0x21,0x41,0x49,0x4D,0x33},
+  {0x18,0x14,0x12,0x7F,0x10},{0x27,0x45,0x45,0x45,0x39},{0x3C,0x4A,0x49,0x49,0x31},{0x41,0x21,0x11,0x09,0x07},{0x36,0x49,0x49,0x49,0x36},
+  {0x46,0x49,0x49,0x29,0x1E},{0x00,0x00,0x14,0x00,0x00},{0x00,0x40,0x34,0x00,0x00},{0x00,0x08,0x14,0x22,0x41},{0x14,0x14,0x14,0x14,0x14},
+  {0x00,0x41,0x22,0x14,0x08},{0x02,0x01,0x59,0x09,0x06},{0x3E,0x41,0x5D,0x59,0x4E},{0x7C,0x12,0x11,0x12,0x7C},{0x7F,0x49,0x49,0x49,0x36},
+  {0x3E,0x41,0x41,0x41,0x22},{0x7F,0x41,0x41,0x41,0x3E},{0x7F,0x49,0x49,0x49,0x41},{0x7F,0x09,0x09,0x09,0x01},{0x3E,0x41,0x41,0x51,0x73},
+  {0x7F,0x08,0x08,0x08,0x7F},{0x00,0x41,0x7F,0x41,0x00},{0x20,0x40,0x41,0x3F,0x01},{0x7F,0x08,0x14,0x22,0x41},{0x7F,0x40,0x40,0x40,0x40},
+  {0x7F,0x02,0x1C,0x02,0x7F},{0x7F,0x04,0x08,0x10,0x7F},{0x3E,0x41,0x41,0x41,0x3E},{0x7F,0x09,0x09,0x09,0x06},{0x3E,0x41,0x51,0x21,0x5E},
+  {0x7F,0x09,0x19,0x29,0x46},{0x26,0x49,0x49,0x49,0x32},{0x03,0x01,0x7F,0x01,0x03},{0x3F,0x40,0x40,0x40,0x3F},{0x1F,0x20,0x40,0x20,0x1F},
+  {0x3F,0x40,0x38,0x40,0x3F},{0x63,0x14,0x08,0x14,0x63},{0x03,0x04,0x78,0x04,0x03},{0x61,0x59,0x49,0x4D,0x43},{0x00,0x7F,0x41,0x41,0x00},
+  {0x02,0x04,0x08,0x10,0x20},{0x00,0x41,0x41,0x7F,0x00},{0x04,0x02,0x01,0x02,0x04},{0x40,0x40,0x40,0x40,0x40},{0x00,0x03,0x07,0x08,0x00},
+  {0x20,0x54,0x54,0x54,0x78},{0x7F,0x48,0x44,0x44,0x38},{0x38,0x44,0x44,0x44,0x28},{0x38,0x44,0x44,0x48,0x7F},{0x38,0x54,0x54,0x54,0x18},
+  {0x08,0x7E,0x09,0x02,0x00},{0x18,0xA4,0xA4,0xA4,0x7C},{0x7F,0x08,0x04,0x04,0x78},{0x00,0x44,0x7D,0x40,0x00},{0x40,0x80,0x84,0x7D,0x00},
+  {0x7F,0x10,0x28,0x44,0x00},{0x00,0x41,0x7F,0x40,0x00},{0x7C,0x04,0x18,0x04,0x78},{0x7C,0x08,0x04,0x04,0x78},{0x38,0x44,0x44,0x44,0x38},
+  {0xFC,0x24,0x24,0x24,0x18},{0x18,0x24,0x24,0x18,0xFC},{0x7C,0x08,0x04,0x04,0x08},{0x48,0x54,0x54,0x54,0x20},{0x04,0x3F,0x44,0x40,0x20},
+  {0x3C,0x40,0x40,0x20,0x7C},{0x1C,0x20,0x40,0x20,0x1C},{0x3C,0x40,0x30,0x40,0x3C},{0x44,0x28,0x10,0x28,0x44},{0x1C,0xA0,0xA0,0xA0,0x7C},
+  {0x44,0x64,0x54,0x4C,0x44},{0x08,0x36,0x41,0x41,0x00},{0x00,0x00,0x7F,0x00,0x00},{0x00,0x41,0x41,0x36,0x08},{0x08,0x04,0x08,0x10,0x08}
+};
+
+struct Gfx {
+  uint8_t fb[1024]{};
+  int c = 1;
+
+  void clear() { memset(fb, 0, sizeof(fb)); }
+  void color(int v) { c = v ? 1 : 0; }
+
+  void px(int x, int y) {
+    if ((unsigned)x >= 128u || (unsigned)y >= 64u) return;
+    int idx = (y >> 3) * 128 + x;
+    uint8_t m = (uint8_t)(1u << (y & 7));
+    if (c) fb[idx] |= m;
+55:  void (*get_status)(deskbot_web_status_t *out);
+56:  void (*set_mood)(const char *mood);
+57:  void (*set_subtitle)(const char *text, const char *mood);
+58:  void (*trigger_wake)(void);
+59:  void (*trigger_show_ip)(void);
+60:  void (*queue_chat)(const char *message);
+61:  void (*get_cfg)(deskbot_cfg_t *out);
+62:  void (*set_model)(const char *provider, const char *model, const char *vis_model);
+63:  void (*set_cam_mode)(int mode);
+64:} deskbot_web_hooks_t;
+Shell cwd was reset to /home/claude
+
+Choosing default eye dimensions for the character model.
+
+Adding five more animation types to the pack.
+
+Designing the sneeze animation's timing and facial expression.
+
+Designing the wave and hello animation's hand shape.
+
+Designing the eye-roll and blink animation's pupils and eyelids.
+
+Request
+cd /tmp/claude-0/-home-claude/4538cd21-cb25-5bb2-87b9-43ed1384f196/scratchpad/animpack && python3 - <<'EOF'
+p='anim_pack.h'; s=open(p).read()
+def rep(a,b,cnt=1):
+    global s
+    assert s.count(a)==cnt,(a,s.count(a)); s=s.replace(a,b)
+rep("AN_CLOCK, AN_ALARM, AN_COUNT };","AN_CLOCK, AN_ALARM,\n               AN_SNEEZE, AN_MUSIC, AN_HELLO, AN_EYEROLL, AN_PING, AN_COUNT };")
+rep("  EV_STOP              // end any looping animation","""  EV_SNEEZE,           // random, rare, when it has been idle and calm for a few minutes            -> SNEEZE (2.6 s)
+  EV_MUSIC,            // "canta", "danseaza", "pune muzica" (a=1: until stop())                    -> MUSIC (4 s)
+  EV_HELLO,            // "salut", "buna ziua" or somebody walks up to it                           -> HELLO (2.6 s)
+  EV_ANNOYED,          // "taci", "esti prost", or 3 identical questions                            -> EYEROLL (2.2 s)
+  EV_WAKEWORD,         // "Hi ESP" heard / BOOT pressed: instant feedback before it listens        -> PING (0.6 s)
+  EV_STOP              // end any looping animation""")
+rep("""  {"alarm",     3400, "Cand expira un timer / alarma / reminder (EV_TIMER)"},
+};""","""  {"alarm",     3400, "Cand expira un timer / alarma / reminder (EV_TIMER)"},
+  {"sneeze",    2600, "Rar, la intamplare, dupa cateva minute linistit (EV_SNEEZE)"},
+  {"music",     4000, "Cand ii spui \\"canta\\" / \\"danseaza\\" / \\"pune muzica\\" (EV_MUSIC)"},
+  {"hello",     2600, "Cand spui \\"salut\\" sau cand vine cineva la el (EV_HELLO)"},
+  {"eyeroll",   2200, "Cand ii spui \\"taci\\" / \\"esti prost\\" (EV_ANNOYED)"},
+  {"ping",      600,  "In clipa in care aude \\"Hi ESP\\" sau apesi BOOT (EV_WAKEWORD)"},
+};""")
+rep("""    {"cat e ceasul", EV_TIME}""","""    {"canta", EV_MUSIC}, {"danseaza", EV_MUSIC}, {"pune muzica", EV_MUSIC},
+    {"taci", EV_ANNOYED}, {"esti prost", EV_ANNOYED}, {"prostule", EV_ANNOYED},
+    {"buna ziua", EV_HELLO}, {"salut", EV_HELLO}, {"hello", EV_HELLO},
+    {"cat e ceasul", EV_TIME}""")
+… (+160 more rows)
+Response
+Traceback (most recent call last):
+  File "<stdin>", line 5, in <module>
+  File "<stdin>", line 4, in rep
+AssertionError: ('AN_CLOCK, AN_ALARM, AN_COUNT };', 0)
+2
+    float mk = sm(t / 400.0f) * (1 - sm((t - 3300) / 400.0f));
+    if (mk > 0.5f) fill(54, 55, 20, 2);                                                      // flat mouth
+    for (int k = 0; k < 3; k++) if (t > 2400 + k * 350 && t < 3600) { int r = 1 + k; g_.disc(98 + k * 8, 14 - k * 4, r); }
+  }
+};
+Shell cwd was reset to /home/claude
+Request
+cd /tmp/claude-0/-home-claude/4538cd21-cb25-5bb2-87b9-43ed1384f196/scratchpad/animpack && ls -la . && wc -l anim_pack.h && grep -n "AN_COUNT\|enum AnimId\|enum AnimEvent\|void r[A-Z][a-z]*()" anim_pack.h | head -40; ls -la ../ | head -30
+Response
+total 676
+drwxr-xr-x  4 root root   4096 Dec 20 09:54 .
+drwx------ 11 root root   4096 Dec 20 09:56 ..
+-rw-r--r--  1 root root 469227 Dec 20 09:44 Animatii.zip
+-rw-r--r--  1 root root   4057 Dec 20 09:44 CITESTE.md
+-rw-r--r--  1 root root  37117 Dec 20 09:54 anim_pack.h
+-rw-r--r--  1 root root   2237 Dec 20 09:54 make_preview.py
+drwxr-xr-x  3 root root   4096 Dec 20 09:44 pkg
+drwxr-xr-x  2 root root   4096 Dec 20 09:44 preview
+-rwxr-xr-x  1 root root  54608 Dec 20 09:44 t2
+-rw-r--r--  1 root root   3517 Dec 20 09:44 t2.cpp
+-rwxr-xr-x  1 root root  87856 Dec 20 09:54 test_anim
+-rw-r--r--  1 root root   3274 Dec 20 09:54 test_anim.cpp
+670 anim_pack.h
+20:enum AnimId { AN_NONE = -1, AN_SCAN = 0, AN_LOADING, AN_WIFI, AN_HEARTBEAT, AN_DIZZY, AN_GLITCH, AN_SLEEP, AN_STARS, AN_PEEK, AN_CLOCK, AN_ALARM,
+21:               AN_MIC, AN_PING, AN_IDEA, AN_MUSIC, AN_CONFETTI, AN_HOURGLASS, AN_GEARS, AN_BORED, AN_COUNT };
+24:enum AnimEvent {
+51:static const AnimInfo ANIM_INFO[AN_COUNT] = {
+89:  for (int i = 0; i < AN_COUNT; i++) if (strcmp(n, ANIM_INFO[i].name) == 0) return (AnimId)i;
+136:    if (id <= AN_NONE || id >= AN_COUNT) return false;
+260:  void rScan() {
+280:  void rLoading() {
+294:  void rWifi() {
+320:  void rHeart() {
+357:  void rDizzy() {
+373:  void rGlitch() {
+410:  void rSleep() {
+417:  void rStars() {
+435:  void rPeek() {
+461:  void rClock() {
+481:  void rAlarm() {
+515:  void rMic() {
+534:  void rPing() {
+542:  void rIdea() {
+573:  void rMusic() {
+588:  void rConfetti() {
+612:  void rHourglass() {
+645:  void rGears() {
+658:  void rBored() {
+total 6496
+drwx------ 11 root root    4096 Dec 20 09:56 .
+drwx------  5 root root    4096 Dec  7 07:23 ..
+-rw-r--r--  1 root root 1525384 Dec 19 07:54 Deskbot.zip
+-rw-r--r--  1 root root    6175 Dec 18 15:22 PROMPT_Deskbot.md
+drwxr-xr-x  4 root root    4096 Dec 20 09:54 animpack
+drwxr-xr-x  3 root root    4096 Dec 18 18:57 dd
+drwxr-xr-x 10 root root    4096 Dec 18 07:20 deskbot
+-rw-r--r--  1 root root    6102 Dec 16 07:32 eyes_sheet.png
+-rw-r--r--  1 root root  256204 Dec 16 07:32 eyes_tour.gif
+-rw-r--r--  1 root root   96980 Dec  9 07:39 fail.log
+-rw-r--r--  1 root root 2881648 Dec  9 07:54 fail2.log
+-rw-r--r--  1 root root 1068466 Dec  9 07:54 fail2.txt
+-rw-r--r--  1 root root    1141 Dec  9 08:07 fail3.txt
+-rw-r--r--  1 root root    5697 Dec  9 08:33 fail4.txt
+-rw-r--r--  1 root root  213558 Dec  9 15:08 full.txt
+drwxr-xr-x  2 root root    4096 Dec  7 07:53 logs
+-rw-r--r--  1 root root   34616 Dec 15 07:50 panel-camera.png
+-rw-r--r--  1 root root  178423 Dec 14 21:24 panel.png
+drwxr-xr-x  4 root root    4096 Dec 19 14:01 pz
+drwxr-xr-x  4 root root    4096 Dec 20 09:56 pz2
+-rw-r--r--  1 root root  292683 Dec  7 07:24 run.log
+drwxr-xr-x  6 root root    4096 Dec 17 07:47 rust
+-rw-r--r--  1 root root     809 Dec 14 07:35 shot.js
+-rw-r--r--  1 root root    1997 Dec  7 07:24 star2lte-flash-fix.patch
+-rw-r--r--  1 root root    2780 Dec  7 07:24 update-binary
+drwxr-xr-x  8 root root    4096 Dec 16 15:52 uz
+drwxr-xr-x  2 root root    4096 Dec  9 15:08 zipcheck
+Shell cwd was reset to /home/claude
+Request
+cd /tmp/claude-0/-home-claude/4538cd21-cb25-5bb2-87b9-43ed1384f196/scratchpad/animpack && sed -n 1,135p anim_pack.h
+Response
+// anim_pack.h - 19 full-screen animations for the Deskbot OLED (128x64, 1 bit), each with the EVENT that should start it.
+//
+// Independent of eyes.h: it only needs a graphics class G with  clear() color(int) px(x,y) line(x0,y0,x1,y1)
+// box(x,y,w,h) disc(cx,cy,r) tri(x0,y0,x1,y1,x2,y2)  - the same Gfx you already pass to Eyes<G>. C++11, no Arduino/IDF calls,
+// no heap, no <string>. Every animation starts from and returns to the normal neutral eyes (26x34 at x=38/90, y=29), so the
+// cut to your own Eyes engine is invisible.
+//
+//   Anim<Gfx> anim(gfx);
+//   // every UI frame (e.g. every 25 ms):
+//   anim.tick(millis_now);
+//   if (anim.active()) anim.render(); else eyes.render();      // keep calling eyes.tick() as usual
+//   // when something happens:
+//   anim.trigger(EV_THINKING);  ...  anim.stop();               // loops end with stop()
+//
+#pragma once
+#include <stdint.h>
+#include <math.h>
+#include <string.h>
+
+enum AnimId { AN_NONE = -1, AN_SCAN = 0, AN_LOADING, AN_WIFI, AN_HEARTBEAT, AN_DIZZY, AN_GLITCH, AN_SLEEP, AN_STARS, AN_PEEK, AN_CLOCK, AN_ALARM,
+               AN_MIC, AN_PING, AN_IDEA, AN_MUSIC, AN_CONFETTI, AN_HOURGLASS, AN_GEARS, AN_BORED, AN_COUNT };
+
+// What happens in the robot -> which animation. (EV_* are the "causes".)
+enum AnimEvent {
+  EV_NONE = 0,
+  EV_VISION,           // camera photo is taken for "ce vezi?" / "citeste"            -> SCAN   (loop, until the answer comes: stop())
+  EV_THINKING,         // waiting for STT / chat answer longer than ~0.8 s            -> LOADING (loop, until stop())
+  EV_WIFI_CONNECTING,  // boot / reconnect                                            -> WIFI    (loop, until EV_WIFI_OK or stop())
+  EV_WIFI_OK,          // got an IP address                                           -> WIFI connected (1.6 s)
+  EV_PRAISE,           // "te iubesc", "bravo", "esti super", "multumesc"             -> HEARTBEAT (3.4 s)
+  EV_ERROR_REPEAT,     // 3 API errors in a row or HTTP 429 (daily limit)             -> DIZZY (2.8 s)
+  EV_NET_LOST,         // WiFi dropped / key rejected                                  -> GLITCH (2 s; loop with a=1)
+  EV_SLEEP,            // 10 min without anyone, night hours, "noapte buna"            -> SLEEP (screen goes off like a CRT, holds black)
+  EV_WAKE,             // wake word / BOOT button / motion while asleep               -> SLEEP reverse (screen turns on)
+  EV_SUCCESS,          // setup saved, task done, "gata", "genial", "felicitari"       -> STARS (2.6 s)
+  EV_PERSON_ARRIVED,   // camera: somebody came back after being away                 -> PEEK (3 s)  (also wakes a sleeping robot)
+  EV_TIME,             // "cat e ceasul" - pass hour and minute: trigger(EV_TIME,h,m) -> CLOCK (4.2 s)
+  EV_TIMER,            // alarm / timer / reminder is due (a=1: ring until stop())    -> ALARM (3.4 s)
+  EV_LISTEN,           // microphone is recording (after the wake word)               -> MIC equalizer (loop, until stop(); feed anim.setLevel(0..1))
+  EV_WAKEWORD,         // "Hi ESP" was just detected                                  -> PING (ripples, 1 s)
+  EV_IDEA,             // "am o idee" / when the answer is a good idea                  -> IDEA (light bulb, 2.6 s)
+  EV_MUSIC,            // "canta", "muzica", "danseaza"                                 -> MUSIC (dancing eyes + notes, 4.2 s; a=1 loop)
+  EV_CONFETTI,         // "la multi ani", "petrecere", big success                      -> CONFETTI (3.6 s)
+  EV_TIMER_SET,        // a timer was started                                           -> HOURGLASS (2.6 s)
+  EV_SETUP,            // setup portal (BOOT held 3 s / no WiFi saved)                  -> GEARS (loop)
+  EV_BORED,            // 4 min without anyone, before it falls asleep                  -> BORED (3.8 s)
+  EV_STOP              // end any looping animation
+};
+
+struct AnimInfo { const char *name; int durMs; const char *eventRo; };   // durMs 0 = loops until stop()
+static const AnimInfo ANIM_INFO[AN_COUNT] = {
+  {"scan",      0,    "Cand face poza pentru \"ce vezi?\" (EV_VISION) - pana vine raspunsul"},
+  {"loading",   0,    "Cand asteapta

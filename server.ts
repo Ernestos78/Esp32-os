@@ -100,29 +100,41 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
 }
 
 function classifyFile(filePath: string): { category: string; language: string } {
+  const ext = path.extname(filePath).toLowerCase();
   if (filePath.startsWith('deskbot/firmware/idf/main/')) {
-    const ext = path.extname(filePath).toLowerCase();
     const lang =
       ext === '.c' || ext === '.h'
         ? 'c'
         : ext === '.cpp'
           ? 'cpp'
-          : ext === '.yml'
-            ? 'yaml'
-            : 'cmake';
+          : ext === '.html'
+            ? 'html'
+            : ext === '.yml'
+              ? 'yaml'
+              : 'cmake';
     return { category: 'ESP-IDF Main', language: lang };
   }
   if (filePath.startsWith('deskbot/firmware/idf/')) {
-    const ext = path.extname(filePath).toLowerCase();
     const lang = ext === '.csv' ? 'csv' : ext === '.ini' ? 'ini' : ext === '.defaults' ? 'ini' : 'cmake';
     return { category: 'Configurare Build', language: lang };
   }
   if (filePath.startsWith('deskbot/phone/')) {
-    const ext = path.extname(filePath).toLowerCase();
     return { category: 'Server Python & Web', language: ext === '.py' ? 'python' : 'html' };
   }
-  if (filePath.endsWith('.yml') || filePath.endsWith('.yaml')) {
+  if (ext === '.yml' || ext === '.yaml') {
     return { category: 'CI/CD & Licență', language: 'yaml' };
+  }
+  if (ext === '.sh') {
+    return { category: 'CI/CD & Licență', language: 'bash' };
+  }
+  if (ext === '.csv') {
+    return { category: 'Configurare Build', language: 'csv' };
+  }
+  if (ext === '.defaults') {
+    return { category: 'Configurare Build', language: 'ini' };
+  }
+  if (ext === '.md') {
+    return { category: 'CI/CD & Licență', language: 'markdown' };
   }
   return { category: 'CI/CD & Licență', language: 'text' };
 }

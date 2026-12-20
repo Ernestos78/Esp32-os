@@ -9,8 +9,12 @@
 #include "freertos/semphr.h"
 #include <stdlib.h>
 #include <string.h>
+#include "thermal.h"
+#include "behavior.h"
+#include "overlay.h"
 
 static const char *TAG = "cam";
+static const char *TAG_CAM = "cam";
 static bool ok = false;
 static bool camMirror = false;
 static bool camVFlip = false;
@@ -31,6 +35,80 @@ static void sensor_sleep_locked(sensor_t *sn, bool sleep) {
     sn->set_reg(sn, 0x3008, 0x40, sleep ? 0x40 : 0x00);
     camSleeping = sleep;
   }
+}
+
+void cam_sensor_standby(void) {
+  sensor_t *s = esp_camera_sensor_get();
+  if (!s || !s->set_reg) return;
+  s->set_reg(s, 0x3008, 0xFF, 0x42);
+  camSleeping = true;
+}
+
+typedef struct {
+  uint8_t  prev[12][16];
+  uint8_t  diff_streak;
+  int64_t  last_presence_ms;
+  int64_t  last_trigger_ms;
+  bool     confirmed;
+  bool     initialized;
+  uint8_t  centroid_x;
+  uint8_t  centroid_y;
+} presence_state_t;
+
+static presence_state_t g_presence;
+
+bool presence_update(const uint8_t *y_plane, int w, int h) {
+  uint8_t grid[12][16];
+  for (int gy = 0; gy < 12; gy++) {
+    int y0 = (gy * h) / 12, y1 = ((gy + 1) * h) / 12;
+    for (int gx = 0; gx < 16; gx++) {
+      int x0 = (gx * w) / 16, x1 = ((gx + 1) * w) / 16;
+      uint32_t sum = 0; int n = 0;
+      for (int y = y0; y < y1; y++)
+        for (int x = x0; x < x1; x++) { sum += y_plane[y * w + x]; n++; }
+      grid[gy][gx] = (uint8_t)(n ? sum / n : 0);
+    }
+  }
+  if (!g_presence.initialized) {
+    memcpy(g_presence.prev, grid, sizeof(grid));
+    g_presence.initialized = true;
+    return false;
+  }
+  int thresh = g_presence.confirmed ? 15 : 25;
+  int diff = 0, sx = 0, sy = 0, sw = 0;
+  for (int gy = 0; gy < 12; gy++) {
+    for (int gx = 0; gx < 16; gx++) {
+      int d = abs((int)grid[gy][gx] - (int)g_presence.prev[gy][gx]);
+      if (d > thresh) { diff++; sx += gx; sy += gy; sw++; }
+    }
+  }
+  memcpy(g_presence.prev, grid, sizeof(grid));
+  int64_t now = esp_timer_get_time() / 1000;
+  if (diff >= 3) g_presence.diff_streak++;
+  else           g_presence.diff_streak = 0;
+  bool detected = false;
+  if (g_presence.diff_streak >= 3) {
+    g_presence.confirmed = true;
+    g_presence.last_presence_ms = now;
+    if (sw > 0) {
+      g_presence.centroid_x = (uint8_t)(sx / sw);
+      g_presence.centroid_y = (uint8_t)(sy / sw);
+    }
+    detected = true;
+  } else if (g_presence.confirmed && now - g_presence.last_presence_ms > 2000) {
+    g_presence.confirmed = false;
+    g_presence.diff_streak = 0;
+  }
+  bool should_trigger = (detected ||
+                         (g_presence.confirmed &&
+                          now - g_presence.last_trigger_ms >= 500));
+  if (should_trigger) {
+    int8_t gx = (int8_t)(((int)g_presence.centroid_x * 5) / 16 - 2);
+    int8_t gy = (int8_t)(((int)g_presence.centroid_y * 3) / 12 - 1);
+    behavior_trigger_attention(gx, gy);
+    g_presence.last_trigger_ms = now;
+  }
+  return detected;
 }
 
 static void apply_sensor_flip(sensor_t *sn) {
@@ -128,6 +206,20 @@ bool cam_ok(void) { return ok; }
 
 bool cam_photo(uint8_t **jpg, size_t *len) {
   if (!ok || !camMtx) return false;
+  const char *why = NULL;
+  if (!thermal_cam_allowed(&why)) {
+    ESP_LOGW(TAG_CAM, "capture blocked (%s) SoC=%.1f C", why, thermal_soc_celsius());
+    if (thermal_state() == THERMAL_CRITICAL)
+      overlay_push(OVL_HIGH, 4000, "Camera oprita: SoC prea cald!", 7);
+    return false;
+  }
+  if (!thermal_cam_mark_active()) {
+    if (xSemaphoreTake(camMtx, pdMS_TO_TICKS(100)) == pdTRUE) {
+      cam_sensor_standby();
+      xSemaphoreGive(camMtx);
+    }
+    return false;
+  }
   xSemaphoreTake(camMtx, portMAX_DELAY);
   sensor_t *sn = esp_camera_sensor_get();
   if (sn) {
@@ -158,13 +250,16 @@ bool cam_photo(uint8_t **jpg, size_t *len) {
     if (sn->set_quality) sn->set_quality(sn, 6);
     apply_sensor_flip(sn);
     if (camMode != 2) {
-      sensor_sleep_locked(sn, true);
+      cam_sensor_standby();
+      thermal_cam_mark_standby();
     } else {
       for (int i = 0; i < 2; i++) {
         camera_fb_t *d = esp_camera_fb_get();
         if (d) esp_camera_fb_return(d);
       }
     }
+  } else if (camMode != 2) {
+    thermal_cam_mark_standby();
   }
   xSemaphoreGive(camMtx);
   return got;
@@ -176,8 +271,12 @@ static void presTask(void *arg) {
   bool hasPrev = false;
   uint8_t *rgb = (uint8_t *)heap_caps_malloc(160 * 120 * 3, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!rgb) rgb = (uint8_t *)malloc(160 * 120 * 3);
-  if (!rgb) {
-    ESP_LOGE(TAG, "Nu pot aloca buffer RGB pentru detectie prezenta");
+  uint8_t *yPlane = (uint8_t *)heap_caps_malloc(160 * 120, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!yPlane) yPlane = (uint8_t *)malloc(160 * 120);
+  if (!rgb || !yPlane) {
+    if (rgb) free(rgb);
+    if (yPlane) free(yPlane);
+    ESP_LOGE(TAG, "Nu pot aloca buffer RGB/Y pentru detectie prezenta");
     vTaskDelete(NULL);
     return;
   }
@@ -225,7 +324,30 @@ static void presTask(void *arg) {
       if (camMode != 2 || presPaused || !ok) continue;
     }
 
-    if (xSemaphoreTake(camMtx, pdMS_TO_TICKS(80)) != pdTRUE) continue;
+    const char *why = NULL;
+    if (!thermal_cam_allowed(&why)) {
+      if (camMtx && xSemaphoreTake(camMtx, pdMS_TO_TICKS(80)) == pdTRUE) {
+        cam_sensor_standby();
+        xSemaphoreGive(camMtx);
+      }
+      thermal_cam_mark_standby();
+      vTaskDelay(pdMS_TO_TICKS(1000));
+      continue;
+    }
+    if (!thermal_cam_mark_active()) {
+      if (camMtx && xSemaphoreTake(camMtx, pdMS_TO_TICKS(80)) == pdTRUE) {
+        cam_sensor_standby();
+        xSemaphoreGive(camMtx);
+      }
+      thermal_cam_mark_standby();
+      vTaskDelay(pdMS_TO_TICKS(1000));
+      continue;
+    }
+
+    if (xSemaphoreTake(camMtx, pdMS_TO_TICKS(80)) != pdTRUE) {
+      if (camMode != 2) thermal_cam_mark_standby();
+      continue;
+    }
     sensor_t *sn = esp_camera_sensor_get();
     if (camSleeping && sn) {
       sensor_sleep_locked(sn, false);
@@ -237,8 +359,9 @@ static void presTask(void *arg) {
     bool validSize = (fb != NULL && fb->format == PIXFORMAT_JPEG && fb->width == 160 && fb->height == 120 && fb->len > 0);
     bool dec = validSize && fmt2rgb888(fb->buf, fb->len, PIXFORMAT_JPEG, rgb);
     if (fb) esp_camera_fb_return(fb);
-    if (camMode != 2 && sn) {
-      sensor_sleep_locked(sn, true);
+    if (camMode != 2) {
+      cam_sensor_standby();
+      thermal_cam_mark_standby();
     }
     xSemaphoreGive(camMtx);
 
@@ -249,6 +372,11 @@ static void presTask(void *arg) {
       continue;
     }
     frameCnt++;
+
+    for (int i = 0; i < 160 * 120; i++) {
+      yPlane[i] = (uint8_t)((rgb[i * 3] + rgb[i * 3 + 1] * 2 + rgb[i * 3 + 2]) >> 2);
+    }
+    (void)presence_update(yPlane, 160, 120);
 
     uint8_t grid[16 * 12];
     int diffCnt = 0;
@@ -324,8 +452,16 @@ void cam_get_flip(bool *vflip, bool *hmirror) {
 
 void cam_set_mode(int mode) {
   if (mode < 0 || mode > 2) mode = 0;
+  int old_mode = camMode;
   camMode = mode;
-  if (ok && camMtx && xSemaphoreTake(camMtx, pdMS_TO_TICKS(400)) == pdTRUE) {
+  thermal_cam_set_continuous(mode == 2);
+  if (old_mode == 2 && mode != 2) {
+    if (ok && camMtx && xSemaphoreTake(camMtx, pdMS_TO_TICKS(400)) == pdTRUE) {
+      cam_sensor_standby();
+      xSemaphoreGive(camMtx);
+    }
+    thermal_cam_mark_standby();
+  } else if (ok && camMtx && xSemaphoreTake(camMtx, pdMS_TO_TICKS(400)) == pdTRUE) {
     sensor_t *sn = esp_camera_sensor_get();
     if (mode == 2) {
       if (camSleeping) sensor_sleep_locked(sn, false);

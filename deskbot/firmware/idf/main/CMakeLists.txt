@@ -9,5 +9,9 @@ idf_component_register(
         "webserver.cpp"
         "ai.cpp"
         "cam.c"
+        "thermal.cpp"
+        "behavior.cpp"
+        "overlay.cpp"
+        "ota.cpp"
     INCLUDE_DIRS "."
 )

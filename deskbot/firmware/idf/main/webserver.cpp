@@ -14,6 +14,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <atomic>
+#include <cmath>
+#include <cstring>
+#include <cstdint>
+#include "esp_heap_caps.h"
+#include "thermal.h"
+#include "behavior.h"
+#include "ota.h"
 
 static const char *TAG = "web";
 static httpd_handle_t gSrv = nullptr;
@@ -161,7 +169,7 @@ static int getIntParam(const std::string &body, const char *key, int fallback) {
 static void addCors(httpd_req_t *r) {
   httpd_resp_set_hdr(r, "Access-Control-Allow-Origin", "*");
   httpd_resp_set_hdr(r, "Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  httpd_resp_set_hdr(r, "Access-Control-Allow-Headers", "Content-Type");
+  httpd_resp_set_hdr(r, "Access-Control-Allow-Headers", "Content-Type, X-OTA-Token");
 }
 
 static esp_err_t onOptions(httpd_req_t *r) {
@@ -189,1061 +197,1675 @@ static const char INDEX_HTML[] = R"DESKBOT_HTML(<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#0e1114">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<title>Deskbot · Panou Live ESP32-S3</title>
+<meta name="theme-color" content="#0a0a0c">
+<meta name="color-scheme" content="dark">
+<title>Deskbot · Consolă ESP32-S3</title>
 <style>
-:root{--bg:#0e1114;--card:#15191e;--sub:#0b0d10;--line:#262c33;--line2:#333c46;--fg:#eceff3;--mut:#94a0ad;--dim:#6f7b89;--acc:#4cc2a1;--acc-fg:#06201a;--warn:#d99b38;--err:#e06c75;--blue:#3b82f6}
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
+:root{
+--bg-0:#0a0a0c;--bg-1:#101014;--bg-2:#16161c;--bg-3:#1e1e25;--bg-4:#26262e;
+--bd-1:#1c1c22;--bd-2:#262630;--bd-3:#34343f;
+--tx-1:#ebebef;--tx-2:#9a9aa5;--tx-3:#6a6a75;--tx-4:#484852;
+--ok:#4dc994;--ok-hi:#62d5a4;--ok-lo:#3aa87a;--ok-bg:rgba(77,201,148,.09);--ok-bd:rgba(77,201,148,.28);
+--warn:#e0b567;--warn-bg:rgba(224,181,103,.09);--warn-bd:rgba(224,181,103,.28);
+--err:#e85558;--err-bg:rgba(232,85,88,.11);--err-bd:rgba(232,85,88,.32);
+--info:#5b9bd9;--info-bg:rgba(91,155,217,.09);--info-bd:rgba(91,155,217,.28);
+--nav:56px;--rail:320px;--r-sm:4px;--r-md:6px;--r-lg:8px;
+--font-sans:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+--font-mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+--ink:var(--bg-0);--ink2:var(--bg-1);--surf:var(--bg-1);--surf2:var(--bg-2);--surf3:var(--bg-3);
+--line:var(--bd-1);--line2:var(--bd-2);--fg:var(--tx-1);--warm:var(--tx-1);--mut:var(--tx-2);--dim:var(--tx-3);
+--acc:var(--ok);--acc2:var(--ok-hi);--teal:var(--ok);--cyan:var(--info);--lime:var(--ok);--amber:var(--warn);
+--magenta:var(--err);--red:var(--err);--violet:var(--info);--sans:var(--font-sans);--mono:var(--font-mono)}
+body[data-sec="vision"],body[data-sec="brain"],body[data-sec="pins"],body[data-sec="audit"]{--acc:var(--ok);--acc2:var(--ok-hi)}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html,body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:hidden}
-body{min-height:100vh;display:flex;flex-direction:column;padding-bottom:env(safe-area-inset-bottom)}
-header{position:sticky;top:0;z-index:20;background:rgba(14,17,20,.95);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
-.hdr-in{max-width:1200px;margin:0 auto;padding:0 16px;height:60px;display:flex;align-items:center;justify-content:space-between;gap:16px}
-.brand{font-weight:700;font-size:17px;letter-spacing:-.02em;color:var(--fg);background:none;border:0;padding:0;min-height:auto;cursor:pointer;white-space:nowrap}
-.brand:hover{color:var(--acc)}
-nav.tabs{display:flex;align-items:center;gap:22px}
-nav.tabs button,nav.tabs a{background:none;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--mut);font-size:14px;font-weight:500;padding:18px 0 16px;min-height:auto;text-decoration:none;cursor:pointer;white-space:nowrap;transition:color .15s,border-color .15s}
-nav.tabs button:hover,nav.tabs a:hover{color:var(--fg)}
-nav.tabs button.on{color:var(--fg);border-bottom-color:var(--acc)}
-nav.mtabs{display:none;border-top:1px solid #1e242b;padding:0 14px;gap:16px;overflow-x:auto;scrollbar-width:none}
-nav.mtabs::-webkit-scrollbar{display:none}
-nav.mtabs button,nav.mtabs a{background:none;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--mut);font-size:13px;font-weight:500;padding:10px 0;min-height:auto;text-decoration:none;white-space:nowrap}
-nav.mtabs button.on{color:var(--fg);border-bottom-color:var(--acc)}
-main{flex:1;width:100%;max-width:1200px;margin:0 auto;padding:20px 16px 28px}
-.view{display:none}.view.on{display:block}
-.grid-sim{display:grid;grid-template-columns:1.35fr 1fr;gap:18px;align-items:start}
-.grid-pin{display:grid;grid-template-columns:1.3fr 1fr;gap:18px;align-items:start}
-.stack{display:flex;flex-direction:column;gap:16px;min-width:0}
-.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;min-width:0}
-.card-h{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:12px}
-h1{font-size:19px;font-weight:600;margin:0;letter-spacing:-.01em}
-h2{font-size:14px;font-weight:600;margin:0;color:var(--fg)}
-.meta{font-size:12px;color:var(--mut)}
-.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-.bezel{position:relative;width:100%;max-width:580px;margin:0 auto;aspect-ratio:2/1;background:#000;border-radius:12px;border:1px solid #2a343d;overflow:hidden;cursor:crosshair;touch-action:none}
-.bezel canvas{width:100%;height:100%;display:block}
-.oled-grid{position:absolute;inset:0;pointer-events:none;background-image:linear-gradient(to right,rgba(0,0,0,.38) 1px,transparent 1px),linear-gradient(to bottom,rgba(0,0,0,.38) 1px,transparent 1px);background-size:calc(100%/128) calc(100%/64)}
-.oled-grid.off{display:none}
-.oled-lbl{position:absolute;top:8px;right:10px;font:11px ui-monospace,monospace;color:rgba(148,160,173,.6);pointer-events:none}
-.subrow{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-top:12px;padding-top:12px;border-top:1px solid var(--line);min-height:22px}
-.subtxt{font-size:13px;color:#dce2ea;word-break:break-word}
-.chips{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px}
-.chips button{min-height:34px;padding:6px 10px}
-button{font:inherit;font-size:12px;font-weight:500;min-height:36px;padding:7px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);cursor:pointer;touch-action:manipulation;transition:border-color .15s,background .15s,color .15s;display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap}
-button:hover{border-color:var(--acc)}
-button:active{transform:translateY(1px)}
-button:disabled{opacity:.5;cursor:not-allowed}
-button.pri{background:var(--acc);color:var(--acc-fg);border-color:var(--acc);font-weight:600}
-button.pri:hover{background:#5ed1b1}
-button.act{background:#122923;border-color:rgba(76,194,161,.65);color:var(--acc)}
-button.dan{background:#291417;border-color:rgba(224,108,117,.55);color:#f29aa2}
-button.dan:hover{border-color:var(--err)}
-.moods{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
-.presets{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
-.presets button{min-height:28px;padding:4px 10px;font-size:11px;background:#1b2026;border-color:transparent;color:var(--mut)}
-.presets button:hover{color:var(--fg);background:#232a33}
-.formrow{display:flex;gap:8px;flex-wrap:wrap}
-.formrow input{flex:1;min-width:170px}
-input,select{width:100%;font:inherit;font-size:13px;min-height:38px;padding:8px 11px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
-input:focus,select:focus{outline:none;border-color:var(--acc)}
-label{display:block;font-size:11px;color:var(--mut);margin-bottom:4px}
-.kv{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
-.kvi{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:9px 11px;min-width:0}
-.kvi span{display:block;color:var(--mut);font-size:11px;margin-bottom:2px}
-.kvi b{display:block;font:600 12px ui-monospace,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.cam-wrap{position:relative;width:100%;aspect-ratio:4/3;border-radius:10px;background:#080a0d;border:1px solid var(--line);overflow:hidden;display:flex;align-items:center;justify-content:center}
-.cam-ph{padding:16px;text-align:center;color:var(--mut);font-size:12px;line-height:1.5}
-img.cam{width:100%;height:100%;object-fit:contain;display:none;transform-origin:center center;transition:transform .18s ease}
-img.cam.ok{display:block}
-.cam-btns{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:10px}
-.cam-btns button{min-height:34px;padding:5px 4px;font-size:11px}
-.cam-modes{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:8px}
-.cam-modes button{min-height:32px;padding:5px 4px;font-size:11px}
-.mgrid{display:grid;grid-template-columns:1fr 1.35fr 1.2fr;gap:8px}
-.log{max-height:195px;overflow-y:auto;display:flex;flex-direction:column}
-.log-i{padding:8px 0;border-bottom:1px solid var(--line);font-size:12px}
-.log-i:first-child{padding-top:0}.log-i:last-child{border-bottom:0;padding-bottom:0}
-.log-t{display:flex;justify-content:space-between;color:var(--mut);font:11px ui-monospace,monospace}
-.alert{border-radius:14px;border:1px solid var(--line);padding:14px 16px;margin-bottom:16px}
-.alert.ok{background:#101f1b;border-color:rgba(76,194,161,.45)}
-.alert.warn{background:#1f1a12;border-color:rgba(217,155,56,.45)}
-.alert.err{background:#211416;border-color:rgba(224,108,117,.5)}
-.alert ul{margin:8px 0 0 18px;padding:0;font-size:12px}
-.pgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
-.cgrid{display:grid;grid-template-columns:repeat(7,1fr);gap:7px}
-.gpio{display:grid;grid-template-columns:repeat(6,1fr);gap:5px}
-.gp{border-radius:7px;border:1px solid var(--line);background:var(--bg);padding:5px 3px;text-align:center;min-width:0}
-.gp .n{font:600 11px ui-monospace,monospace;line-height:1.1}
-.gp .l{font-size:9px;opacity:.82;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px}
-.gp.use{background:#122923;border-color:rgba(76,194,161,.55);color:var(--fg)}
-.gp.rsv{background:#1c1415;border-color:#3d2326;color:#9c6368}
-.gp.err{background:#3a161a;border-color:var(--err);color:#ffd1d5}
-.bar{width:100%;height:14px;border-radius:8px;overflow:hidden;background:var(--bg);border:1px solid var(--line);display:flex}
-.bar>div{height:100%;transition:width .25s ease}
-.pbar{width:100%;height:30px;border-radius:8px;overflow:hidden;background:var(--bg);border:1px solid var(--line);display:flex}
-.pbar>div{height:100%;border-right:1px solid var(--bg);display:flex;align-items:center;justify-content:center;font:600 10px ui-monospace,monospace;color:#06201a;overflow:hidden;white-space:nowrap}
-.legend{display:flex;flex-wrap:wrap;gap:14px;margin-top:10px;font:11px ui-monospace,monospace;color:var(--mut)}
-.dot{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px;vertical-align:middle}
-table{width:100%;border-collapse:collapse;font-size:12px;margin-top:12px}
-th,td{padding:7px 8px;text-align:left;border-bottom:1px solid #20262d}
-th{color:var(--mut);font-weight:500}
-td.r,th.r{text-align:right}
-.audit-list>div{padding:14px 18px;border-bottom:1px solid var(--line);display:flex;gap:12px;align-items:flex-start}
-.audit-list>div:last-child{border-bottom:0}
-.badge{font:600 10px ui-monospace,monospace;padding:3px 7px;border-radius:5px;white-space:nowrap;flex-shrink:0;margin-top:1px}
-.b-ok{background:#122923;color:var(--acc);border:1px solid rgba(76,194,161,.4)}
-.b-warn{background:#251d10;color:var(--warn);border:1px solid rgba(217,155,56,.4)}
-.b-err{background:#2d1417;color:#f29aa2;border:1px solid rgba(224,108,117,.45)}
-.b-info{background:#1b2026;color:var(--mut);border:1px solid var(--line)}
-.mem-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:14px}
-.confirm-box{margin-top:12px;padding:12px 14px;border-radius:10px;border:1px solid rgba(224,108,117,.45);background:#211416;display:none;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:12px}
-.confirm-box.on{display:flex}
-pre.jout{margin:0;padding:12px;border-radius:10px;background:var(--bg);border:1px solid var(--line);font:11px/1.5 ui-monospace,monospace;color:#c5ced8;overflow:auto;max-height:240px}
-footer{border-top:1px solid #1e242b;padding:14px 16px}
-.ftr-in{max-width:1200px;margin:0 auto;display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;font-size:12px;color:#7c8794}
-footer a{color:var(--acc);text-decoration:none}
-@media(max-width:920px){.grid-sim,.grid-pin,.mem-grid{grid-template-columns:1fr}.cgrid{grid-template-columns:repeat(4,1fr)}}
-@media(max-width:680px){nav.tabs{display:none}nav.mtabs{display:flex}.hdr-in{height:54px}.moods{grid-template-columns:repeat(3,1fr)}.pgrid{grid-template-columns:repeat(2,1fr)}.gpio{grid-template-columns:repeat(4,1fr)}.mgrid{grid-template-columns:1fr}main{padding:14px 12px 24px}.card{padding:14px}}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg-0);color:var(--tx-1);font:14px/1.5 var(--font-sans);-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;letter-spacing:0;min-height:100vh;padding-bottom:env(safe-area-inset-bottom)}
+::selection{background:var(--ok-bg);color:var(--tx-1)}
+.bg{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden}
+.bg-mesh,.bg-scan,.bg-grain{display:none}
+.bg-grid{position:absolute;inset:0;opacity:.05;background-image:linear-gradient(var(--bd-2) 1px,transparent 1px),linear-gradient(90deg,var(--bd-2) 1px,transparent 1px);background-size:64px 64px;-webkit-mask-image:radial-gradient(80% 60% at 50% 30%,#000 20%,transparent 85%);mask-image:radial-gradient(80% 60% at 50% 30%,#000 20%,transparent 85%)}
+.bg-vig{position:absolute;inset:0;background:radial-gradient(120% 90% at 50% 0%,transparent 50%,rgba(0,0,0,.55) 100%)}
+header{position:fixed;top:0;left:0;right:0;z-index:60;height:var(--nav);background:rgba(10,10,12,.85);backdrop-filter:blur(16px) saturate(1.2);-webkit-backdrop-filter:blur(16px) saturate(1.2);border-bottom:1px solid var(--bd-1)}
+.nav{max-width:1400px;margin:0 auto;height:100%;padding:0 24px;display:flex;align-items:center;gap:24px}
+.mark{display:flex;align-items:center;gap:10px;background:none;border:0;padding:0;cursor:pointer;color:var(--tx-1);font-family:inherit}
+.mark svg{width:30px;height:20px}
+.mark .eye{fill:var(--ok)}.mark .lid{display:none}
+.mark b{font-size:13px;font-weight:700;letter-spacing:.02em;line-height:1}
+.mark i{display:block;font-style:normal;font-size:10px;letter-spacing:.14em;color:var(--tx-3);font-family:var(--font-mono);margin-top:3px;font-weight:500}
+.links{display:flex;gap:2px;margin-left:8px}
+.links a{padding:7px 12px;border-radius:var(--r-md);font-size:13px;font-weight:500;color:var(--tx-2);text-decoration:none;transition:color .15s,background .15s;white-space:nowrap}
+.links a:hover{color:var(--tx-1);background:var(--bg-3)}.links a.on{color:var(--tx-1);background:var(--bg-3)}
+.links a span{font-family:var(--font-mono);font-size:10px;opacity:.55;margin-right:6px}
+.nav-r{margin-left:auto;display:flex;align-items:center;gap:8px}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:var(--r-md);font:500 11px/1 var(--font-mono);letter-spacing:.03em;border:1px solid var(--bd-2);background:var(--bg-2);color:var(--tx-2);cursor:pointer;transition:border-color .15s}
+.pill:hover{border-color:var(--bd-3)}
+.pill i{width:6px;height:6px;border-radius:50%;background:currentColor}
+.pill.live{color:var(--ok);border-color:var(--ok-bd);background:var(--ok-bg)}
+.pill.demo{color:var(--warn);border-color:var(--warn-bd);background:var(--warn-bg)}
+.pill.off{color:var(--err);border-color:var(--err-bd);background:var(--err-bg)}
+.btn{font:500 12.5px/1 var(--font-sans);padding:9px 14px;border-radius:var(--r-md);border:1px solid var(--bd-2);background:var(--bg-2);color:var(--tx-1);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;transition:border-color .15s,background .15s;white-space:nowrap}
+.btn:hover{border-color:var(--bd-3);background:var(--bg-3)}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+.btn.pri{background:var(--ok);border-color:var(--ok);color:#052e1e;font-weight:600}
+.btn.pri:hover{background:var(--ok-hi);border-color:var(--ok-hi)}
+.btn.dan{border-color:var(--err-bd);color:var(--err);background:var(--err-bg)}
+.btn.dan:hover{border-color:var(--err);background:rgba(232,85,88,.16)}
+.btn.sm{padding:6px 10px;font-size:11.5px}
+.btn.on{background:var(--ok-bg);border-color:var(--ok-bd);color:var(--ok)}
+.burger{display:none}
+.conn{position:fixed;top:calc(var(--nav) + 8px);right:16px;z-index:70;width:min(340px,calc(100vw - 32px));background:var(--bg-1);border:1px solid var(--bd-2);border-radius:var(--r-lg);padding:16px;box-shadow:0 24px 60px rgba(0,0,0,.7);display:none}
+.conn.on{display:block}.conn h4{margin:0 0 4px;font-size:13px}.conn p{margin:0 0 12px;font-size:11.5px;color:var(--tx-2);line-height:1.5}
+main{position:relative;z-index:10;max-width:1400px;margin:0 auto;padding:calc(var(--nav) + 24px) 24px 40px}
+section{scroll-margin-top:calc(var(--nav) + 16px);margin-bottom:56px}
+.sec-head{display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;margin-bottom:16px;padding-bottom:16px;border-bottom:1px solid var(--bd-1)}
+.sec-idx{font:500 11px/1 var(--font-mono);letter-spacing:.08em;color:var(--tx-3);padding:4px 8px;border-radius:var(--r-sm);border:1px solid var(--bd-2)}
+.sec-head h2{margin:0;font-size:clamp(20px,2.8vw,28px);font-weight:600;letter-spacing:-.02em;line-height:1.1}
+.sec-head p{margin:4px 0 0;font-size:13px;color:var(--tx-2);max-width:60ch;line-height:1.5}
+.sec-head .grow{flex:1}
+.card{background:var(--bg-1);border:1px solid var(--bd-1);border-radius:var(--r-lg);padding:16px;min-width:0}
+.ch{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.ch h3{margin:0;font:500 11px/1 var(--font-mono);letter-spacing:.08em;text-transform:uppercase;color:var(--tx-3)}
+.ch h3 b{color:var(--tx-1);font-weight:600}
+.meta{font:11.5px/1.5 var(--font-mono);color:var(--tx-3)}
+.mono{font-family:var(--font-mono)}.hl{color:var(--ok)}
+.reveal{opacity:1;transform:none}
+.console{display:grid;grid-template-columns:minmax(0,1fr) var(--rail);gap:16px;align-items:start}
+.stage{display:flex;flex-direction:column;gap:14px;min-width:0}
+.bezel-wrap{padding:12px;border-radius:var(--r-lg);background:var(--bg-2);border:1px solid var(--bd-2)}
+.bezel-wrap::before{display:none}
+.bezel{position:relative;width:100%;aspect-ratio:2/1;background:#000;border-radius:var(--r-md);overflow:hidden;cursor:crosshair;touch-action:none}
+.bezel canvas{display:block;width:100%;height:100%}
+.ov{position:absolute;inset:0;pointer-events:none}
+.ov.grid{opacity:.20;background-image:linear-gradient(rgba(0,0,0,.5) 1px,transparent 1px),linear-gradient(90deg,rgba(0,0,0,.5) 1px,transparent 1px)}
+.ov.scan{opacity:.35;background:repeating-linear-gradient(180deg,rgba(0,0,0,.28) 0 1px,transparent 1px 3px)}
+.ov.glass{background:linear-gradient(128deg,rgba(255,255,255,.04),transparent 42%,rgba(0,0,0,.14));z-index:4}
+.ov.hide{display:none}
+.tag{position:absolute;z-index:5;font:500 9.5px/1 var(--font-mono);letter-spacing:.04em;color:rgba(190,220,230,.4);pointer-events:none}
+.tag.tr{top:8px;right:10px}.tag.bl{bottom:8px;left:10px}.tag.br{bottom:8px;right:10px;color:var(--ok);opacity:.7}
+.strip{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:12px;padding-top:12px;border-top:1px solid var(--bd-1)}
+.strip .txt{flex:1;min-width:180px;font-size:13px;color:var(--tx-1);min-height:20px;line-height:1.5}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.moods{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
+.mood{padding:9px 6px 7px;border-radius:var(--r-md);border:1px solid var(--bd-2);background:var(--bg-2);color:var(--tx-2);cursor:pointer;font:500 11.5px/1.2 var(--font-sans);text-align:center;transition:border-color .15s,background .15s,color .15s}
+.mood em{display:block;font-style:normal;font:500 9px/1 var(--font-mono);letter-spacing:.06em;opacity:.6;margin-bottom:4px}
+.mood:hover{color:var(--tx-1);border-color:var(--bd-3);background:var(--bg-3)}
+.mood.on{color:#052e1e;background:var(--ok);border-color:var(--ok);font-weight:600}
+.mood.on em{opacity:.7}
+.compose{display:flex;gap:8px;flex-wrap:wrap}.compose input{flex:1;min-width:180px}
+input,select,textarea{width:100%;font:13.5px/1.4 var(--font-sans);color:var(--tx-1);background:var(--bg-2);border:1px solid var(--bd-2);border-radius:var(--r-md);padding:9px 12px;transition:border-color .15s,background .15s}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--ok);background:var(--bg-3)}
+input::placeholder{color:var(--tx-3)}
+select{appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10'%3E%3Cpath d='M1 3L5 7L9 3' fill='none' stroke='%236a6a75' stroke-width='1.5'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:calc(100% - 12px) 50%;padding-right:32px}
+label{display:block;font:500 10px/1 var(--font-mono);letter-spacing:.08em;text-transform:uppercase;color:var(--tx-3);margin-bottom:6px}
+.rail{position:sticky;top:calc(var(--nav) + 16px);max-height:calc(100vh - var(--nav) - 32px);overflow-y:auto;display:flex;flex-direction:column;gap:12px;padding-right:4px}
+.rail::-webkit-scrollbar{width:8px}.rail::-webkit-scrollbar-track{background:transparent}.rail::-webkit-scrollbar-thumb{background:var(--bd-2);border-radius:4px}.rail::-webkit-scrollbar-thumb:hover{background:var(--bd-3)}
+.tool{display:flex;flex-direction:column;gap:4px;margin-bottom:10px}
+.tool .lab{display:flex;justify-content:space-between;align-items:baseline;font:500 10px/1 var(--font-mono);letter-spacing:.06em;text-transform:uppercase;color:var(--tx-3)}
+.tool .val{color:var(--tx-1);font-size:11px}
+input[type=range]{-webkit-appearance:none;appearance:none;height:20px;padding:0;background:transparent;border:0;cursor:pointer}
+input[type=range]:focus{outline:none}
+input[type=range]::-webkit-slider-runnable-track{height:3px;border-radius:99px;background:var(--bd-2)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:12px;margin-top:-4.5px;border-radius:50%;background:var(--ok);border:0;transition:transform .12s}
+input[type=range]::-webkit-slider-thumb:hover{transform:scale(1.15)}
+input[type=range]::-moz-range-track{height:3px;border-radius:99px;background:var(--bd-2)}
+input[type=range]::-moz-range-thumb{width:12px;height:12px;border-radius:50%;background:var(--ok);border:0}
+.toggles{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.tg{display:flex;align-items:center;gap:8px;padding:8px 9px;border-radius:var(--r-md);border:1px solid var(--bd-2);background:var(--bg-2);cursor:pointer;font:500 11px/1.15 var(--font-sans);color:var(--tx-2);transition:border-color .15s,background .15s,color .15s;text-align:left}
+.tg:hover{border-color:var(--bd-3);color:var(--tx-1)}
+.tg s{flex:none;width:24px;height:14px;border-radius:99px;background:var(--bd-2);position:relative;text-decoration:none;transition:background .15s}
+.tg s::after{content:"";position:absolute;top:2px;left:2px;width:10px;height:10px;border-radius:50%;background:var(--tx-3);transition:left .15s,background .15s}
+.tg.on{color:var(--tx-1);border-color:var(--ok-bd);background:var(--ok-bg)}
+.tg.on s{background:var(--ok-lo)}.tg.on s::after{left:12px;background:var(--ok)}
+.swatches{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.sw{height:30px;border-radius:var(--r-md);border:1px solid var(--bd-2);cursor:pointer;position:relative;transition:border-color .15s}
+.sw.on{border-color:var(--tx-1)}
+.sw span{position:absolute;bottom:3px;left:0;right:0;text-align:center;font:500 8px/1 var(--font-mono);letter-spacing:.06em;color:rgba(0,0,0,.65)}
+.tele{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
+.tl{background:var(--bg-1);border:1px solid var(--bd-1);border-radius:var(--r-md);padding:10px 12px;min-width:0}
+.tl::after{display:none}
+.tl u{display:block;text-decoration:none;font:500 9.5px/1 var(--font-mono);letter-spacing:.06em;text-transform:uppercase;color:var(--tx-3);margin-bottom:6px}
+.tl b{display:block;font:600 14px/1.15 var(--font-mono);color:var(--tx-1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tl small{display:block;font:10px/1.3 var(--font-mono);color:var(--tx-3);margin-top:3px}
+.spark{display:block;width:100%;height:20px;margin-top:4px}
+.log{max-height:220px;overflow-y:auto;display:flex;flex-direction:column}
+.log::-webkit-scrollbar{width:6px}.log::-webkit-scrollbar-track{background:transparent}.log::-webkit-scrollbar-thumb{background:var(--bd-2);border-radius:3px}
+.li{display:grid;grid-template-columns:60px 58px 1fr;gap:10px;padding:7px 4px;border-bottom:1px solid var(--bd-1);font-size:12px;align-items:baseline}
+.li:last-child{border-bottom:0}
+.li time{font:10.5px/1.4 var(--font-mono);color:var(--tx-3)}
+.li em{font:500 9px/1.4 var(--font-mono);letter-spacing:.05em;font-style:normal;color:var(--tx-3);text-transform:uppercase}
+.li span{color:var(--tx-2);word-break:break-word}
+.li.err em{color:var(--err)}.li.err span{color:var(--err);opacity:.85}
+.vision{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:16px;align-items:start}
+.cam{position:relative;width:100%;aspect-ratio:4/3;border-radius:var(--r-md);overflow:hidden;background:#000;border:1px solid var(--bd-2)}
+.cam img,.cam canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.cam .ph{position:absolute;inset:0;display:grid;place-content:center;text-align:center;gap:8px;padding:20px;font:12px/1.6 var(--font-mono);color:var(--tx-3)}
+.cam .hud{position:absolute;inset:0;pointer-events:none}
+.cam .hud b{position:absolute;width:16px;height:16px;border:1.5px solid rgba(77,201,148,.7)}
+.cam .hud b:nth-child(1){top:8px;left:8px;border-right:0;border-bottom:0}
+.cam .hud b:nth-child(2){top:8px;right:8px;border-left:0;border-bottom:0}
+.cam .hud b:nth-child(3){bottom:8px;left:8px;border-right:0;border-top:0}
+.cam .hud b:nth-child(4){bottom:8px;right:8px;border-left:0;border-top:0}
+.cam .rec{position:absolute;top:10px;left:30px;display:flex;align-items:center;gap:5px;font:500 9.5px/1 var(--font-mono);letter-spacing:.08em;color:var(--err)}
+.cam .rec i{width:6px;height:6px;border-radius:50%;background:var(--err)}
+.cam .stamp{position:absolute;bottom:10px;left:30px;font:10px/1 var(--font-mono);color:rgba(190,190,200,.5)}
+.cam .badge{position:absolute;bottom:10px;right:30px;font:500 9.5px/1 var(--font-mono);letter-spacing:.06em;color:var(--ok)}
+.modes{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.mode{padding:10px;border-radius:var(--r-md);border:1px solid var(--bd-2);background:var(--bg-2);cursor:pointer;text-align:left;color:var(--tx-2);transition:border-color .15s,background .15s}
+.mode:hover{border-color:var(--bd-3)}
+.mode b{display:block;font:600 12px/1.2 var(--font-sans);color:var(--tx-1);margin-bottom:3px}
+.mode small{display:block;font:10px/1.4 var(--font-mono);color:var(--tx-3)}
+.mode .bar{height:3px;border-radius:99px;background:var(--bd-2);margin-top:8px;overflow:hidden}
+.mode .bar i{display:block;height:100%;border-radius:99px}
+.mode.on{border-color:var(--ok-bd);background:var(--ok-bg)}.mode.on b{color:var(--ok)}
+.heat{width:100%;aspect-ratio:16/12;border-radius:var(--r-md);border:1px solid var(--bd-2);background:#000;display:block}
+.ramp{display:flex;height:5px;border-radius:99px;overflow:hidden;margin-top:8px}.ramp i{flex:1}
+.brain{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}
+.seg{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:12px}
+.chain{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:12px;border-radius:var(--r-md);background:var(--bg-1);border:1px solid var(--bd-1)}
+.node{flex:1;min-width:100px;padding:10px;border-radius:var(--r-md);border:1px solid var(--bd-2);background:var(--bg-2);text-align:center}
+.node b{display:block;font:600 11.5px/1.2 var(--font-mono);letter-spacing:.04em;color:var(--tx-1)}
+.node small{display:block;font:10px/1.4 var(--font-mono);color:var(--tx-3);margin-top:2px}
+.node.ok{border-color:var(--ok-bd);background:var(--ok-bg)}.node.ok b{color:var(--ok)}
+.node.no{opacity:.5}
+.arrow{position:relative;width:30px;height:1px;background:var(--bd-2);flex:none}
+.arrow::after{content:"";position:absolute;right:-1px;top:-3px;border-left:5px solid var(--bd-2);border-top:3.5px solid transparent;border-bottom:3.5px solid transparent}
+.arrow i{display:none}
+.kv{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.kvi{background:var(--bg-1);border:1px solid var(--bd-1);border-radius:var(--r-md);padding:9px 11px;min-width:0}
+.kvi u{display:block;text-decoration:none;font:500 9.5px/1 var(--font-mono);letter-spacing:.06em;text-transform:uppercase;color:var(--tx-3);margin-bottom:5px}
+.kvi b{display:block;font:600 12px/1.3 var(--font-mono);color:var(--tx-1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.badge{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:var(--r-sm);font:500 9.5px/1 var(--font-mono);letter-spacing:.04em;border:1px solid}
+.b-ok{color:var(--ok);border-color:var(--ok-bd);background:var(--ok-bg)}
+.b-no{color:var(--err);border-color:var(--err-bd);background:var(--err-bg)}
+.b-w{color:var(--warn);border-color:var(--warn-bd);background:var(--warn-bg)}
+.b-i{color:var(--tx-2);border-color:var(--bd-2);background:var(--bg-2)}
+.pins{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:16px;align-items:start}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.grid7{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px}
+.alert{border-radius:var(--r-md);padding:10px 12px;border:1px solid;margin-bottom:12px;font-size:12px;line-height:1.5}
+.alert.ok{border-color:var(--ok-bd);background:var(--ok-bg);color:var(--ok)}
+.alert.warn{border-color:var(--warn-bd);background:var(--warn-bg);color:var(--warn)}
+.alert.err{border-color:var(--err-bd);background:var(--err-bg);color:var(--err)}
+.alert ul{margin:6px 0 0 16px;padding:0;display:flex;flex-direction:column;gap:2px}
+.gpio{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:4px}
+.gp{border-radius:var(--r-sm);border:1px solid var(--bd-2);background:var(--bg-2);padding:5px 2px;text-align:center;min-width:0}
+.gp b{display:block;font:600 11px/1 var(--font-mono);color:var(--tx-2)}
+.gp small{display:block;font:500 8.5px/1.2 var(--font-mono);color:var(--tx-3);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gp.use{border-color:var(--ok-bd);background:var(--ok-bg)}.gp.use b{color:var(--ok)}.gp.use small{color:var(--ok);opacity:.75}
+.gp.rsv{border-color:rgba(72,72,82,.5);background:rgba(72,72,82,.15)}.gp.rsv b{color:var(--tx-4)}
+.gp.err{border-color:var(--err-bd);background:var(--err-bg)}.gp.err b{color:var(--err)}
+pre.jout{margin:0;padding:12px;border-radius:var(--r-md);background:var(--bg-0);border:1px solid var(--bd-1);font:11px/1.6 var(--font-mono);color:var(--tx-2);overflow:auto;max-height:240px}
+pre.jout::-webkit-scrollbar{width:6px;height:6px}pre.jout::-webkit-scrollbar-thumb{background:var(--bd-2);border-radius:3px}
+.audit{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
+.gauge{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:6px}
+.gauge b{font:700 20px/1 var(--font-mono);letter-spacing:-.02em}
+.bar{height:8px;border-radius:99px;background:var(--bg-2);border:1px solid var(--bd-1);overflow:hidden}
+.bar i{display:block;height:100%;transition:width .4s cubic-bezier(.2,.7,.3,1)}
+.flash{display:flex;height:30px;border-radius:var(--r-md);overflow:hidden;border:1px solid var(--bd-1);background:var(--bg-2)}
+.flash i{display:flex;align-items:center;justify-content:center;font:500 9px/1 var(--font-mono);color:var(--bg-0);border-right:1px solid var(--bg-0);overflow:hidden;white-space:nowrap}
+.legend{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px;font:10px/1 var(--font-mono);color:var(--tx-2)}
+.legend span{display:inline-flex;align-items:center;gap:5px}
+.legend s{width:8px;height:8px;border-radius:2px;text-decoration:none}
+table{width:100%;border-collapse:collapse;font:11px/1.5 var(--font-mono)}
+th,td{padding:6px 8px;text-align:left;border-bottom:1px solid var(--bd-1)}
+th{color:var(--tx-3);font-weight:500;font-size:9.5px;letter-spacing:.06em;text-transform:uppercase}
+td.r,th.r{text-align:right}td{color:var(--tx-2)}
+.diag{display:flex;flex-direction:column}
+.di{display:flex;gap:10px;padding:10px 2px;border-bottom:1px solid var(--bd-1);align-items:flex-start}
+.di:last-child{border-bottom:0}
+.di .bdg{flex:none;margin-top:1px}
+.di b{display:block;font-size:12px;margin-bottom:2px;color:var(--tx-1)}
+.di p{margin:0;font:11px/1.55 var(--font-mono);color:var(--tx-2)}
+.di code{color:var(--tx-3);font-size:10px}
+.confirm{display:none;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;border-radius:var(--r-md);border:1px solid var(--err-bd);background:var(--err-bg);font-size:12px;margin-top:10px}
+.confirm.on{display:flex}
+footer{position:relative;z-index:10;border-top:1px solid var(--bd-1);background:var(--bg-0)}
+.fin{max-width:1400px;margin:0 auto;padding:24px 24px 40px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:24px}
+.eps{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:6px}
+.ep{padding:8px 10px;border-radius:var(--r-md);border:1px solid var(--bd-1);background:var(--bg-1);font:10px/1.45 var(--font-mono)}
+.ep b{display:block;color:var(--ok);font-weight:500}.ep span{color:var(--tx-3)}
+.keys{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;align-items:center}
+kbd{font:500 10px/1 var(--font-mono);padding:4px 6px;border-radius:var(--r-sm);border:1px solid var(--bd-2);background:var(--bg-2);color:var(--tx-2)}
+.toasts{position:fixed;right:16px;bottom:16px;z-index:90;display:flex;flex-direction:column;gap:8px;max-width:min(360px,88vw)}
+.toast{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-radius:var(--r-md);font-size:12px;background:var(--bg-2);border:1px solid var(--bd-2);border-left:2px solid var(--ok)}
+.toast.err{border-left-color:var(--err)}.toast.warn{border-left-color:var(--warn)}
+.toast b{display:block;font:500 9.5px/1 var(--font-mono);letter-spacing:.06em;text-transform:uppercase;color:var(--ok);margin-bottom:3px}
+.toast.err b{color:var(--err)}.toast.warn b{color:var(--warn)}
+@media(max-width:1180px){:root{--rail:300px}.tele{grid-template-columns:repeat(3,1fr)}.vision,.brain,.pins,.audit{grid-template-columns:1fr}.fin{grid-template-columns:1fr}}
+@media(max-width:900px){.links{display:none}.burger{display:inline-flex}.console{grid-template-columns:1fr}.rail{position:static;max-height:none;overflow:visible}.moods{grid-template-columns:repeat(3,1fr)}.grid7{grid-template-columns:repeat(4,1fr)}.gpio{grid-template-columns:repeat(6,1fr)}.mobmenu{position:fixed;top:var(--nav);left:0;right:0;z-index:59;display:none;flex-direction:column;background:var(--bg-1);border-bottom:1px solid var(--bd-1);padding:8px 16px 12px}.mobmenu.on{display:flex}.mobmenu a{padding:12px 6px;color:var(--tx-2);text-decoration:none;font-weight:500;font-size:14px;border-bottom:1px solid var(--bd-1)}.mobmenu a.on{color:var(--tx-1)}}
+@media(max-width:620px){main{padding-left:16px;padding-right:16px}.tele{grid-template-columns:repeat(2,1fr)}.grid3,.grid2{grid-template-columns:1fr 1fr}.grid7{grid-template-columns:repeat(3,1fr)}.moods{grid-template-columns:repeat(3,1fr)}.modes{grid-template-columns:1fr}.seg{grid-template-columns:1fr}.kv{grid-template-columns:1fr}.nav{gap:10px;padding:0 16px}.mark i{display:none}.li{grid-template-columns:52px 1fr;gap:6px}.li em{grid-column:2;font-size:8.5px}.li span{grid-column:2}}
+@media(prefers-reduced-motion:reduce){*{animation-duration:.001s!important;transition-duration:.06s!important}html{scroll-behavior:auto}}
 </style>
 </head>
-<body>
+<body data-sec="console">
+
+<div class="bg" aria-hidden="true">
+<div class="bg-grid"></div><div class="bg-vig"></div>
+</div>
+
 <header>
-  <div class="hdr-in">
-    <button class="brand" onclick="setTab('panou')">Deskbot ESP32-S3</button>
-    <nav class="tabs" aria-label="Navigare principală">
-      <button data-t="panou" class="on" onclick="setTab('panou')">Panou</button>
-      <button data-t="pini" onclick="setTab('pini')">Pini</button>
-      <button data-t="audit" onclick="setTab('audit')">Audit</button>
-      <a href="/config">Configurare</a>
-    </nav>
-    <button class="pri" onclick="wakeNow()">Ascultă acum</button>
-  </div>
-  <nav class="mtabs" aria-label="Navigare mobilă">
-    <button data-t="panou" class="on" onclick="setTab('panou')">Panou</button>
-    <button data-t="pini" onclick="setTab('pini')">Pini</button>
-    <button data-t="audit" onclick="setTab('audit')">Audit</button>
-    <a href="/config">Configurare</a>
-  </nav>
+<div class="nav">
+<button class="mark" onclick="go('console')" aria-label="Deskbot">
+<svg viewBox="0 0 38 26" aria-hidden="true">
+<rect class="eye" x="2" y="6" width="13" height="15" rx="4"/>
+<rect class="eye" x="23" y="6" width="13" height="15" rx="4"/>
+<rect class="eye" x="16" y="22" width="6" height="2" rx="1"/>
+</svg>
+<span><b>DESKBOT</b><i>STUDIO</i></span>
+</button>
+<nav class="links" id="links">
+<a href="#console" data-s="console"><span>01</span>Consolă</a>
+<a href="#vision" data-s="vision"><span>02</span>Viziune</a>
+<a href="#brain" data-s="brain"><span>03</span>Creier</a>
+<a href="#pins" data-s="pins"><span>04</span>Pini</a>
+<a href="#audit" data-s="audit"><span>05</span>Audit</a>
+</nav>
+<div class="nav-r">
+<button class="pill demo" id="pill" onclick="toggleConn()"><i></i><span>DEMO</span></button>
+<button class="btn sm burger" onclick="document.getElementById('mob').classList.toggle('on')">Meniu</button>
+<button class="btn pri" id="wakeBtn" onclick="listen()">Ascultă</button>
+</div>
+</div>
 </header>
+<div class="mobmenu" id="mob">
+<a href="#console" data-s="console" onclick="closeMob()">01 · Consolă</a>
+<a href="#vision" data-s="vision" onclick="closeMob()">02 · Viziune</a>
+<a href="#brain" data-s="brain" onclick="closeMob()">03 · Creier</a>
+<a href="#pins" data-s="pins" onclick="closeMob()">04 · Pini</a>
+<a href="#audit" data-s="audit" onclick="closeMob()">05 · Audit</a>
+</div>
+<div class="conn" id="conn">
+<h4>Sursa de telemetrie</h4>
+<p>Consola pornește în DEMO. Scrie adresa robotului pentru date reale.</p>
+<label>Adresă robot</label>
+<input id="baseUrl" placeholder="http://deskbot.local" spellcheck="false">
+<div class="compose" style="margin-top:11px">
+<button class="btn pri" style="flex:1" onclick="connect()">Conectează</button>
+<button class="btn" onclick="useDemo()">Demo</button>
+</div>
+<p style="margin:11px 0 0">Servit de robot? Lasă câmpul gol și apasă <b class="hl">Conectează</b>.</p>
+</div>
 
 <main>
-  <!-- TAB 1: PANOU LIVE / SIMULATOR OLED -->
-  <section id="tab-panou" class="view on">
-    <div class="grid-sim">
-      <div class="stack">
-        <section class="card">
-          <div class="card-h">
-            <div>
-              <h1>Panou OLED Deskbot Live</h1>
-              <div class="meta" id="addr">http://deskbot.local · conectare...</div>
-            </div>
-            <div class="meta mono" id="top-st">Neutru · Hi ESP</div>
-          </div>
 
-          <div class="bezel" id="bezel">
-            <canvas id="oled" width="512" height="256" aria-label="Ecran OLED Deskbot"></canvas>
-            <div class="oled-grid" id="ogrid"></div>
-            <div class="oled-lbl" id="olbl">128×64 SSD1306</div>
-          </div>
+<section id="console">
+<div class="sec-head">
+<span class="sec-idx">01</span>
+<div><h2>Consolă optică</h2><p>Motorul de ochi portat 1:1 din <code class="mono">eyes.h</code> + <code class="mono">gfx.h</code>. Fără difuzor: tot ce spune Deskbot, arată.</p></div>
+<div class="grow"></div>
+<span class="badge b-i" id="fpsBadge">— fps</span>
+</div>
+<div class="console">
+<div class="stage">
+<div class="card" style="padding:16px">
+<div class="bezel-wrap">
+<div class="bezel" id="bezel">
+<canvas id="oled" width="1024" height="512" aria-label="Ecran OLED"></canvas>
+<div class="ov grid" id="ovGrid"></div>
+<div class="ov scan" id="ovScan"></div>
+<div class="ov glass"></div>
+<span class="tag tr" id="tagCtl">SSD1306 · I2C0</span>
+<span class="tag bl">128 × 64 · 1-bit</span>
+<span class="tag br" id="tagMood">NEUTRAL</span>
+</div>
+</div>
+<div class="strip">
+<div class="txt" id="subTxt">Consolă pornită. Alege o expresie sau scrie un subtitru.</div>
+<span class="meta" id="subMeta"></span>
+</div>
+<div class="chips" style="margin-top:12px">
+<button class="btn sm" onclick="listen()">Hi ESP</button>
+<button class="btn sm" onclick="showIp()">Arată IP</button>
+<button class="btn sm" onclick="say('')">Curăță</button>
+<button class="btn sm" onclick="quick('Cât e ceasul?')">Ceas</button>
+<button class="btn sm" onclick="quick('Care e IP?')">IP</button>
+<button class="btn sm" onclick="quick('Trezește PC')">Wake PC</button>
+<button class="btn sm" onclick="quick('Ce vezi acum?')">Ce vezi</button>
+<button class="btn sm" onclick="quick('Citește asta')">Citește</button>
+</div>
+</div>
+<div class="card">
+<div class="ch"><h3>Expresii · <b>15</b></h3><span class="meta">POST /api/mood</span></div>
+<div class="moods" id="moods"></div>
+</div>
+<div class="card">
+<div class="ch"><h3>Subtitru &amp; comandă</h3><span class="meta">21 col · 2 rânduri · 4000 ms/pagină</span></div>
+<div class="compose">
+<input id="sayIn" placeholder="Text afișat pe OLED (wrap automat la 21 coloane)" maxlength="220">
+<button class="btn" onclick="sayInput()">Pe OLED</button>
+</div>
+<div class="compose" style="margin-top:9px">
+<input id="askIn" placeholder="Întrebare pentru AI sau comandă locală…" maxlength="240">
+<button class="btn pri" onclick="askInput()">Trimite</button>
+</div>
+</div>
+<div class="tele" id="tele"></div>
+<div class="card">
+<div class="ch"><h3>Jurnal</h3><span class="meta" id="logCount">0</span></div>
+<div class="log" id="log"></div>
+</div>
+</div>
+<aside class="rail">
+<div class="card" style="padding:16px">
+<div class="ch"><h3>Banc optic</h3><span class="meta">live</span></div>
+<div class="tool"><div class="lab"><span>Privire X</span><span class="val" id="vGX">0.00</span></div>
+<input type="range" id="rGX" min="-100" max="100" value="0"></div>
+<div class="tool"><div class="lab"><span>Privire Y</span><span class="val" id="vGY">0.00</span></div>
+<input type="range" id="rGY" min="-100" max="100" value="0"></div>
+<div class="tool"><div class="lab"><span>Scală ochi</span><span class="val" id="vScale">1.00×</span></div>
+<input type="range" id="rScale" min="60" max="140" value="100"></div>
+<div class="tool"><div class="lab"><span>Respirație</span><span class="val" id="vBreath">1.00×</span></div>
+<input type="range" id="rBreath" min="0" max="250" value="100"></div>
+<div class="tool"><div class="lab"><span>Ritm clipire</span><span class="val" id="vBlink">1.00×</span></div>
+<input type="range" id="rBlink" min="30" max="260" value="100"></div>
+<div class="tool"><div class="lab"><span>Bloom fosfor</span><span class="val" id="vGlow">0.70</span></div>
+<input type="range" id="rGlow" min="0" max="150" value="70"></div>
+<div class="tool"><div class="lab"><span>Persistență</span><span class="val" id="vTrail">0.18</span></div>
+<input type="range" id="rTrail" min="0" max="85" value="18"></div>
+<div class="tool"><div class="lab"><span>Zoom optic</span><span class="val" id="vZoom">1.00×</span></div>
+<input type="range" id="rZoom" min="100" max="260" value="100"></div>
+<div class="tool" style="margin-top:14px"><div class="lab"><span>Fosfor</span><span class="val" id="vPhos">ICE</span></div>
+<div class="swatches" id="swatches"></div></div>
+<div class="toggles" style="margin-top:12px">
+<button class="tg" id="tgGrid"><s></s>Grilă</button>
+<button class="tg" id="tgScan"><s></s>Scanlines</button>
+<button class="tg on" id="tgAuto"><s></s>Privire auto</button>
+<button class="tg on" id="tgCursor"><s></s>Cursor</button>
+<button class="tg" id="tgSh"><s></s>SH1106</button>
+<button class="tg" id="tgMirror"><s></s>Oglindă</button>
+<button class="tg on" id="tgSpark"><s></s>Scintilei</button>
+<button class="tg" id="tgCompact"><s></s>Compact</button>
+</div>
+<div class="compose" style="margin-top:13px">
+<button class="btn sm" style="flex:1" onclick="resetOptics()">Reset</button>
+<button class="btn sm" style="flex:1" onclick="randomize()">Aleator</button>
+</div>
+<button class="btn sm" style="width:100%;margin-top:7px" onclick="exportPng()">Export PNG · cadrul curent</button>
+</div>
+<div class="card" style="padding:16px">
+<div class="ch"><h3>Stare robot</h3></div>
+<div class="kv">
+<div class="kvi"><u>IP</u><b id="kIp">—</b></div>
+<div class="kvi"><u>mDNS</u><b id="kMdns">—</b></div>
+<div class="kvi"><u>WiFi</u><b id="kSsid">—</b></div>
+<div class="kvi"><u>Trezire</u><b id="kWake">—</b></div>
+<div class="kvi"><u>Uptime</u><b id="kUp">—</b></div>
+<div class="kvi"><u>Worker AI</u><b id="kWorker">—</b></div>
+</div>
+<p class="meta" style="margin:12px 0 0">Bancul optic modifică randarea locală. Expresia, subtitrul, comenzile, camera și modelele scriu în robot.</p>
+</div>
+</aside>
+</div>
+</section>
 
-          <div class="subrow">
-            <div class="subtxt" id="sub-txt">Conectat la robot. Alege o expresie sau trimite o comandă.</div>
-            <div class="meta mono" id="sub-ln"></div>
-          </div>
+<section id="vision">
+<div class="sec-head">
+<span class="sec-idx">02</span>
+<div><h2>Viziune OV5640</h2><p>14 pini DVP, XCLK 10 MHz, standby hardware <code class="mono">0x3008</code> bit 6. Trei regimuri termice, presence pe grilă 16×12.</p></div>
+<div class="grow"></div>
+<span class="badge b-i" id="camBadge">—</span>
+</div>
+<div class="vision">
+<div class="card">
+<div class="ch"><h3>Senzor</h3><span class="meta" id="camStamp">—</span></div>
+<div class="cam" id="camBox">
+<img id="camImg" alt="Cadru OV5640" style="display:none">
+<canvas id="camDemo" width="800" height="600" style="display:none"></canvas>
+<div class="ph" id="camPh"><span>OV5640 · SVGA 800×600 · JPEG q6</span><span class="hl">Apasă „Captură”</span></div>
+<div class="hud"><b></b><b></b><b></b><b></b></div>
+<div class="rec" id="camRec" style="display:none"><i></i>LIVE</div>
+<div class="stamp" id="camTime"></div>
+<div class="badge" id="camModeTag">ECO</div>
+</div>
+<div class="chips" style="margin-top:12px">
+<button class="btn sm pri" onclick="capture()">Captură</button>
+<button class="btn sm" id="liveBtn" onclick="toggleLive()">Live</button>
+<button class="btn sm" id="rotBtn" onclick="rotCam()">Rot 0°</button>
+<button class="btn sm" id="invBtn" onclick="invCam()">Invert</button>
+<button class="btn sm" id="vfBtn" onclick="flipCam('vf')">Flip V</button>
+<button class="btn sm" id="hmBtn" onclick="flipCam('hm')">Oglindă H</button>
+<button class="btn sm" onclick="quick('Ce vezi acum?')">Ce vezi?</button>
+</div>
+<div class="modes" style="margin-top:12px" id="modes"></div>
+</div>
+<div class="stage">
+<div class="card">
+<div class="ch"><h3>Presence · 16×12</h3><span class="meta" id="presMeta">—</span></div>
+<canvas class="heat" id="heat" width="320" height="240"></canvas>
+<div class="ramp"><i style="background:#0a1216"></i><i style="background:#12414f"></i><i style="background:#35d6ff"></i><i style="background:#c6ff4f"></i><i style="background:#ffb020"></i></div>
+<div class="kv" style="margin-top:12px">
+<div class="kvi"><u>Centroid X</u><b id="pX">0.00</b></div>
+<div class="kvi"><u>Centroid Y</u><b id="pY">0.00</b></div>
+<div class="kvi"><u>Celule diferite</u><b id="pDiff">0</b></div>
+<div class="kvi"><u>Cadre decodate</u><b id="pFrames">0</b></div>
+</div>
+<p class="meta" style="margin:11px 0 0">Harta este derivată din centroidul și diff-ul raportate de <code>cam.c</code> (luma &gt; 15, 3…140 celule). Prag plecare: 35 s.</p>
+</div>
+<div class="card">
+<div class="ch"><h3>Termic</h3></div>
+<div class="gauge"><span class="meta">Duty-cycle senzor</span><b class="hl" id="dutyVal">5%</b></div>
+<div class="bar"><i id="dutyBar" style="width:5%;background:linear-gradient(90deg,var(--ok),var(--ok-hi))"></i></div>
+<p class="meta" style="margin:11px 0 0" id="thermalNote">Eco: standby 0x3008 între verificări, ~5% timp activ.</p>
+</div>
+</div>
+</div>
+</section>
 
-          <div class="chips">
-            <button id="btn-trk" class="act" onclick="tglTrk()">Cursor: Pornit</button>
-            <button id="btn-grd" class="act" onclick="tglGrd()">Grilă OLED: Da</button>
-            <button onclick="wakeNow()">Simulează „Hi ESP”</button>
-            <button onclick="post('/api/show-ip',{});logEv('local','Arată IP pe OLED','happy')">Arată IP</button>
-            <button onclick="say('')">Curăță</button>
-          </div>
-        </section>
+<section id="brain">
+<div class="sec-head">
+<span class="sec-idx">03</span>
+<div><h2>Creier &amp; modele</h2><p>Groq → Gemini cu fallback automat. Selectorul citește live cataloagele și scrie în NVS fără repornire.</p></div>
+<div class="grow"></div>
+<span class="badge b-i" id="catBadge">catalog neîncărcat</span>
+</div>
+<div class="brain">
+<div class="card">
+<div class="ch"><h3>Provider &amp; model</h3><span class="meta">POST /api/model</span></div>
+<div class="seg" id="provSeg"></div>
+<div class="grid2">
+<div><label>Model chat</label><select id="selChat"></select></div>
+<div><label>Model vision</label><select id="selVis"></select></div>
+</div>
+<div class="grid2" style="margin-top:11px">
+<div><label>ID chat personalizat</label><input id="custChat" placeholder="ex: llama-3.3-70b-versatile" maxlength="63"></div>
+<div><label>ID vision personalizat</label><input id="custVis" placeholder="opțional" maxlength="63"></div>
+</div>
+<div class="compose" style="margin-top:13px">
+<button class="btn pri" style="flex:1" onclick="applyModel()">Aplică în NVS</button>
+<button class="btn" id="loadBtn" onclick="loadModels(true)">Încarcă catalogul</button>
+</div>
+<p class="meta" id="modelNote" style="margin:12px 0 0">Chat: openai/gpt-oss-120b → 20b. Vision: qwen/qwen3.8-27b. STT: whisper-large-v3-turbo.</p>
+</div>
+<div class="stage">
+<div class="card">
+<div class="ch"><h3>Lanț de rezervă</h3></div>
+<div class="chain">
+<div class="node ok" id="nGroq"><b>GROQ</b><small>primar</small></div>
+<div class="arrow"><i></i></div>
+<div class="node ok" id="nGem"><b>GEMINI</b><small>rezervă</small></div>
+<div class="arrow"><i style="animation-delay:.8s"></i></div>
+<div class="node ok" id="nOut"><b>OLED</b><small>subtitru</small></div>
+</div>
+<div class="kv" style="margin-top:13px">
+<div class="kvi"><u>Cheie Groq</u><b id="keyG">—</b></div>
+<div class="kvi"><u>Cheie Gemini</u><b id="keyM">—</b></div>
+<div class="kvi"><u>Provider activ</u><b id="provNow">—</b></div>
+<div class="kvi"><u>MAC WoL</u><b id="macNow">—</b></div>
+</div>
+</div>
+<div class="card">
+<div class="ch"><h3>Răspunsuri</h3><span class="meta">etichete de dispoziție</span></div>
+<p class="meta" style="margin:0 0 11px">Modelul prefixează răspunsul cu <code>[happy] [neutral] [think] [sad] …</code>. Parserul din <code>textutil.h</code> acceptă toate cele 15 etichete.</p>
+<div class="chips" id="tagChips"></div>
+</div>
+</div>
+</div>
+</section>
 
-        <section class="card">
-          <div class="card-h"><h2>Expresie ochi</h2><span class="meta">Sincronizat cu OLED</span></div>
-          <div class="moods" id="moods"></div>
-        </section>
+<section id="pins">
+<div class="sec-head">
+<span class="sec-idx">04</span>
+<div><h2>Pini &amp; NVS</h2><p>Validare identică cu <code class="mono">config.c</code>: GPIO 26–37 flash/PSRAM, 19–20 USB, 43–44 UART0. Salvarea repornește robotul.</p></div>
+<div class="grow"></div>
+<button class="btn sm" onclick="loadCfg(true)">Recitește NVS</button>
+<button class="btn sm" onclick="defaultsPins()">Implicit</button>
+</div>
+<div class="alert ok" id="pinAlert"><b id="pinAlertT">Se citește configurația…</b><ul id="pinAlertL"></ul></div>
+<div class="pins">
+<form class="stage" id="pinForm" method="post" action="/save">
+<div class="card">
+<div class="ch"><h3>OLED · microfon I2S</h3><span class="meta">I2C0 dedicat, fără conflict SCCB</span></div>
+<div class="grid3">
+<div><label>OLED SDA</label><input name="sda" id="pSda" type="number"></div>
+<div><label>OLED SCL</label><input name="scl" id="pScl" type="number"></div>
+<div><label>Controller</label><select name="sh1106" id="pSh"><option value="0">SSD1306</option><option value="1">SH1106 (+2px)</option></select></div>
+<div><label>Mic SCK</label><input name="sck" id="pSck" type="number"></div>
+<div><label>Mic WS</label><input name="ws" id="pWs" type="number"></div>
+<div><label>Mic SD</label><input name="sd" id="pSd" type="number"></div>
+</div>
+<div class="grid2" style="margin-top:13px;padding-top:13px;border-top:1px solid var(--bd-1)">
+<div><label>Trezire microfon</label><select name="wake" id="pWake">
+<option value="0">WakeNet „Hi ESP”</option><option value="1">Buton BOOT (GPIO 0)</option><option value="2">Mereu ascult</option></select></div>
+<div><label>Cameră oglindită</label><select name="mirror" id="pMirror"><option value="0">Nu</option><option value="1">Da</option></select></div>
+<div><label>Pini LOW (masă)</label><input name="lowpins" id="pLow"></div>
+<div><label>Pini HIGH (3.3V)</label><input name="highpins" id="pHigh"></div>
+<div><label>MAC PC (WoL)</label><input name="mac" id="pMac" placeholder="aa:bb:cc:dd:ee:ff"></div>
+<div><label>Mod cameră</label><select name="cammode" id="pCamMode"><option value="0">Eco</option><option value="1">Doar poză</option><option value="2">Continuu</option></select></div>
+</div>
+</div>
+<div class="card">
+<div class="ch"><h3>Cameră DVP · 14 semnale</h3><span class="meta">SCCB pe port 1</span></div>
+<input type="hidden" name="campins" id="pCamRaw">
+<div class="grid7" id="camPins"></div>
+</div>
+<div class="card">
+<div class="ch"><h3>WiFi &amp; chei</h3><span class="meta">gol = păstrează · „-” = șterge</span></div>
+<div class="grid2">
+<div><label>SSID 2.4 GHz</label><input name="ssid" id="pSsid"></div>
+<div><label>Parolă WiFi</label><input name="pass" id="pPass" type="password" autocomplete="new-password"></div>
+<div><label>Cheie Groq</label><input name="groq" id="pGroq" type="password" autocomplete="new-password" placeholder="gsk_…"></div>
+<div><label>Cheie Gemini</label><input name="gemini" id="pGem" type="password" autocomplete="new-password" placeholder="AIza…"></div>
+<div><label>Provider AI</label><select name="aiprov" id="pProv"><option value="auto">Auto</option><option value="groq">Groq</option><option value="gemini">Gemini</option></select></div>
+<div><label>Model chat NVS</label><input name="aimodel" id="pAiModel" placeholder="gol = auto"></div>
+</div>
+<button class="btn pri" type="submit" id="saveBtn" style="width:100%;margin-top:14px">Salvează în NVS &amp; repornește</button>
+</div>
+</form>
+<div class="stage">
+<div class="card">
+<div class="ch"><h3>Hartă GPIO 1–48</h3><span class="meta">alocat · interzis · liber</span></div>
+<div class="gpio" id="gpio"></div>
+</div>
+<div class="card">
+<div class="ch"><h3>Export NVS</h3><button class="btn sm" id="copyBtn" onclick="copyJson()">Copiază</button></div>
+<pre class="jout" id="json">{}</pre>
+</div>
+</div>
+</div>
+</section>
 
-        <section class="card">
-          <div class="card-h"><h2>Vorbește cu Deskbot</h2><span class="meta mono" id="ai-cur">Auto (Groq → Gemini)</span></div>
-          <form class="formrow" onsubmit="event.preventDefault();sendAsk()">
-            <input id="ask" placeholder="ex: cât e ceasul / trezește PC / spune o glumă..." maxlength="240">
-            <button class="pri" type="submit">Trimite AI</button>
-            <button type="button" onclick="sendOled()">Pe OLED</button>
-          </form>
-          <div class="presets">
-            <button type="button" onclick="quickAsk('Cât e ceasul?')">Cât e ceasul?</button>
-            <button type="button" onclick="quickAsk('Care e IP?')">Care e IP?</button>
-            <button type="button" onclick="quickAsk('Trezește PC')">Trezește PC</button>
-            <button type="button" onclick="quickAsk('Ce vezi acum?')">Ce vezi acum?</button>
-          </div>
-          <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:8px">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-              <span class="meta" id="mod-st">Modele AI din cheile Groq &amp; Gemini salvate</span>
-              <button type="button" id="btn-mref" onclick="loadModels(true)" style="min-height:28px;padding:4px 10px;font-size:11px">Încarcă toate modelele</button>
-            </div>
-            <div class="mgrid">
-              <div>
-                <label for="ai-prov">Provider</label>
-                <select id="ai-prov" onchange="fillModelSelects()">
-                  <option value="auto">Auto (Groq → Gemini)</option>
-                  <option value="groq">Doar Groq</option>
-                  <option value="gemini">Doar Gemini</option>
-                </select>
-              </div>
-              <div>
-                <label for="ai-mod">Model Chat</label>
-                <select id="ai-mod" onchange="onModPick('ai-mod','ai-cust')"></select>
-              </div>
-              <div>
-                <label for="ai-vis">Model Vision</label>
-                <select id="ai-vis" onchange="onModPick('ai-vis','vis-cust')"></select>
-              </div>
-            </div>
-            <div class="formrow" style="align-items:center">
-              <input id="ai-cust" placeholder="Sau scrie ID model chat (ex: llama-3.3-70b-versatile / gemini-2.5-flash)" maxlength="63">
-              <input id="vis-cust" placeholder="ID Vision (opțional)" maxlength="63" style="max-width:190px">
-              <button type="button" class="pri" onclick="saveModel()">Aplică model</button>
-            </div>
-          </div>
-        </section>
-      </div>
+<section id="audit">
+<div class="sec-head">
+<span class="sec-idx">05</span>
+<div><h2>Audit memorie &amp; flash</h2><p>Telemetrie reală din <code class="mono">heap_caps_*</code>, harta partițiilor de 16 MB și decodorul motivului de reset.</p></div>
+<div class="grow"></div>
+<span class="badge b-i" id="auditSum">—</span>
+<button class="btn sm dan" onclick="toggleReboot(true)">Repornește</button>
+</div>
+<div class="confirm" id="rebBox">
+<span>Repornești ESP32-S3? Revine în ~6 secunde.</span>
+<span style="display:flex;gap:8px"><button class="btn sm" onclick="toggleReboot(false)">Anulează</button>
+<button class="btn sm dan" onclick="doReboot()">Da, repornește</button></span>
+</div>
+<div class="audit" style="margin-top:14px">
+<div class="card">
+<div class="ch"><h3>Internal SRAM</h3><span class="meta" id="heapTs">—</span></div>
+<div class="gauge"><b class="hl" id="hFree">—</b><span class="meta" id="hPct">—</span></div>
+<div class="bar"><i id="hBar" style="width:0%;background:linear-gradient(90deg,var(--ok),var(--ok-hi))"></i></div>
+<div class="kv" style="margin-top:13px">
+<div class="kvi"><u>Liber / total</u><b id="hTot">—</b></div>
+<div class="kvi"><u>Minim istoric</u><b id="hMin">—</b></div>
+<div class="kvi"><u>Bloc maxim</u><b id="hMax">—</b></div>
+<div class="kvi"><u>Fragmentare</u><b id="hFrag">—</b></div>
+</div>
+</div>
+<div class="card">
+<div class="ch"><h3>Octal PSRAM · 8 MB</h3><span class="meta">OPI 80 MHz</span></div>
+<div class="gauge"><b style="color:var(--info)" id="pFree">—</b><span class="meta" id="pPct">—</span></div>
+<div class="bar"><i id="pBar" style="width:0%;background:linear-gradient(90deg,var(--info),var(--info))"></i></div>
+<div class="kv" style="margin-top:13px">
+<div class="kvi"><u>Liber / total</u><b id="pTot">—</b></div>
+<div class="kvi"><u>Minim istoric</u><b id="pMin">—</b></div>
+<div class="kvi"><u>Bloc maxim</u><b id="pMax">—</b></div>
+<div class="kvi"><u>Utilizat</u><b id="pUse">—</b></div>
+</div>
+</div>
+<div class="card" style="grid-column:1/-1">
+<div class="ch"><h3>Flash 16 MB · partitions.csv</h3><span class="meta" id="flashMeta">—</span></div>
+<div class="flash" id="flashBar"></div>
+<div class="legend" id="flashLegend"></div>
+<div style="overflow-x:auto;margin-top:12px">
+<table><thead><tr><th>Partiție</th><th>Tip</th><th>SubTip</th><th>Offset</th><th class="r">Mărime</th></tr></thead>
+<tbody id="partBody"></tbody></table>
+</div>
+</div>
+<div class="card" style="grid-column:1/-1">
+<div class="ch"><h3>Diagnostic</h3><span class="meta" id="resetInfo">—</span></div>
+<div class="diag" id="diag"></div>
+</div>
+</div>
+</section>
 
-      <div class="stack">
-        <section class="card">
-          <div class="card-h"><h2>Rețea &amp; stare robot</h2><span class="meta mono" id="st-hw">ESP32-S3</span></div>
-          <div class="kv">
-            <div class="kvi"><span>IP Rețea</span><b id="st-ip">-</b></div>
-            <div class="kvi"><span>mDNS</span><b id="st-mdns">deskbot.local</b></div>
-            <div class="kvi"><span>WiFi / Semnal</span><b id="st-wifi">-</b></div>
-            <div class="kvi"><span>Expresie</span><b id="st-mood">neutral</b></div>
-            <div class="kvi"><span>Heap / PSRAM</span><b id="st-mem">-</b></div>
-            <div class="kvi"><span>Uptime</span><b id="st-up">-</b></div>
-          </div>
-        </section>
-
-        <section class="card">
-          <div class="card-h">
-            <h2>Cameră OV5640</h2>
-            <button onclick="snap()">Captură poză</button>
-          </div>
-          <div class="cam-wrap"><div class="cam-ph" id="cam-ph">Apasă „Captură poză” pentru imagine OV5640 (SVGA 800×600).</div><img class="cam" id="cam" alt="Cameră OV5640"></div>
-          <div class="cam-btns">
-            <button id="cb-rot" onclick="camRot()">Rot: 0°</button>
-            <button id="cb-vf" onclick="camFlip('vf')">Flip V</button>
-            <button id="cb-hm" onclick="camFlip('hm')">Oglindă H</button>
-            <button id="cb-inv" onclick="camInv()">Invert</button>
-          </div>
-          <div class="cam-modes">
-            <button id="cm-0" class="act" onclick="setCamMode(0)" title="Standby 0x3008 între verificări scurte (~5% timp activ)">Eco (Rece)</button>
-            <button id="cm-1" onclick="setCamMode(1)" title="Senzor în standby permanent până la poză">Doar poză (0°C)</button>
-            <button id="cm-2" onclick="setCamMode(2)" title="Urmărire continuă la 10 MHz">Continuu 10MHz</button>
-          </div>
-          <div class="meta" id="cam-note" style="margin-top:8px">OV5640 la 10 MHz + standby hardware 0x3008 pentru temperatură redusă.</div>
-          <div class="meta mono" id="cam-pres" style="margin-top:4px">Prezență: inițializare...</div>
-        </section>
-
-        <section class="card">
-          <div class="card-h"><h2>Jurnal evenimente</h2><span class="meta mono" id="ev-cnt">0 intrări</span></div>
-          <div class="log" id="ev-log"><div class="meta">Nicio acțiune încă.</div></div>
-        </section>
-      </div>
-    </div>
-  </section>
-
-  <!-- TAB 2: PINI & NVS LIVE -->
-  <section id="tab-pini" class="view">
-    <div class="card-h" style="margin-bottom:14px">
-      <div>
-        <h1>Pini &amp; Hardware ESP32-S3 N16R8</h1>
-        <div class="meta">Citit direct din NVS (<code>/api/config</code>) · validare identică cu <code>config.c</code>.</div>
-      </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button onclick="loadCfg()">Reîncarcă NVS</button>
-        <button onclick="resetPinForm()">Valori implicite</button>
-      </div>
-    </div>
-
-    <div class="alert ok" id="pin-alert">
-      <strong id="pin-alert-t">Se încarcă configurația din robot...</strong>
-      <ul id="pin-alert-l"></ul>
-    </div>
-
-    <div class="grid-pin">
-      <div class="stack">
-        <form id="pin-form" method="post" action="/save" class="stack">
-          <section class="card">
-            <div class="card-h"><h2>OLED, Microfon I2S &amp; Mod trezire</h2></div>
-            <div class="pgrid">
-              <div><label for="p-sda">OLED SDA</label><input id="p-sda" name="sda" type="number" oninput="renderPins()"></div>
-              <div><label for="p-scl">OLED SCL</label><input id="p-scl" name="scl" type="number" oninput="renderPins()"></div>
-              <div><label for="p-oled">Controller OLED</label><select id="p-oled" name="sh1106" onchange="renderPins()"><option value="0">SSD1306</option><option value="1">SH1106 (+2px)</option></select></div>
-              <div><label for="p-sck">Mic SCK (BCLK)</label><input id="p-sck" name="sck" type="number" oninput="renderPins()"></div>
-              <div><label for="p-ws">Mic WS (LRCK)</label><input id="p-ws" name="ws" type="number" oninput="renderPins()"></div>
-              <div><label for="p-sd">Mic SD (DIN)</label><input id="p-sd" name="sd" type="number" oninput="renderPins()"></div>
-            </div>
-            <div class="pgrid" style="grid-template-columns:repeat(2,1fr);margin-top:12px;padding-top:12px;border-top:1px solid var(--line)">
-              <div><label for="p-wake">Activare microfon</label><select id="p-wake" name="wake" onchange="renderPins()"><option value="0">Wake word „Hi ESP”</option><option value="1">Buton BOOT (GPIO 0)</option><option value="2">Mereu ascult</option></select></div>
-              <div><label for="p-mir">Cameră răsturnată (implicit)</label><select id="p-mir" name="mirror" onchange="renderPins()"><option value="0">Nu (normal)</option><option value="1">Da (oglindire)</option></select></div>
-              <div><label for="p-low">Pini LOW (masă)</label><input id="p-low" name="lowpins" oninput="renderPins()"></div>
-              <div><label for="p-high">Pini HIGH (3.3V)</label><input id="p-high" name="highpins" oninput="renderPins()"></div>
-              <div style="grid-column:span 2"><label for="p-mac">MAC PC (Wake-on-LAN)</label><input id="p-mac" name="mac" placeholder="aa:bb:cc:dd:ee:ff" oninput="renderPins()"></div>
-            </div>
-          </section>
-
-          <section class="card">
-            <div class="card-h"><h2>Pini cameră OV5640 (14 semnale)</h2><span class="meta">SCCB Port 1 separat de OLED</span></div>
-            <input type="hidden" id="p-cam-raw" name="campins">
-            <div class="cgrid" id="cam-inputs"></div>
-            <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between;align-items:center">
-              <span class="meta">WiFi și cheile API salvate se păstrează neschimbate.</span>
-              <button class="pri" type="submit" id="pin-save">Salvează pinii în NVS &amp; Repornește</button>
-            </div>
-          </section>
-        </form>
-      </div>
-
-      <div class="stack">
-        <section class="card">
-          <div class="card-h">
-            <h2>Harta GPIO ESP32-S3 (1–48)</h2>
-            <span class="meta"><span style="color:var(--acc)">Alocat</span> · <span style="color:var(--err)">Interzis</span> · Liber</span>
-          </div>
-          <div class="gpio" id="gpio-map"></div>
-        </section>
-
-        <section class="card">
-          <div class="card-h">
-            <h2>Export parametri NVS</h2>
-            <button onclick="copyPinJson()" id="btn-copy">Copiază JSON</button>
-          </div>
-          <pre class="jout" id="pin-json">{}</pre>
-        </section>
-      </div>
-    </div>
-  </section>
-
-  <!-- TAB 3: AUDIT MEMORIE, FLASH & DIAGNOSTIC LIVE -->
-  <section id="tab-audit" class="view">
-    <div class="card-h" style="margin-bottom:14px">
-      <div>
-        <h1>Audit live memorie, Flash &amp; diagnostic</h1>
-        <div class="meta">Telemetrie citită în timp real de pe ESP32-S3 N16R8 prin <code>/api/status</code>.</div>
-      </div>
-      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-        <span class="meta mono" id="aud-sum">-</span>
-        <button onclick="poll();loadCfg()">Actualizează</button>
-        <a href="/api/status" target="_blank" style="text-decoration:none"><button type="button">JSON</button></a>
-        <button class="dan" onclick="toggleReboot(true)">Repornește</button>
-      </div>
-    </div>
-
-    <div class="confirm-box" id="reb-box">
-      <span>Sigur vrei să repornești robotul ESP32-S3? Revine în ~5 secunde.</span>
-      <div style="display:flex;gap:8px">
-        <button onclick="toggleReboot(false)">Anulează</button>
-        <button class="dan" onclick="doReboot()">Da, repornește</button>
-      </div>
-    </div>
-
-    <section class="card" style="margin-top:14px">
-      <div class="card-h"><h2>Memorie RAM live (Internal SRAM &amp; Octal PSRAM)</h2><span class="meta mono" id="mem-ts">-</span></div>
-      <div class="mem-grid">
-        <div style="background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:14px">
-          <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px">
-            <strong style="font-size:13px">Internal SRAM Heap</strong>
-            <span class="mono" style="font-size:12px;color:var(--acc)" id="h-free">-</span>
-          </div>
-          <div class="bar"><div id="h-bar" style="width:0%;background:var(--acc)"></div></div>
-          <div class="kv" style="margin-top:10px">
-            <div class="kvi"><span>Liber / Total</span><b id="h-tot">-</b></div>
-            <div class="kvi"><span>Minim istoric</span><b id="h-min">-</b></div>
-            <div class="kvi"><span>Cel mai mare bloc</span><b id="h-lrg">-</b></div>
-            <div class="kvi"><span>Fragmentare</span><b id="h-frg">-</b></div>
-          </div>
-        </div>
-        <div style="background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:14px">
-          <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px">
-            <strong style="font-size:13px">Octal PSRAM (8 MB)</strong>
-            <span class="mono" style="font-size:12px;color:var(--blue)" id="p-free">-</span>
-          </div>
-          <div class="bar"><div id="p-bar" style="width:0%;background:var(--blue)"></div></div>
-          <div class="kv" style="margin-top:10px">
-            <div class="kvi"><span>Liber / Total</span><b id="p-tot">-</b></div>
-            <div class="kvi"><span>Minim istoric</span><b id="p-min">-</b></div>
-            <div class="kvi"><span>Cel mai mare bloc</span><b id="p-lrg">-</b></div>
-            <div class="kvi"><span>Utilizat acum</span><b id="p-use">-</b></div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="card" style="margin-top:16px">
-      <div class="card-h">
-        <h2>Hartă Flash 16 MB (partitions.csv)</h2>
-        <span class="meta mono">9.03 MB alocat · 6.97 MB liber</span>
-      </div>
-      <div class="pbar">
-        <div style="width:25%;background:#4cc2a1">factory (4 MB)</div>
-        <div style="width:25%;background:#3b82f6">model (4 MB)</div>
-        <div style="width:6.25%;background:#d99b38">1MB</div>
-        <div style="flex:1;background:transparent;color:#7c8794">Liber (6.97 MB)</div>
-      </div>
-      <div class="legend">
-        <span><i class="dot" style="background:#6b7b8c"></i>nvs 24 KB</span>
-        <span><i class="dot" style="background:#94a0ad"></i>phy_init 4 KB</span>
-        <span><i class="dot" style="background:#4cc2a1"></i>factory 4 MB</span>
-        <span><i class="dot" style="background:#3b82f6"></i>model 4 MB</span>
-        <span><i class="dot" style="background:#d99b38"></i>storage 1 MB</span>
-      </div>
-      <div style="overflow-x:auto">
-        <table>
-          <thead><tr><th>Partiție</th><th>Tip</th><th>SubTip</th><th class="mono">Offset</th><th class="r">Dimensiune</th></tr></thead>
-          <tbody class="mono">
-            <tr><td>nvs</td><td class="meta">data</td><td class="meta">nvs</td><td style="color:var(--acc)">0x9000</td><td class="r">24 KB</td></tr>
-            <tr><td>phy_init</td><td class="meta">data</td><td class="meta">phy</td><td style="color:var(--acc)">0xF000</td><td class="r">4 KB</td></tr>
-            <tr><td>factory</td><td class="meta">app</td><td class="meta">factory</td><td style="color:var(--acc)">0x10000</td><td class="r">4 MB</td></tr>
-            <tr><td>model</td><td class="meta">data</td><td class="meta">spiffs</td><td style="color:var(--acc)">0x410000</td><td class="r">4 MB</td></tr>
-            <tr><td>storage</td><td class="meta">data</td><td class="meta">spiffs</td><td style="color:var(--acc)">0x810000</td><td class="r">1 MB</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
-
-    <section class="card" style="padding:0;overflow:hidden;margin-top:16px">
-      <div class="audit-list" id="aud-list">
-        <div><span class="badge b-info">INFO</span><div><b>Se încarcă diagnosticul...</b></div></div>
-      </div>
-    </section>
-  </section>
 </main>
 
 <footer>
-  <div class="ftr-in">
-    <span>Deskbot ESP-IDF · Licență <a href="/license">GNU GPL v3.0</a> · Port 80 activ permanent</span>
-    <span class="mono" id="ftr-hw">ESP32-S3 N16R8</span>
-  </div>
+<div class="fin">
+<div>
+<h3 style="margin:0 0 8px;font-size:15px">Deskbot · consolă silențioasă</h3>
+<p class="meta" style="margin:0 0 10px">Robotul nu are și nu va avea difuzor, DAC sau ieșire audio I2S. Feedback-ul este exclusiv vizual: ochi procedurali și subtitrări pe 21 de coloane.</p>
+<p class="meta" style="margin:0">Licență <a href="/license" style="color:var(--ok)">GNU GPL v3.0</a> · ESP-IDF 5.4.x · ESP32-S3 N16R8</p>
+<div class="keys"><kbd>L</kbd><span class="meta">ascultă</span><kbd>G</kbd><span class="meta">grilă</span><kbd>/</kbd><span class="meta">comandă</span><kbd>R</kbd><span class="meta">aleator</span></div>
+</div>
+<div>
+<h3 style="margin:0 0 10px;font:500 11px/1 var(--font-mono);letter-spacing:.08em;color:var(--tx-3);text-transform:uppercase">RUTE FIRMWARE</h3>
+<div class="eps" id="eps"></div>
+</div>
+</div>
 </footer>
 
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
 <script>
-const MOODS=[['neutral','Neutru'],['happy','Vesel'],['sad','Trist'],['think','Gândește'],['angry','Furios'],['sleepy','Somnoros'],['love','Îndrăgostit'],['surprised','Mirat'],['wink','Clipit']];
-const M_LBL=Object.fromEntries(MOODS);
-const CAM_LBL=['XCLK','SIOD','SIOC','D0','D1','D2','D3','D4','D5','D6','D7','VSYNC','HREF','PCLK'];
-const DEF_CAM='15,4,5,11,9,8,10,12,18,17,16,6,7,13';
-const RESETS={0:'Necunoscut',1:'Power-On (pornire normală)',2:'Pin extern',3:'Software (esp_restart)',4:'Panic / Crash!',5:'Interrupt Watchdog!',6:'Task Watchdog!',7:'Watchdog general',8:'Deep Sleep',9:'Brownout (alimentare slabă!)',10:'SDIO',11:'USB'};
-let state={mood:'neutral',listening:false,away:false,sh1106:false,sub_on:false,subtitle:''};
-let curTab='panou';
-let lastSub='';
-let localWakeUntil=0;
-let evLog=[];
-let trkOn=localStorage.getItem('db_trk')!=='0';
-let grdOn=localStorage.getItem('db_grd')!=='0';
-let cRot=parseInt(localStorage.getItem('db_crot')||'0',10)||0;
-let cInv=localStorage.getItem('db_cinv')==='1';
-let cVf=false,cHm=false;
-let cfgLoaded=false;
+"use strict";
+/* ============================ paletă / constante ============================ */
+const PHOS={ice:{n:"ICE",c:[232,244,255],hex:"#e8f4ff"},mint:{n:"MINT",c:[159,255,216],hex:"#9fffd8"},
+amber:{n:"AMBER",c:[255,196,107],hex:"#ffc46b"},lime:{n:"LIME",c:[214,255,138],hex:"#d6ff8a"}};
+const MOODS=[["neutral","Neutru"],["happy","Vesel"],["sad","Trist"],["think","Gând"],["angry","Furios"],
+["sleepy","Somnoros"],["love","Îndrăgostit"],["surprised","Mirat"],["wink","Clipit"],["cool","Șmecher"],
+["dizzy","Amețit"],["shy","Rușinat"],["excited","Entuziast"],["party","Petrecere"],["cyber","Scanner"]];
+const MLAB=Object.fromEntries(MOODS);
+const CAMLBL=["XCLK","SIOD","SIOC","D0","D1","D2","D3","D4","D5","D6","D7","VSYNC","HREF","PCLK"];
+const DEFCAM="15,4,5,11,9,8,10,12,18,17,16,6,7,13";
+const RESETS={0:"Necunoscut",1:"Power-On",2:"Pin extern",3:"Software (esp_restart)",4:"Panic / Crash",
+5:"Interrupt WDT",6:"Task WDT",7:"Watchdog general",8:"Deep Sleep",9:"Brownout",10:"SDIO",11:"USB"};
+const PARTS=[["nvs","data","nvs","0x9000","24 KB"],["phy_init","data","phy","0xF000","4 KB"],
+["ota_0","app","ota_0","0x10000","3 MB"],["ota_1","app","ota_1","0x310000","3 MB"],
+["model","data","spiffs","0x610000","4 MB"],["storage","data","spiffs","0xA10000","1 MB"]];
+const EPS=[["GET /","panou"],["GET /config","configurare"],["POST /save","NVS + reboot"],["GET /license","GPL v3"],
+["GET /api/status","telemetrie"],["GET /api/config","NVS json"],["GET /api/models","catalog live"],
+["POST /api/model","provider + modele"],["POST /api/mood","expresie"],["POST /api/say","subtitru"],
+["POST /api/wake","ascultare"],["POST /api/show-ip","IP pe OLED"],["POST /api/chat","comandă / AI"],
+["GET /api/cam","JPEG SVGA"],["GET /api/cam-flip","stare flip"],["POST /api/cam-flip","vflip / hmirror"],
+["POST /api/cam-mode","0 / 1 / 2"],["POST /api/reboot","restart"],["OPTIONS /api/*","CORS"],
+["GET /api/thermal","SoC + duty"],["POST /api/ota","stream firmware (X-OTA-Token)"]];
 
-function setTab(t){
-  curTab=t;
-  document.querySelectorAll('.view').forEach(v=>v.classList.toggle('on',v.id==='tab-'+t));
-  document.querySelectorAll('[data-t]').forEach(b=>b.classList.toggle('on',b.dataset.t===t));
-  if(t==='pini'&&!cfgLoaded)loadCfg();
-  if(t==='audit')renderAudit(state);
-  window.scrollTo(0,0);
+const POSE={
+neutral:[[26,34,10,0,0,0,0,0],[26,34,10,0,0,0,0,0],10,.25,0],
+happy:[[28,30,12,0,0,.62,-2,0],[28,30,12,0,0,.62,-2,0],20,1,0],
+sad:[[24,32,10,.30,-.90,0,3,0],[24,32,10,.30,-.90,0,3,0],14,-.85,0],
+angry:[[30,28,5,.34,1,0,1,0],[30,28,5,.34,1,0,1,0],18,-.45,0],
+sleepy:[[28,15,7,.28,-.20,0,4,0],[28,15,7,.28,-.20,0,4,0],8,0,.55],
+love:[[26,26,10,0,0,0,0,1],[26,26,10,0,0,0,0,1],18,.90,0],
+surprised:[[30,42,14,0,0,0,-2,0],[30,42,14,0,0,0,-2,0],10,0,1],
+wink:[[28,32,11,0,0,.50,-1,0],[28,4,2,0,0,0,0,0],18,.90,0],
+think:[[21,26,8,.18,.50,0,1,0],[27,36,10,0,0,0,-2,0],9,-.10,0],
+cool:[[34,14,4,.14,.35,0,1,0],[34,14,4,.14,.35,0,1,0],16,.65,0],
+dizzy:[[28,28,14,0,0,0,-1,0],[22,22,11,0,0,0,2,0],10,0,.75],
+shy:[[23,28,10,.08,-.25,.38,3,0],[23,28,10,.08,-.25,.38,3,0],8,.35,0],
+excited:[[30,38,14,0,0,.48,-2,0],[30,38,14,0,0,.48,-2,0],24,1.10,0],
+party:[[28,32,12,0,0,.42,-1,0],[28,32,12,0,0,.42,-1,0],22,1,0],
+cyber:[[34,11,2,0,0,0,0,0],[34,11,2,0,0,0,0,0],14,0,0]};
+const flat=m=>{const p=POSE[m]||POSE.neutral;return p[0].concat(p[1],[p[2],p[3],p[4]]);};
+
+const FHEX=("0000000000 00005F0000 0007000700 147F147F14 242A7F2A12 2313086462 3649562050 0008070300 "+
+"001C224100 0041221C00 2A1C7F1C2A 08083E0808 0080703000 0808080808 0000606000 2010080402 "+
+"3E5149453E 00427F4000 7249494946 2141494D33 1814127F10 2745454539 3C4A494931 4121110907 "+
+"3649494936 464949291E 0000140000 0040340000 0008142241 1414141414 0041221408 0201590906 "+
+"3E415D594E 7C1211127C 7F49494936 3E41414122 7F4141413E 7F49494941 7F09090901 3E41415173 "+
+"7F0808087F 00417F4100 2040413F01 7F08142241 7F40404040 7F021C027F 7F0408107F 3E4141413E "+
+"7F09090906 3E4151215E 7F09192946 2649494932 03017F0103 3F4040403F 1F2040201F 3F4038403F "+
+"6314081463 0304780403 6159494D43 007F414100 0204081020 0041417F00 0402010204 4040404040 "+
+"0003070800 2054545478 7F48444438 3844444428 384444487F 3854545418 087E090200 18A4A4A47C "+
+"7F08040478 00447D4000 4080847D00 7F10284400 00417F4000 7C04180478 7C08040478 3844444438 "+
+"FC24242418 18242418FC 7C08040408 4854545420 043F444020 3C4040207C 1C2040201C 3C4030403C "+
+"4428102844 1CA0A0A07C 4464544C44 0008364100 00007F0000 0041360800 0804081008").split(" ");
+const FONT=FHEX.map(g=>[0,2,4,6,8].map(i=>parseInt(g.substr(i,2),16)));
+
+/* ============================ port gfx.h ============================ */
+const W=128,H=64,FB=new Uint8Array(W*H);let COL=1;
+function px(x,y){x=x|0;y=y|0;if(x<0||x>=W||y<0||y>=H)return;FB[y*W+x]=COL;}
+function gline(x0,y0,x1,y1){x0|=0;y0|=0;x1|=0;y1|=0;
+let dx=Math.abs(x1-x0),sx=x0<x1?1:-1,dy=-Math.abs(y1-y0),sy=y0<y1?1:-1,e=dx+dy;
+for(;;){px(x0,y0);if(x0===x1&&y0===y1)break;const e2=2*e;
+if(e2>=dy){e+=dy;x0+=sx;}if(e2<=dx){e+=dx;y0+=sy;}}}
+function gbox(x,y,w,h){if(w<=0||h<=0)return;for(let j=0;j<h;j++)for(let i=0;i<w;i++)px(x+i,y+j);}
+function grbox(x,y,w,h,r){if(w<=0||h<=0)return;r=Math.min(r,w>>1,h>>1);
+for(let j=0;j<h;j++)for(let i=0;i<w;i++){
+const dx=i<r?r-1-i:(i>=w-r?i-(w-r):-1),dy=j<r?r-1-j:(j>=h-r?j-(h-r):-1);
+if(dx>=0&&dy>=0&&dx*dx+dy*dy>r*r-r+1)continue;px(x+i,y+j);}}
+function gdisc(cx,cy,r){for(let j=-r;j<=r;j++)for(let i=-r;i<=r;i++)if(i*i+j*j<=r*r)px(cx+i,cy+j);}
+function gtri(x0,y0,x1,y1,x2,y2){
+const mnx=Math.min(x0,x1,x2),mxx=Math.max(x0,x1,x2),mny=Math.min(y0,y1,y2),mxy=Math.max(y0,y1,y2);
+const E=(ax,ay,bx,by,x,y)=>(x-ax)*(by-ay)-(y-ay)*(bx-ax);
+for(let y=mny;y<=mxy;y++)for(let x=mnx;x<=mxx;x++){
+const a=E(x0,y0,x1,y1,x,y),b=E(x1,y1,x2,y2,x,y),d=E(x2,y2,x0,y0,x,y);
+if((a>=0&&b>=0&&d>=0)||(a<=0&&b<=0&&d<=0))px(x,y);}}
+function gtext(x,y,s){COL=1;for(const ch of String(s)){let k=ch.charCodeAt(0);if(k<32||k>126)k=63;
+const g=FONT[k-32];for(let c=0;c<5;c++){const bits=g[c];for(let r=0;r<7;r++)if(bits&(1<<r))px(x+c,y+r);}x+=6;}}
+function gheart(cx,cy,r){COL=1;const hr=Math.max(3,(r>>1)+1);
+gdisc(cx-hr+1,cy-(hr>>1),hr);gdisc(cx+hr-1,cy-(hr>>1),hr);
+gtri(cx-hr*2+1,cy-1,cx+hr*2-1,cy-1,cx,cy+r+2);}
+
+/* port textutil.h */
+const FOLD={"ă":"a","Ă":"A","â":"a","Â":"A","î":"i","Î":"I","ș":"s","ş":"s","Ș":"S","Ş":"S",
+"ț":"t","ţ":"t","Ț":"T","Ţ":"T","–":"-","—":"-","„":'"',"”":'"',"’":"'","«":'"',"»":'"'};
+function asciiFold(s){let o="";for(const ch of String(s||"")){if(FOLD[ch])o+=FOLD[ch];else if(ch.charCodeAt(0)<128)o+=ch;}return o;}
+function wrap21(raw){const t=asciiFold(raw).replace(/\s+/g," ").trim();if(!t)return[];
+const out=[];let cur="";
+for(let w of t.split(" ")){
+while(w.length>21){if(cur){out.push(cur);cur="";}if(out.length>=24)return out;out.push(w.slice(0,21));w=w.slice(21);}
+if(out.length>=24)break;
+if(cur.length+w.length+(cur?1:0)>21){if(cur)out.push(cur);cur=w;}else cur=cur?cur+" "+w:w;}
+if(cur&&out.length<24)out.push(cur);return out;}
+const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const $=id=>document.getElementById(id);
+const clamp=(v,a,b)=>v<a?a:v>b?b:v;
+const kb=b=>b>=1048576?(b/1048576).toFixed(2)+" MB":Math.round(b/1024)+" KB";
+
+/* ============================ stare ============================ */
+const DEF_OPT={gx:0,gy:0,scale:1,breath:1,blink:1,glow:.7,trail:.18,zoom:1,phos:"ice",
+grid:false,scan:false,auto:true,cursor:true,sh:false,mirror:false,spark:true,compact:false};
+let opt=Object.assign({},DEF_OPT);
+try{const s=localStorage.getItem("deskbot.optics");if(s)opt=Object.assign(opt,JSON.parse(s));}catch(e){}
+const saveOptics=()=>{try{localStorage.setItem("deskbot.optics",JSON.stringify(opt));}catch(e){}};
+
+const S={live:false,base:"",st:null,cfg:null,cat:{groq:[],gemini:[]},fetched:false,
+prov:"auto",model:"",vis:"",mood:"neutral",manualMood:false};
+let events=[],lastSub="",wakeUntil=0,liveCam=false,liveTimer=0,camRot=0,camInv=false,camVf=false,camHm=false;
+let rssiHist=[],fps=0,frames=0,fpsT=0,visible=true;
+
+/* telemetrie demo */
+const D={t0:Date.now(),rssi:-54,frames:0,diff:0,x:0,y:0,moving:false,away:false,lastMove:Date.now(),
+mood:"neutral",busy:false,listening:false,sub:"",subOn:false,mode:0,sleep:true,vf:false,hm:false,
+heap:76000,psram:6300000};
+function demoStatus(){
+const now=Date.now();
+D.rssi=clamp(D.rssi+(Math.random()-.5)*2.2,-78,-42);
+if(Math.random()<.045)D.moving=!D.moving;
+if(D.moving){D.x=clamp(D.x+(Math.random()-.5)*.34,-1,1);D.y=clamp(D.y+(Math.random()-.5)*.22,-1,1);
+D.diff=Math.round(14+Math.random()*70);D.lastMove=now;D.away=false;}
+else{D.diff=Math.round(Math.random()*3);if(now-D.lastMove>35000)D.away=true;}
+D.frames+=D.mode===1?0:1;
+D.sleep=D.mode!==2;
+D.heap=clamp(D.heap+(Math.random()-.5)*1400,52000,104000);
+D.psram=clamp(D.psram+(Math.random()-.5)*26000,5.6e6,6.9e6);
+let face=D.mood;
+if(D.busy)face="think";else if(D.away&&face==="neutral")face="sleepy";
+return{ip:"192.168.1.42",mdns:"deskbot.local",url:"http://192.168.1.42",mdns_url:"http://deskbot.local",
+ssid:"Atelier-2.4G",rssi:Math.round(D.rssi),wake_mode:0,mood:face,subtitle:D.sub,sub_on:D.subOn,
+cam_ok:true,cam_vflip:D.vf,cam_hmirror:D.hm,mic_ok:true,listening:D.listening,busy:D.busy,
+away:D.away,moving:D.moving,pres_ok:D.mode!==1,pres_diff:D.diff,pres_frames:D.frames,
+pres_x:D.x,pres_y:D.y,sh1106:false,mirror:false,ask_worker_ok:true,has_groq:true,has_gemini:true,
+has_mac:true,ai_provider:S.prov,ai_model:S.model,vis_model:S.vis,cam_mode:D.mode,cam_sleeping:D.sleep,
+free_heap:Math.round(D.heap),total_heap:339000,min_heap:51200,largest_heap:43000,
+free_psram:Math.round(D.psram),total_psram:8388608,min_psram:5760000,largest_psram:4194304,
+uptime_s:Math.floor((now-D.t0)/1000),reset_reason:1,last_stage:"IDLE",license:"GPL-3.0-or-later",
+cam_state:D.mode===2?(Math.random()<.9?"ok":"warn"):"ok",
+soc_temp_c:40+Math.random()*8+(D.mode===2?6:0),
+cam_active_ms_60s:D.mode===2?Math.round(D.frames*100):(D.mode===0?Math.round(Math.random()*4000):0),
+behavior:D.busy?"thinking":(D.listening?"listening":(D.away?"paused":(D.moving?"attention":"idle"))),
+ota_pending:false};
+}
+const DEMO_CFG={ssid:"Atelier-2.4G",has_pass:true,has_groq:true,has_gemini:true,ai_provider:"auto",
+ai_model:"",vis_model:"",cam_mode:0,mac:"a4:bb:6d:11:22:33",wake:0,sh1106:0,mirror:0,
+sda:41,scl:42,sck:1,ws:2,sd:14,low_pins:"47,21",high_pins:"3",cam_pins:DEFCAM};
+
+/* ============================ transport ============================ */
+function api(path,init){
+const ctl=new AbortController();const to=setTimeout(()=>ctl.abort(),2600);
+return fetch((S.base||"")+path,Object.assign({cache:"no-store",signal:ctl.signal},init||{}))
+.finally(()=>clearTimeout(to));
+}
+async function post(path,body){
+if(!S.live){demoEffect(path,body);return{ok:true,demo:true};}
+try{
+const r=await api(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body||{})});
+if(!r.ok)throw new Error("HTTP "+r.status);
+setTimeout(poll,150);
+return await r.json().catch(()=>({ok:true}));
+}catch(e){toast("Cerere eșuată",path+" · "+e.message,"err");return null;}
+}
+function demoEffect(path,b){
+b=b||{};
+if(path==="/api/mood"){D.mood=b.mood;D.away=false;D.lastMove=Date.now();}
+else if(path==="/api/say"){D.sub=b.text||"";D.subOn=!!D.sub;if(b.mood)D.mood=b.mood;}
+else if(path==="/api/wake"){D.listening=true;setTimeout(()=>{D.listening=false;},2600);}
+else if(path==="/api/show-ip"){D.sub="http://192.168.1.42 | deskbot.local";D.subOn=true;}
+else if(path==="/api/cam-mode"){D.mode=b.mode;D.sleep=D.mode!==2;}
+else if(path==="/api/cam-flip"){D.vf=!!b.vflip;D.hm=!!b.hmirror;}
+else if(path==="/api/chat"){
+D.busy=true;D.sub="Gândesc…";D.subOn=true;
+setTimeout(()=>{D.busy=false;
+const m=(b.message||"").toLowerCase();
+const r="[happy] Demo: "+(m.indexOf("ceas")>=0?"este ora "+new Date().toTimeString().slice(0,5)+".":
+m.indexOf("ip")>=0?"IP 192.168.1.42 (deskbot.local).":
+m.indexOf("vezi")>=0?"văd un birou luminat și o siluetă în cadru.":
+m.indexOf("pc")>=0?"am trimis pachetul magic către PC.":"te ascult, sunt în mod demonstrativ.");
+const tag=r.match(/^\[(\w+)\]\s*/);if(tag&&POSE[tag[1]])D.mood=tag[1];
+D.sub=r.replace(/^\[\w+\]\s*/,"");D.subOn=true;},1300);
+}
+setTimeout(poll,120);
+}
+async function connect(){
+const v=$("baseUrl").value.trim().replace(/\/+$/,"");
+S.base=v;
+try{localStorage.setItem("deskbot.base",v);}catch(e){}
+try{
+const r=await api("/api/status");
+if(!r.ok)throw new Error("HTTP "+r.status);
+S.st=await r.json();S.live=true;setPill("live");
+toast("Conectat","Telemetrie reală de la "+(S.st.ip||"robot"),"ok");
+log("net","Conectat la "+(S.base||"same-origin"));
+$("conn").classList.remove("on");
+loadCfg();loadModels(false);poll();
+}catch(e){
+S.live=false;setPill("off");
+toast("Nu răspunde",(v||"same-origin")+" · "+e.message+". Rămân în DEMO.","err");
+setTimeout(()=>{if(!S.live)setPill("demo");},2600);
+}
+}
+function useDemo(){S.live=false;S.base="";try{localStorage.removeItem("deskbot.base");}catch(e){}
+setPill("demo");$("conn").classList.remove("on");S.cfg=Object.assign({},DEMO_CFG);fillPins(S.cfg);
+toast("Mod demo","Telemetrie simulată, toate comenzile răspund local.","warn");}
+function setPill(k){const p=$("pill");p.className="pill "+k;
+p.innerHTML='<i></i><span>'+(k==="live"?"LIVE":k==="demo"?"DEMO":"OFFLINE")+"</span>";}
+function toggleConn(){$("conn").classList.toggle("on");}
+
+/* toasts + jurnal */
+function toast(title,msg,kind){
+const d=document.createElement("div");d.className="toast"+(kind==="err"?" err":kind==="warn"?" warn":"");
+d.innerHTML="<div><b>"+esc(title)+"</b>"+esc(msg)+"</div>";
+$("toasts").appendChild(d);
+setTimeout(()=>{d.style.transition="opacity .3s,transform .3s";d.style.opacity="0";d.style.transform="translateX(16px)";
+setTimeout(()=>d.remove(),320);},3200);
+}
+function log(src,txt,kind){
+events.unshift({t:new Date().toLocaleTimeString("ro-RO",{hour12:false}),src,txt,kind:kind||""});
+if(events.length>60)events.pop();
+$("logCount").textContent=events.length+" intrări";
+$("log").innerHTML=events.slice(0,40).map(e=>
+'<div class="li'+(e.kind==="err"?" err":"")+'"><time>'+esc(e.t)+'</time><em>'+esc(e.src)+'</em><span>'+esc(e.txt)+"</span></div>").join("");
 }
 
-const mb=document.getElementById('moods');
-MOODS.forEach(([m,lbl])=>{
-  const b=document.createElement('button');
-  b.textContent=lbl;b.dataset.m=m;
-  b.onclick=()=>{state.mood=m;post('/api/mood',{mood:m});logEv('oled','Expresie: '+lbl,m);};
-  mb.appendChild(b);
+/* motor OLED */
+const disp=$("oled"),dctx=disp.getContext("2d",{alpha:false});
+const fbc=document.createElement("canvas");fbc.width=W;fbc.height=H;
+const fctx=fbc.getContext("2d");const img=fctx.createImageData(W,H);
+const acc=document.createElement("canvas");const actx=acc.getContext("2d",{alpha:false});
+const canFilter=(typeof dctx.filter==="string");
+let accW=0,accH=0;
+function sizeCanvas(){
+const r=disp.getBoundingClientRect();
+const dpr=Math.min(window.devicePixelRatio||1,2);
+const w=Math.max(256,Math.min(1024,Math.round(r.width*dpr)));
+const h=Math.round(w/2);
+if(disp.width!==w||disp.height!==h){disp.width=w;disp.height=h;acc.width=w;acc.height=h;
+actx.fillStyle="#000";actx.fillRect(0,0,w,h);accW=w;accH=h;}
+$("ovGrid").style.backgroundSize=(r.width/128)+"px "+(r.height/64)+"px";
+}
+window.addEventListener("resize",sizeCanvas);
+
+const E={cur:flat("neutral"),mood:"neutral",gX:0,gY:0,idleX:0,idleY:0,
+nextSac:1800,nextBlink:2600,blink:0,blinkT:0,blinkStart:0,dbl:false,bounce:0,
+seed:0x5A3C9E17,confusedUntil:0};
+const rng=()=>{E.seed=(E.seed*1664525+1013904223)>>>0;return E.seed;};
+let sub={lines:[],page:0,t0:0,on:false};
+function setSub(txt){const l=wrap21(txt);
+if(l.length){sub={lines:l,page:0,t0:performance.now(),on:true};$("subTxt").textContent=asciiFold(txt);
+$("subMeta").textContent=l.length+" rânduri · "+Math.ceil(l.length/2)+" pagini";}
+else{sub.on=false;$("subTxt").textContent="Fără text activ pe OLED.";$("subMeta").textContent="";}}
+
+let ptr={on:false,x:0,y:0};
+const bez=$("bezel");
+bez.addEventListener("pointermove",e=>{const r=bez.getBoundingClientRect();
+ptr={on:true,x:clamp(((e.clientX-r.left)/r.width)*2-1,-1,1),y:clamp(((e.clientY-r.top)/r.height)*2-1,-1,1)};});
+bez.addEventListener("pointerleave",()=>{ptr.on=false;});
+
+function tickEyes(now,dt){
+const st=S.st||{};
+let m=S.manualMood?S.mood:(st.busy?"think":(POSE[st.mood]?st.mood:"neutral"));
+if(!POSE[m])m="neutral";
+if(m!==E.mood){E.mood=m;
+if(m==="happy"||m==="excited"||m==="party")E.bounce=1;
+$("tagMood").textContent=m.toUpperCase();
+document.querySelectorAll(".mood").forEach(b=>b.classList.toggle("on",b.dataset.m===m));}
+const compact=sub.on||opt.compact;
+const tg=flat(m);
+if(compact){for(const o of[0,8]){tg[o]*=.80;tg[o+1]*=.70;tg[o+6]-=8;}tg[16]=0;}
+for(const o of[0,8]){tg[o]*=opt.scale;tg[o+1]*=opt.scale;}
+const k=Math.min(1,dt*11);
+for(let i=0;i<19;i++)E.cur[i]+=(tg[i]-E.cur[i])*k;
+let tx,ty;
+if(opt.cursor&&ptr.on){tx=ptr.x*(opt.mirror?-1:1);ty=ptr.y;}
+else if(opt.auto&&st.moving&&typeof st.pres_x==="number"){
+tx=clamp(st.pres_x,-1,1)*(opt.mirror?-1:1);ty=clamp(st.pres_y,-1,1);}
+else if(m==="think"){tx=.75;ty=-.65;}
+else if(m==="dizzy"){tx=Math.cos(now*.009)*.85;ty=Math.sin(now*.009)*.75;}
+else if(m==="shy"){tx=-.55+Math.sin(now*.003)*.15;ty=.55;}
+else if(m==="party"){tx=Math.sin(now*.007)*.65;ty=Math.sin(now*.014)*.35;}
+else if(m==="cyber"){tx=Math.sin(now*.0055)*.90;ty=0;}
+else if(Math.abs(opt.gx)>.02||Math.abs(opt.gy)>.02){tx=opt.gx;ty=opt.gy;}
+else{
+if(now>=E.nextSac){E.nextSac=now+(1400+rng()%2800)/opt.blink;
+if(rng()%10<3){E.idleX=0;E.idleY=0;}
+else{E.idleX=((rng()%200)/100-1)*.75;E.idleY=((rng()%200)/100-1)*.35;}}
+tx=E.idleX;ty=E.idleY;}
+const gk=Math.min(1,dt*8.5);
+E.gX+=(tx-E.gX)*gk;E.gY+=(ty-E.gY)*gk;
+if(now>=E.nextBlink){E.blinkT=1;E.blinkStart=now;
+if(!E.dbl&&rng()%100<18){E.dbl=true;E.nextBlink=now+280;}
+else{E.dbl=false;E.nextBlink=now+(2200+rng()%3800)/opt.blink;}}
+if(now-E.blinkStart>(m==="sleepy"?520:110))E.blinkT=0;
+const bk=Math.min(1,dt*(E.blinkT>E.blink?24:15));
+E.blink+=(E.blinkT-E.blink)*bk;
+if(E.bounce>0)E.bounce=Math.max(0,E.bounce-dt*2.2);
+return compact;
+}
+
+function renderEyes(now,compact){
+FB.fill(0);COL=1;
+const t=now*.001,m=E.mood;
+const breath=Math.sin(t*2.1)*(m==="sleepy"?1.8:.8)*opt.breath;
+const ex=E.gX*9,ey=E.gY*4.5;
+let shake=0;
+if(now<E.confusedUntil)shake=Math.sin(t*36)*5;
+else if(m==="angry")shake=((rng()%3)-1)*.7;
+let by=E.bounce>0?-Math.sin(E.bounce*Math.PI)*2.5:0;
+if(m==="party")by+=-Math.abs(Math.sin(t*14))*4.2;
+else if(m==="excited")by+=Math.sin(t*22)*2;
+const shift=opt.sh?2:0;
+for(let i=0;i<2;i++){
+const p=E.cur.slice(i*8,i*8+8);
+const cx=Math.round((i?90:38)+ex+shake)+shift;
+const cy=Math.round(29+p[6]+ey*.8+by);
+if(p[7]>.45){gheart(cx,cy,Math.round(8+1.2*Math.sin(t*10)));continue;}
+let fh=p[1]+breath;
+if(m==="party")fh*=(.80+.24*Math.sin(t*14+i*1.4));
+fh*=(1+.12*E.gX*(i?1:-1));
+const w=Math.max(6,Math.round(p[0]));
+const h=Math.max(2,Math.round(fh*(1-.90*E.blink)));
+let r=Math.round(p[2]*(h<fh&&fh>1?h/fh:1));
+r=Math.max(0,Math.min(r,Math.min(w>>1,h>>1)));
+const x=cx-(w>>1),y=cy-(h>>1)+(m==="party"?Math.round(Math.sin(t*14+i*2)*2):0);
+COL=1;grbox(x,y,w,h,r);
+COL=0;
+const lid=p[3]*fh;
+if(lid>.8&&h>6){
+const slope=p[4]*.24*w*.5,inn=i===0?1:-1;
+const aL=Math.max(0,Math.round(lid+(inn===-1?slope:-slope)));
+const aR=Math.max(0,Math.round(lid+(inn===1?slope:-slope)));
+gtri(x-1,y-1,x+w+1,y-1,x+w+1,y+aR);gtri(x-1,y-1,x+w+1,y+aR,x-1,y+aL);}
+if(p[5]>.08&&h>6){const rad=Math.round(w*.82);gdisc(cx,y+h+rad-Math.round(p[5]*h*.92),rad);}
+if(m==="cool"&&h>6){
+const sw=((Math.floor(t*30)+i*16)%(w+14))-7;
+COL=0;gline(x+sw-4,y+h,x+sw+5,y);gline(x+sw-3,y+h,x+sw+6,y);}
+else if(m==="dizzy"&&h>10){
+const a=t*11+i*Math.PI;
+COL=0;gdisc(cx+Math.round(Math.cos(a)*w*.22),cy+Math.round(Math.sin(a)*h*.22),3);}
+else if(m==="cyber"&&h>4){
+const sc=Math.round((Math.sin(t*7)*.5+.5)*(w-8))+4;
+COL=0;gbox(x,y+(h>>1)-1,w,3);COL=1;gdisc(x+sc,y+(h>>1),3);}
+else if(h>18&&p[3]<.20&&p[5]<.10&&E.blink<.20&&m!=="sleepy"){
+COL=0;grbox(x+(w>>2)-Math.round(E.gX*2),y+(h>>2)-Math.round(E.gY*1.5),4,4,1);}
+if(m==="shy"){COL=1;for(let b=-1;b<=1;b++)gline(cx+b*4-1,y+h+5,cx+b*4+1,y+h+3);}
+}
+if(opt.spark&&!compact&&(m==="excited"||m==="party"||m==="dizzy")){
+COL=1;for(let s=0;s<3;s++){const ph=(Math.floor(now/180)+s*37)>>>0;
+const sx=12+((ph*53)%104)+shift,sy=8+((ph*29)%42);
+gline(sx-2,sy,sx+2,sy);gline(sx,sy-2,sx,sy+2);}}
+if(!compact&&E.cur[16]>3){
+const mx=Math.round(64+ex*.45+shake*.5)+shift,my=Math.round(54+breath*.5+ey*.25);
+COL=1;
+if(E.cur[18]>.25){const mr=Math.round(2+E.cur[18]*2.5);gdisc(mx,my,mr);COL=0;gdisc(mx,my,Math.max(1,mr-1));}
+else{const hw=Math.round(E.cur[16]*.5),drop=Math.round(E.cur[17]*4);
+gline(mx-hw,my-(drop>>1),mx,my+drop);gline(mx,my+drop,mx+hw,my-(drop>>1));}}
+const st=S.st||{};
+if(st.listening||now<wakeUntil){COL=1;gdisc(6+shift,6,Math.sin(t*12)>0?3:2);}
+if(sub.on){
+if(now-sub.t0>4000){sub.t0=now;sub.page++;
+if(sub.page*2>=sub.lines.length){sub.on=false;$("subMeta").textContent="";}}
+if(sub.on){
+for(let l=0;l<2&&sub.page*2+l<sub.lines.length;l++){
+const ln=sub.lines[sub.page*2+l];
+let x=Math.floor((128-ln.length*6)/2);if(x<0)x=0;
+gtext(x+shift,47+l*9,ln);}
+if((sub.page+1)*2<sub.lines.length){COL=1;px(126+shift,62);}}
+}
+}
+function composite(){
+const c=PHOS[opt.phos].c,d=img.data;
+for(let i=0,j=0;i<W*H;i++,j+=4){
+if(FB[i]){d[j]=c[0];d[j+1]=c[1];d[j+2]=c[2];}else{d[j]=0;d[j+1]=0;d[j+2]=0;}
+d[j+3]=255;}
+fctx.putImageData(img,0,0);
+const dw=disp.width,dh=disp.height;
+if(accW!==dw||accH!==dh){acc.width=dw;acc.height=dh;accW=dw;accH=dh;actx.fillStyle="#000";actx.fillRect(0,0,dw,dh);}
+actx.globalCompositeOperation="source-over";
+actx.fillStyle="rgba(0,0,0,"+(1-opt.trail).toFixed(3)+")";actx.fillRect(0,0,dw,dh);
+const z=opt.zoom,w=dw*z,h=dh*z;
+actx.imageSmoothingEnabled=false;
+actx.drawImage(fbc,(dw-w)/2,(dh-h)/2,w,h);
+dctx.globalCompositeOperation="source-over";dctx.globalAlpha=1;dctx.filter="none";
+dctx.drawImage(acc,0,0);
+if(opt.glow>.01&&canFilter){
+dctx.globalCompositeOperation="lighter";
+dctx.filter="blur("+(2.2*opt.glow).toFixed(2)+"px)";dctx.globalAlpha=.55*opt.glow;dctx.drawImage(acc,0,0);
+dctx.filter="blur("+(8*opt.glow).toFixed(2)+"px)";dctx.globalAlpha=.34*opt.glow;dctx.drawImage(acc,0,0);
+dctx.filter="none";dctx.globalAlpha=1;dctx.globalCompositeOperation="source-over";}
+}
+let lastT=0;
+function loop(ts){
+requestAnimationFrame(loop);
+if(!visible||document.hidden){lastT=ts;return;}
+if(!lastT)lastT=ts;
+let dt=(ts-lastT)/1000;lastT=ts;
+if(dt>.12)dt=.12;
+const compact=tickEyes(ts,dt);
+renderEyes(ts,compact);
+composite();
+frames++;if(ts-fpsT>1000){fps=Math.round(frames*1000/(ts-fpsT));frames=0;fpsT=ts;
+$("fpsBadge").textContent=fps+" fps · 128×64";}
+}
+new IntersectionObserver(es=>{visible=es[0].isIntersecting;},{threshold:.02}).observe(bez);
+
+/* banc optic */
+const ranges=[
+["rGX","GX",v=>v.toFixed(2),v=>v/100,"gx"],
+["rGY","GY",v=>v.toFixed(2),v=>v/100,"gy"],
+["rScale","Scale",v=>v.toFixed(2)+"×",v=>v/100,"scale"],
+["rBreath","Breath",v=>v.toFixed(2)+"×",v=>v/100,"breath"],
+["rBlink","Blink",v=>v.toFixed(2)+"×",v=>v/100,"blink"],
+["rGlow","Glow",v=>v.toFixed(2),v=>v/100,"glow"],
+["rTrail","Trail",v=>v.toFixed(2),v=>v/100,"trail"],
+["rZoom","Zoom",v=>v.toFixed(2)+"×",v=>v/100,"zoom"]];
+const rangeUpd=[];
+ranges.forEach(([id,key,fmt,map,prop])=>{
+const el=$(id),out=$("v"+key);
+const upd=()=>{const raw=+el.value,v=map(raw);opt[prop]=v;
+el.style.setProperty("--p",((raw-el.min)/(el.max-el.min)*100)+"%");
+out.textContent=fmt(v);saveOptics();};
+el.addEventListener("input",upd);
+rangeUpd.push(()=>{el.value=Math.round(opt[prop]*100);upd();});
 });
+function syncRanges(){rangeUpd.forEach(f=>f());}
+const TGS=[["tgGrid","grid"],["tgScan","scan"],["tgAuto","auto"],["tgCursor","cursor"],
+["tgSh","sh"],["tgMirror","mirror"],["tgSpark","spark"],["tgCompact","compact"]];
+TGS.forEach(([id,k])=>{$(id).addEventListener("click",()=>{opt[k]=!opt[k];syncToggles();saveOptics();});});
+function syncToggles(){
+TGS.forEach(([id,k])=>$(id).classList.toggle("on",!!opt[k]));
+$("ovGrid").classList.toggle("hide",!opt.grid);
+$("ovScan").classList.toggle("hide",!opt.scan);
+$("tagCtl").textContent=(opt.sh?"SH1106 +2px":"SSD1306")+" · I2C0";
+}
+$("swatches").innerHTML=Object.entries(PHOS).map(([k,v])=>
+'<button class="sw" data-p="'+k+'" style="background:'+v.hex+'" aria-label="'+v.n+'"><span>'+v.n+"</span></button>").join("");
+$("swatches").addEventListener("click",e=>{const b=e.target.closest(".sw");if(!b)return;
+opt.phos=b.dataset.p;syncSw();saveOptics();});
+function syncSw(){document.querySelectorAll(".sw").forEach(b=>b.classList.toggle("on",b.dataset.p===opt.phos));
+$("vPhos").textContent=PHOS[opt.phos].n;}
+function resetOptics(){opt=Object.assign({},DEF_OPT);syncRanges();syncToggles();syncSw();saveOptics();
+toast("Banc optic","Parametri readuși la valorile din firmware.","ok");}
+function randomize(){
+const keys=Object.keys(POSE),m=keys[Math.floor(Math.random()*keys.length)];
+opt.scale=+(0.8+Math.random()*.5).toFixed(2);
+opt.breath=+(0.5+Math.random()*1.6).toFixed(2);
+opt.blink=+(0.5+Math.random()*1.5).toFixed(2);
+opt.glow=+(0.3+Math.random()*1.0).toFixed(2);
+opt.trail=+(Math.random()*.5).toFixed(2);
+opt.phos=Object.keys(PHOS)[Math.floor(Math.random()*4)];
+syncRanges();syncSw();saveOptics();setMood(m);
+toast("Aleator",MLAB[m]+" · fosfor "+PHOS[opt.phos].n,"ok");
+}
+function exportPng(){
+try{const a=document.createElement("a");a.download="deskbot-oled-"+E.mood+".png";
+a.href=disp.toDataURL("image/png");a.click();
+toast("Export","Cadrul curent a fost salvat ca PNG.","ok");}
+catch(e){toast("Export eșuat",e.message,"err");}
+}
 
-function logEv(src,txt,m){
-  const tm=new Date().toLocaleTimeString('ro-RO',{hour12:false});
-  evLog.unshift({tm,src,txt,m});
-  if(evLog.length>12)evLog.pop();
-  document.getElementById('ev-cnt').textContent=evLog.length+(evLog.length===1?' intrare':' intrări');
-  document.getElementById('ev-log').innerHTML=evLog.map(e=>
-    '<div class="log-i"><div class="log-t"><span>'+esc(e.tm)+' · '+esc(e.src)+'</span><span>'+esc(M_LBL[e.m]||e.m)+'</span></div><div style="margin-top:2px">'+esc(e.txt)+'</div></div>'
-  ).join('');
-}
-function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-function fmtKB(b){return (b||0)>=1048576?((b/1048576).toFixed(2)+' MB'):(Math.round((b||0)/1024)+' KB');}
+/* expresii & comenzi */
+$("moods").innerHTML=MOODS.map(([m,l],i)=>
+'<button class="mood" data-m="'+m+'"><em>'+String(i+1).padStart(2,"0")+"</em>"+l+"</button>").join("");
+$("moods").addEventListener("click",e=>{const b=e.target.closest(".mood");if(b)setMood(b.dataset.m);});
+function setMood(m){S.manualMood=true;S.mood=m;post("/api/mood",{mood:m});
+log("oled","Expresie: "+MLAB[m]);setTimeout(()=>{S.manualMood=false;},9000);}
+function listen(){wakeUntil=performance.now()+2800;setSub("Hi ESP! Te ascult.");
+post("/api/wake",{});log("mic","Ascultare declanșată");toast("Ascultă","Fereastra de microfon este deschisă.","ok");}
+function showIp(){post("/api/show-ip",{});log("oled","IP afișat pe ecran");}
+function say(t){post("/api/say",{text:t,mood:t?"happy":"neutral"});setSub(t);
+log("oled",t||"Subtitru curățat");if(t)toast("Pe OLED",t.slice(0,60),"ok");}
+function sayInput(){const v=$("sayIn").value.trim();if(!v){say("");return;}say(v);$("sayIn").value="";}
+function askInput(){const v=$("askIn").value.trim();if(!v)return;$("askIn").value="";quick(v);}
+function quick(t){S.manualMood=true;S.mood="think";setSub("Gândesc…");
+post("/api/chat",{message:t});log("ai","→ "+t);
+setTimeout(()=>{S.manualMood=false;},9000);}
+$("sayIn").addEventListener("keydown",e=>{if(e.key==="Enter")sayInput();});
+$("askIn").addEventListener("keydown",e=>{if(e.key==="Enter")askInput();});
 
-async function post(u,d){
-  try{
-    await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d||{})});
-    setTimeout(poll,140);
-  }catch(e){}
+/* telemetrie */
+const TILES=[["RSSI","rssi"],["Heap intern","heap"],["PSRAM","psram"],["Uptime","up"],["Cameră","cam"],["Microfon","mic"]];
+$("tele").innerHTML=TILES.map(([n,k])=>
+'<div class="tl"><u>'+n+'</u><b id="t_'+k+'">—</b><small id="s_'+k+'"></small>'+
+(k==="rssi"?'<canvas class="spark" id="spark" width="200" height="44"></canvas>':"")+"</div>").join("");
+function drawSpark(){
+const cv=$("spark");if(!cv)return;const c=cv.getContext("2d");
+const w=cv.width,h=cv.height;c.clearRect(0,0,w,h);
+if(rssiHist.length<2)return;
+const min=-90,max=-35;
+c.beginPath();
+rssiHist.forEach((v,i)=>{const x=i/(rssiHist.length-1)*w,y=h-((v-min)/(max-min))*h;
+i?c.lineTo(x,y):c.moveTo(x,y);});
+c.strokeStyle="#4dc994";c.lineWidth=2;c.lineJoin="round";c.stroke();
+c.lineTo(w,h);c.lineTo(0,h);c.closePath();
+c.fillStyle="rgba(77,201,148,.18)";c.fill();
 }
-function say(t){
-  const m=t?'happy':'neutral';
-  post('/api/say',{text:t,mood:m});
-  setOledSub(t);
-  logEv('oled',t||'Subtitru curățat',m);
-}
-function wakeNow(){
-  localWakeUntil=performance.now()+2800;
-  setOledSub('Hi ESP! Te ascult.');
-  state.mood='happy';
-  post('/api/wake',{});
-  logEv('local','Ascultare pornită (Hi ESP)','happy');
-}
-function sendAsk(){
-  const inp=document.getElementById('ask');
-  const t=inp.value.trim();if(!t)return;
-  inp.value='';
-  state.mood='think';
-  setOledSub('Gandesc...');
-  post('/api/chat',{message:t});
-  logEv('ai','Trimis: '+t,'think');
-}
-function sendOled(){
-  const inp=document.getElementById('ask');
-  const t=inp.value.trim();if(!t)return;
-  inp.value='';
-  say(t);
-}
-function quickAsk(t){document.getElementById('ask').value=t;sendAsk();}
+function renderStatus(s){
+rssiHist.push(s.rssi||-90);if(rssiHist.length>60)rssiHist.shift();drawSpark();
+$("t_rssi").textContent=(s.rssi||0)+" dBm";
+$("s_rssi").textContent=s.rssi>=-67?"excelent":s.rssi>=-80?"utilizabil":"slab";
+$("t_heap").textContent=kb(s.free_heap||0);$("s_heap").textContent="bloc "+kb(s.largest_heap||0);
+$("t_psram").textContent=kb(s.free_psram||0);$("s_psram").textContent="din "+kb(s.total_psram||0);
+const u=s.uptime_s||0;
+$("t_up").textContent=Math.floor(u/60)+"m "+(u%60)+"s";$("s_up").textContent="de la boot";
+$("t_cam").textContent=!s.cam_ok?"OFF":s.cam_sleeping?"STBY":"ON";
+$("s_cam").textContent=["eco","doar poză","continuu"][s.cam_mode||0];
+$("t_mic").textContent=s.mic_ok?(s.listening?"REC":"OK"):"OFF";
+$("s_mic").textContent=["Hi ESP","BOOT","mereu"][s.wake_mode||0];
+$("kIp").textContent=s.ip||"—";$("kMdns").textContent=s.mdns||"—";
+$("kSsid").textContent=(s.ssid||"—")+" · "+(s.rssi||0);
+$("kWake").textContent=["WakeNet","Buton BOOT","Mereu"][s.wake_mode||0];
+$("kUp").textContent=Math.floor(u/60)+"m "+(u%60)+"s";
+$("kWorker").textContent=s.ask_worker_ok?"activ 16 KB":"indisponibil";
+$("keyG").textContent=s.has_groq?"salvată":"lipsă";
+$("keyM").textContent=s.has_gemini?"salvată":"lipsă";
+$("provNow").textContent=s.ai_provider||"auto";
+$("macNow").textContent=s.has_mac?"configurat":"nesetat";
+$("nGroq").className="node "+(s.has_groq?"ok":"no");
+$("nGem").className="node "+(s.has_gemini?"ok":"no");
+camVf=!!s.cam_vflip;camHm=!!s.cam_hmirror;applyCamFx();
+$("vfBtn").classList.toggle("on",camVf);$("hmBtn").classList.toggle("on",camHm);
+const cm=s.cam_mode||0;
+document.querySelectorAll(".mode").forEach(b=>b.classList.toggle("on",+b.dataset.m===cm));
+$("camModeTag").textContent=["ECO","DOAR POZĂ","CONTINUU"][cm];
+$("camBadge").textContent=!s.cam_ok?"cameră indisponibilă":s.cam_sleeping?"standby 0x3008":"activ 10 MHz";
+$("camBadge").className="badge "+(!s.cam_ok?"b-no":s.cam_sleeping?"b-ok":"b-w");
 
-function tglTrk(){trkOn=!trkOn;localStorage.setItem('db_trk',trkOn?'1':'0');updUiTgls();}
-function tglGrd(){grdOn=!grdOn;localStorage.setItem('db_grd',grdOn?'1':'0');updUiTgls();}
-function updUiTgls(){
-  const bt=document.getElementById('btn-trk');
-  bt.textContent='Cursor: '+(trkOn?'Pornit':'Oprit');bt.classList.toggle('act',trkOn);
-  const bg=document.getElementById('btn-grd');
-  bg.textContent='Grilă OLED: '+(grdOn?'Da':'Nu');bg.classList.toggle('act',grdOn);
-  document.getElementById('ogrid').classList.toggle('off',!grdOn);
-}
-updUiTgls();
+/* thermal block */
+const ts=s.cam_state||null;
+const socT=(typeof s.soc_temp_c==="number")?s.soc_temp_c:null;
+const activeMs=(typeof s.cam_active_ms_60s==="number")?s.cam_active_ms_60s:null;
+const duty=activeMs!==null?Math.min(100,Math.round(activeMs/600)):(cm===1?0:cm===2?100:5);
+$("dutyVal").textContent=duty+"%";
+$("dutyBar").style.width=Math.max(2,duty)+"%";
+$("dutyBar").style.background=
+ts==="critical"?"linear-gradient(90deg,var(--err),var(--err))":
+ts==="limit"?"linear-gradient(90deg,var(--err),var(--warn))":
+cm===2?"linear-gradient(90deg,var(--warn),var(--err))":
+"linear-gradient(90deg,var(--ok),var(--ok-hi))";
+const modeText=cm===1?"Doar poză: senzor în standby permanent, pornește doar la captură sau vision. Cel mai rece.":
+cm===2?"Continuu: presence la ~2 fps, fără standby. Cel mai cald — folosește-l doar la nevoie.":
+"Eco: standby 0x3008 între verificări, ~5% timp activ. Recomandat implicit.";
+let extra="";
+if(socT!==null)extra+=" SoC "+socT.toFixed(1)+" °C.";
+if(activeMs!==null)extra+=" Activ "+activeMs+" ms / 60 s.";
+if(ts==="warn")extra+=" ⚠ Buget înjumătățit.";
+if(ts==="limit")extra+=" 🛑 Cameră forțată în standby.";
+if(ts==="critical")extra+=" 🔥 Critic — răcire necesară!";
+$("thermalNote").textContent=modeText+extra;
 
+const bEl=$("kBehavior");
+if(bEl)bEl.textContent=({idle:"Așteaptă",attention:"Privire activă",listening:"Ascultă",
+thinking:"Gândește",paused:"Pauză"}[s.behavior]||"—");
+
+$("pX").textContent=(s.pres_x>=0?"+":"")+(s.pres_x||0).toFixed(2);
+$("pY").textContent=(s.pres_y>=0?"+":"")+(s.pres_y||0).toFixed(2);
+$("pDiff").textContent=s.pres_diff||0;$("pFrames").textContent=s.pres_frames||0;
+$("presMeta").textContent=!s.cam_ok?"offline":cm===1?"oprit (doar poză)":s.moving?"mișcare":s.away?"plecat → sleepy":"prezent";
+drawHeat(s);
+if(s.sub_on&&s.subtitle&&s.subtitle!==lastSub){lastSub=s.subtitle;setSub(s.subtitle);}
+else if(!s.sub_on&&!s.subtitle){lastSub="";}
+renderAudit(s);
+}
+const heat=$("heat"),hctx=heat.getContext("2d");
+function ramp(v){
+const stops=[[10,18,22],[18,65,79],[53,214,255],[198,255,79],[255,176,32]];
+const t=clamp(v,0,1)*(stops.length-1),i=Math.floor(t),f=t-i;
+const a=stops[i],b=stops[Math.min(i+1,stops.length-1)];
+return[a[0]+(b[0]-a[0])*f,a[1]+(b[1]-a[1])*f,a[2]+(b[2]-a[2])*f];
+}
+function drawHeat(s){
+const cw=heat.width/16,ch=heat.height/12;
+const cx=((s.pres_x||0)+1)/2*15,cy=((s.pres_y||0)+1)/2*11;
+const amp=clamp((s.pres_diff||0)/110,0,1)*(s.moving?1:.22);
+hctx.fillStyle="#03080b";hctx.fillRect(0,0,heat.width,heat.height);
+for(let y=0;y<12;y++)for(let x=0;x<16;x++){
+const d2=(x-cx)*(x-cx)+(y-cy)*(y-cy);
+const v=amp*Math.exp(-d2/9)+(s.pres_ok?Math.random()*.045:0);
+const c=ramp(v);
+hctx.fillStyle="rgb("+(c[0]|0)+","+(c[1]|0)+","+(c[2]|0)+")";
+hctx.fillRect(x*cw+1,y*ch+1,cw-2,ch-2);}
+hctx.strokeStyle="rgba(255,255,255,.35)";hctx.lineWidth=1.5;
+hctx.beginPath();hctx.arc((cx+.5)*cw,(cy+.5)*ch,7,0,Math.PI*2);hctx.stroke();
+}
+
+/* cameră */
+const MODES=[["Eco","standby între cadre · ~5%",8,"linear-gradient(90deg,#4dc994,#62d5a4)"],
+["Doar poză","standby permanent · 0% activ",2,"linear-gradient(90deg,#5b9bd9,#4dc994)"],
+["Continuu","10 MHz · presence ~2 fps",100,"linear-gradient(90deg,#e0b567,#e85558)"]];
+$("modes").innerHTML=MODES.map(([n,d,p,g],i)=>
+'<button class="mode" data-m="'+i+'"><b>'+n+'</b><small>'+d+'</small><span class="bar"><i style="width:'+p+'%;background:'+g+'"></i></span></button>').join("");
+$("modes").addEventListener("click",e=>{const b=e.target.closest(".mode");if(!b)return;
+const m=+b.dataset.m;post("/api/cam-mode",{mode:m});
+log("cam","Mod: "+MODES[m][0]);toast("Cameră",MODES[m][0]+" · "+MODES[m][1],"ok");});
 function applyCamFx(){
-  const img=document.getElementById('cam');
-  const sc=(cRot===90||cRot===270)?0.75:1;
-  img.style.transform='rotate('+cRot+'deg) scale('+sc+')';
-  img.style.filter=cInv?'invert(1)':'none';
-  document.getElementById('cb-rot').textContent='Rot: '+cRot+'°';
-  document.getElementById('cb-rot').classList.toggle('act',cRot!==0);
-  document.getElementById('cb-vf').classList.toggle('act',cVf);
-  document.getElementById('cb-hm').classList.toggle('act',cHm);
-  document.getElementById('cb-inv').classList.toggle('act',cInv);
+const t="rotate("+camRot+"deg) scale("+(camRot%180?.75:1)+")";
+const f=camInv?"invert(1) contrast(1.1)":"none";
+[$("camImg"),$("camDemo")].forEach(el=>{el.style.transform=t;el.style.filter=f;});
+$("rotBtn").textContent="Rot "+camRot+"°";$("rotBtn").classList.toggle("on",camRot!==0);
+$("invBtn").classList.toggle("on",camInv);
 }
-function camRot(){cRot=(cRot+90)%360;localStorage.setItem('db_crot',String(cRot));applyCamFx();}
-function camInv(){cInv=!cInv;localStorage.setItem('db_cinv',cInv?'1':'0');applyCamFx();}
-async function camFlip(k){
-  const nv=k==='vf'?!cVf:cVf,nh=k==='hm'?!cHm:cHm;
-  try{
-    const r=await fetch('/api/cam-flip',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({vflip:nv,hmirror:nh})});
-    if(r.ok){const d=await r.json();cVf=!!d.vflip;cHm=!!d.hmirror;applyCamFx();logEv('cam','Flip V='+(cVf?1:0)+' H='+(cHm?1:0),state.mood);snap();}
-  }catch(e){}
+function rotCam(){camRot=(camRot+90)%360;applyCamFx();}
+function invCam(){camInv=!camInv;applyCamFx();}
+async function flipCam(k){
+const nv=k==="vf"?!camVf:camVf,nh=k==="hm"?!camHm:camHm;
+const r=await post("/api/cam-flip",{vflip:nv,hmirror:nh});
+if(r){camVf=nv;camHm=nh;applyCamFx();
+$("vfBtn").classList.toggle("on",camVf);$("hmBtn").classList.toggle("on",camHm);
+log("cam","Flip V="+(nv?1:0)+" H="+(nh?1:0));}
 }
-async function loadCamFlip(){try{const r=await fetch('/api/cam-flip');if(r.ok){const d=await r.json();cVf=!!d.vflip;cHm=!!d.hmirror;applyCamFx();}}catch(e){}}
-applyCamFx();loadCamFlip();
-function snap(){
-  const img=document.getElementById('cam'),ph=document.getElementById('cam-ph'),n=document.getElementById('cam-note');
-  ph.textContent='Se capturează cadru SVGA...';ph.style.display='block';
-  n.textContent='Se capturează cadru SVGA...';
-  img.onload=()=>{img.classList.add('ok');ph.style.display='none';n.textContent='Captură: '+new Date().toLocaleTimeString('ro-RO');};
-  img.onerror=()=>{img.classList.remove('ok');ph.textContent='Camera nu este disponibilă.';ph.style.display='block';n.textContent='Camera nu este disponibilă.';};
-  img.src='/api/cam?t='+Date.now();
+function demoFrame(){
+const cv=$("camDemo"),c=cv.getContext("2d"),w=cv.width,h=cv.height;
+const g=c.createLinearGradient(0,0,w,h);
+g.addColorStop(0,"#071a22");g.addColorStop(.55,"#0b2b36");g.addColorStop(1,"#04121a");
+c.fillStyle=g;c.fillRect(0,0,w,h);
+c.fillStyle="rgba(91,155,217,.14)";c.fillRect(w*.06,h*.1,w*.3,h*.42);
+c.fillStyle="rgba(77,201,148,.10)";c.fillRect(w*.62,h*.14,w*.3,h*.3);
+c.fillStyle="#0a2029";c.fillRect(0,h*.68,w,h*.32);
+c.fillStyle="#123240";c.fillRect(w*.42,h*.5,w*.26,h*.2);
+const px2=(D.x+1)/2*w,py=(D.y+1)/2*h*.5+h*.24;
+const rg=c.createRadialGradient(px2,py,4,px2,py,150);
+rg.addColorStop(0,"rgba(224,181,103,.75)");rg.addColorStop(.45,"rgba(232,85,88,.28)");rg.addColorStop(1,"rgba(0,0,0,0)");
+c.fillStyle=rg;c.beginPath();c.ellipse(px2,py,86,132,0,0,Math.PI*2);c.fill();
+c.globalAlpha=.09;
+for(let i=0;i<2600;i++){c.fillStyle=Math.random()>.5?"#fff":"#000";c.fillRect(Math.random()*w,Math.random()*h,2,2);}
+c.globalAlpha=.12;c.strokeStyle="rgba(77,201,148,.35)";c.lineWidth=2;
+for(let i=1;i<16;i++){c.beginPath();c.moveTo(i*w/16,0);c.lineTo(i*w/16,h);c.stroke();}
+for(let i=1;i<12;i++){c.beginPath();c.moveTo(0,i*h/12);c.lineTo(w,i*h/12);c.stroke();}
+c.globalAlpha=1;
+c.fillStyle="rgba(200,235,245,.75)";c.font="600 20px ui-monospace,monospace";
+c.fillText("DEMO SENSOR · 800x600",26,h-26);
+return cv;
 }
-
-let modCat={groq:['openai/gpt-oss-120b','openai/gpt-oss-20b','qwen/qwen3.8-27b','llama-3.1-8b-instant'],gemini:['gemini-3.8-flash','gemini-3.5-flash-lite','gemini-2.5-flash']};
-let curMod={provider:'auto',model:'',vis_model:''};
-function fillOneSelect(id,list,prov,curVal,custId){
-  const sel=document.getElementById(id);if(!sel)return;
-  let html='<option value="auto">Auto (implicit recomandat)</option>';
-  const addGrp=(lbl,arr)=>{
-    if(!arr||!arr.length)return;
-    html+='<optgroup label="'+esc(lbl)+'">'+arr.map(m=>'<option value="'+esc(m)+'">'+esc(m)+'</option>').join('')+'</optgroup>';
-  };
-  if(prov!=='gemini')addGrp('Groq',list.groq);
-  if(prov!=='groq')addGrp('Gemini',list.gemini);
-  const all=(prov==='groq'?list.groq:prov==='gemini'?list.gemini:[...list.groq,...list.gemini]);
-  if(curVal&&!all.includes(curVal))html+='<option value="'+esc(curVal)+'">'+esc(curVal)+' (activ)</option>';
-  sel.innerHTML=html;
-  sel.value=curVal||'auto';
-  const ci=document.getElementById(custId);if(ci&&!ci.value)ci.value='';
+function capture(){
+$("camPh").style.display="none";
+if(!S.live){const cv=demoFrame();cv.style.display="block";$("camImg").style.display="none";applyCamFx();
+$("camTime").textContent=new Date().toLocaleTimeString("ro-RO");$("camStamp").textContent="cadru simulat";return;}
+const im=$("camImg");
+$("camStamp").textContent="se capturează…";
+im.onload=()=>{im.style.display="block";$("camDemo").style.display="none";
+$("camTime").textContent=new Date().toLocaleTimeString("ro-RO");$("camStamp").textContent="SVGA · JPEG";};
+im.onerror=()=>{im.style.display="none";$("camPh").style.display="grid";
+$("camStamp").textContent="captură eșuată";toast("Cameră","Nu am primit cadru JPEG.","err");};
+im.src=(S.base||"")+"/api/cam?t="+Date.now();
 }
-function fillModelSelects(){
-  const p=document.getElementById('ai-prov').value||'auto';
-  fillOneSelect('ai-mod',modCat,p,curMod.model,'ai-cust');
-  fillOneSelect('ai-vis',modCat,p,curMod.vis_model,'vis-cust');
-}
-function onModPick(selId,custId){
-  document.getElementById(custId).value='';
-}
-async function loadModels(userClick){
-  const b=document.getElementById('btn-mref'),st=document.getElementById('mod-st');
-  if(b){b.disabled=true;b.textContent='Se încarcă...';}
-  if(userClick&&st)st.textContent='Interoghez api.groq.com & generativelanguage.googleapis.com...';
-  try{
-    const r=await fetch('/api/models',{cache:'no-store'});
-    if(r.ok){
-      const d=await r.json();
-      if(Array.isArray(d.groq)&&d.groq.length)modCat.groq=d.groq;
-      if(Array.isArray(d.gemini)&&d.gemini.length)modCat.gemini=d.gemini;
-      curMod={provider:d.provider||'auto',model:d.model||'',vis_model:d.vis_model||''};
-      document.getElementById('ai-prov').value=curMod.provider;
-      fillModelSelects();
-      if(st){
-        const gC=modCat.groq.length,mC=modCat.gemini.length;
-        st.textContent=(d.fetched_groq||d.fetched_gemini?'Live API: ':'Implicit: ')+gC+' Groq · '+mC+' Gemini disponibile';
-      }
-      if(userClick)logEv('ai','Modele încărcate ('+modCat.groq.length+' Groq, '+modCat.gemini.length+' Gemini)',state.mood);
-    }
-  }catch(e){
-    if(st)st.textContent='Nu am putut prelua lista live (folosesc implicit).';
-  }finally{
-    if(b){b.disabled=false;b.textContent='Încarcă toate modelele';}
-  }
-}
-async function saveModel(){
-  const prov=document.getElementById('ai-prov').value||'auto';
-  const cChat=document.getElementById('ai-cust').value.trim();
-  const cVis=document.getElementById('vis-cust').value.trim();
-  const sChat=document.getElementById('ai-mod').value;
-  const sVis=document.getElementById('ai-vis').value;
-  const model=cChat||(sChat==='auto'?'':sChat);
-  const vis_model=cVis||(sVis==='auto'?'':sVis);
-  try{
-    const r=await fetch('/api/model',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({provider:prov,model,vis_model})});
-    if(r.ok){
-      curMod={provider:prov,model,vis_model};
-      fillModelSelects();
-      document.getElementById('ai-cust').value=cChat;
-      document.getElementById('vis-cust').value=cVis;
-      document.getElementById('mod-st').textContent='Model salvat în NVS (activ imediat, fără repornire).';
-      logEv('ai','Model activ: '+(model||'auto')+' ('+prov+')',state.mood);
-      setTimeout(poll,120);
-    }
-  }catch(e){}
-}
-async function setCamMode(m){
-  try{
-    const r=await fetch('/api/cam-mode',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:m})});
-    if(r.ok){
-      const lbl=m===1?'Doar poză (0°C standby)':m===2?'Continuu 10MHz':'Eco (Rece standby)';
-      logEv('cam','Mod cameră: '+lbl,state.mood);
-      setTimeout(poll,120);
-    }
-  }catch(e){}
+function toggleLive(){
+liveCam=!liveCam;$("liveBtn").classList.toggle("on",liveCam);
+$("camRec").style.display=liveCam?"flex":"none";
+clearInterval(liveTimer);
+if(liveCam){capture();liveTimer=setInterval(()=>{if(!document.hidden)capture();},1100);
+toast("Live","Buclă de captură la ~1.1 s.","warn");}
 }
 
-function toggleReboot(show){document.getElementById('reb-box').classList.toggle('on',show);}
-async function doReboot(){
-  toggleReboot(false);
-  try{await fetch('/api/reboot',{method:'POST'});}catch(e){}
-  document.getElementById('aud-sum').textContent='Repornire în curs...';
-  setTimeout(()=>location.reload(),6000);
+/* creier */
+const PROVS=[["auto","Auto"],["groq","Groq"],["gemini","Gemini"]];
+$("provSeg").innerHTML=PROVS.map(([v,l])=>'<button class="btn sm" data-p="'+v+'">'+l+"</button>").join("");
+$("provSeg").addEventListener("click",e=>{const b=e.target.closest("[data-p]");if(!b)return;
+S.prov=b.dataset.p;syncProv();fillSelects();});
+function syncProv(){document.querySelectorAll("#provSeg [data-p]").forEach(b=>b.classList.toggle("on",b.dataset.p===S.prov));}
+const DEFCAT={groq:["openai/gpt-oss-120b","openai/gpt-oss-20b","qwen/qwen3.8-27b","llama-3.1-8b-instant"],
+gemini:["gemini-3.8-flash","gemini-3.5-flash-lite","gemini-2.5-flash"]};
+S.cat={groq:DEFCAT.groq.slice(),gemini:DEFCAT.gemini.slice()};
+function fillSelects(){
+[["selChat",S.model],["selVis",S.vis]].forEach(([id,cur])=>{
+const sel=$(id);let h='<option value="">Auto (implicit firmware)</option>';
+const grp=(lab,arr)=>{if(!arr.length)return;
+h+='<optgroup label="'+lab+'">'+arr.map(m=>'<option value="'+esc(m)+'">'+esc(m)+"</option>").join("")+"</optgroup>";};
+if(S.prov!=="gemini")grp("Groq",S.cat.groq);
+if(S.prov!=="groq")grp("Gemini",S.cat.gemini);
+const all=S.prov==="groq"?S.cat.groq:S.prov==="gemini"?S.cat.gemini:S.cat.groq.concat(S.cat.gemini);
+if(cur&&all.indexOf(cur)<0)h+='<option value="'+esc(cur)+'">'+esc(cur)+" (activ)</option>";
+sel.innerHTML=h;sel.value=cur||"";});
 }
-
-// ===== POLL STATUS & LIVE AUDIT =====
-async function poll(){
-  try{
-    const r=await fetch('/api/status',{cache:'no-store'});if(!r.ok)return;
-    const s=await r.json();state=s;
-    document.getElementById('addr').textContent=s.url+' · '+s.mdns_url;
-    document.getElementById('st-ip').textContent=s.ip||'-';
-    document.getElementById('st-mdns').textContent=s.mdns||'deskbot.local';
-    document.getElementById('st-wifi').textContent=(s.ssid||'-')+' ('+s.rssi+' dBm)';
-    document.getElementById('st-mood').textContent=(M_LBL[s.mood]||s.mood)+(s.busy?' (AI)':'');
-    document.getElementById('st-mem').textContent=Math.round((s.free_heap||0)/1024)+'K / '+Math.round((s.free_psram||0)/1024)+'K';
-    const m=Math.floor((s.uptime_s||0)/60),sc=(s.uptime_s||0)%60;
-    document.getElementById('st-up').textContent=m+'m '+sc+'s';
-    const hw='Cam: '+(s.cam_ok?(s.cam_sleeping?'STBY':'ON'):'OFF')+' · Mic: '+(s.mic_ok?'OK':'OFF');
-    document.getElementById('st-hw').textContent=hw;
-    document.getElementById('ftr-hw').textContent='ESP32-S3 N16R8 · '+hw;
-    const wm=s.wake_mode===0?'Hi ESP':s.wake_mode===1?'Buton BOOT':'Mereu ascult';
-    document.getElementById('top-st').textContent=(M_LBL[s.mood]||s.mood)+' · '+wm;
-    document.getElementById('olbl').textContent='128×64 '+(s.sh1106?'SH1106':'SSD1306');
-    document.getElementById('sub-txt').textContent=s.subtitle||'Fără text activ pe OLED.';
-    if(s.sub_on&&s.subtitle&&s.subtitle!==lastSub){lastSub=s.subtitle;setOledSub(s.subtitle);}
-    else if(!s.sub_on&&!s.subtitle){lastSub='';}
-    document.querySelectorAll('#moods button').forEach(b=>b.classList.toggle('act',b.dataset.m===s.mood));
-    const ac=document.getElementById('ai-cur');
-    if(ac){
-      const pv=s.ai_provider||'auto',md=s.ai_model||'auto (gpt-oss-120b → gemini)';
-      ac.textContent=(pv==='auto'?'Auto: ':pv.toUpperCase()+': ')+md;
-    }
-    if(typeof s.cam_vflip==='boolean'){cVf=s.cam_vflip;cHm=!!s.cam_hmirror;applyCamFx();}
-    const cm=typeof s.cam_mode==='number'?s.cam_mode:0;
-    [0,1,2].forEach(i=>{const b=document.getElementById('cm-'+i);if(b)b.classList.toggle('act',cm===i);});
-    const cp=document.getElementById('cam-pres');
-    if(cp){
-      const px=typeof s.pres_x==='number'?((s.pres_x>=0?'+':'')+s.pres_x.toFixed(2)):'0.00';
-      const py=typeof s.pres_y==='number'?((s.pres_y>=0?'+':'')+s.pres_y.toFixed(2)):'0.00';
-      const sl=s.cam_sleeping?' · Senzor în standby (rece)':' · 10 MHz';
-      if(!s.cam_ok)cp.textContent='Prezență: cameră indisponibilă';
-      else if(cm===1)cp.textContent='Cameră: Doar la poză (0°C standby permanent)';
-      else if(!s.pres_ok||!(s.pres_frames>0))cp.textContent='Prezență: așteaptă cadru ('+(s.pres_frames||0)+')'+sl;
-      else if(s.moving)cp.textContent='Prezență: Mișcare (diff '+(s.pres_diff||0)+' · '+px+', '+py+')'+sl;
-      else if(s.away)cp.textContent='Prezență: Plecat → sleepy ('+(s.pres_frames||0)+' cadre)'+sl;
-      else cp.textContent='Prezență: Eco activ ('+(s.pres_frames||0)+' cadre · diff '+(s.pres_diff||0)+')'+sl;
-    }
-    if(curTab==='audit')renderAudit(s);
-  }catch(e){}
+async function loadModels(user){
+const b=$("loadBtn");b.disabled=true;b.textContent="Se încarcă…";
+try{
+if(S.live){
+const r=await api("/api/models");if(!r.ok)throw new Error("HTTP "+r.status);
+const d=await r.json();
+if(Array.isArray(d.groq)&&d.groq.length)S.cat.groq=d.groq;
+if(Array.isArray(d.gemini)&&d.gemini.length)S.cat.gemini=d.gemini;
+S.prov=d.provider||"auto";S.model=d.model||"";S.vis=d.vis_model||"";
+S.fetched=!!(d.fetched_groq||d.fetched_gemini);
+}else{await new Promise(r=>setTimeout(r,550));S.fetched=false;}
+syncProv();fillSelects();
+$("catBadge").textContent=(S.fetched?"catalog live · ":"catalog implicit · ")+S.cat.groq.length+" Groq / "+S.cat.gemini.length+" Gemini";
+$("catBadge").className="badge "+(S.fetched?"b-ok":"b-i");
+if(user){toast("Catalog",S.cat.groq.length+" modele Groq, "+S.cat.gemini.length+" Gemini.","ok");
+log("ai","Catalog reîncărcat");}
+}catch(e){
+$("catBadge").textContent="catalog indisponibil";$("catBadge").className="badge b-no";
+if(user)toast("Catalog eșuat",e.message,"err");
+}finally{b.disabled=false;b.textContent="Încarcă catalogul";}
 }
-
-function renderAudit(s){
-  if(!s||!s.ip)return;
-  const fh=s.free_heap||0,th=s.total_heap||Math.max(fh,1),mh=s.min_heap||0,lh=s.largest_heap||0;
-  const fp=s.free_psram||0,tp=s.total_psram||Math.max(fp,1),mp=s.min_psram||0,lp=s.largest_psram||0;
-  const hpct=Math.max(0,Math.min(100,Math.round(((th-fh)/th)*100)));
-  const ppct=Math.max(0,Math.min(100,Math.round(((tp-fp)/tp)*100)));
-  const frag=fh>0?Math.max(0,Math.round((1-lh/fh)*100)):0;
-
-  document.getElementById('mem-ts').textContent='Actualizat: '+new Date().toLocaleTimeString('ro-RO');
-  document.getElementById('h-free').textContent=fmtKB(fh)+' liber';
-  const hb=document.getElementById('h-bar');hb.style.width=hpct+'%';
-  hb.style.background=fh<30000?'var(--err)':fh<60000?'var(--warn)':'var(--acc)';
-  document.getElementById('h-tot').textContent=fmtKB(fh)+' / '+fmtKB(th);
-  document.getElementById('h-min').textContent=fmtKB(mh);
-  document.getElementById('h-lrg').textContent=fmtKB(lh);
-  document.getElementById('h-frg').textContent=frag+'%';
-
-  document.getElementById('p-free').textContent=fmtKB(fp)+' liber';
-  const pb=document.getElementById('p-bar');pb.style.width=ppct+'%';
-  pb.style.background=fp<512000?'var(--err)':'var(--blue)';
-  document.getElementById('p-tot').textContent=fmtKB(fp)+' / '+fmtKB(tp);
-  document.getElementById('p-min').textContent=fmtKB(mp);
-  document.getElementById('p-lrg').textContent=fmtKB(lp);
-  document.getElementById('p-use').textContent=ppct+'%';
-
-  const items=[];
-  const add=(sev,t,d,f)=>items.push({sev,t,d,f});
-  if(fh<32768||lh<20480)add('err','Memorie internă critică / fragmentată','Heap liber: '+fmtKB(fh)+', cel mai mare bloc: '+fmtKB(lh)+'. Risc de „Memorie insuficientă” la cereri AI / HTTPS.','main.cpp');
-  else if(fh<65536||lh<32768)add('warn','Heap intern moderat','Heap liber: '+fmtKB(fh)+', cel mai mare bloc: '+fmtKB(lh)+', minim istoric: '+fmtKB(mh)+'.','main.cpp');
-  else add('ok','Internal SRAM Heap sănătos','Heap liber: '+fmtKB(fh)+' (cel mai mare bloc: '+fmtKB(lh)+', minim istoric: '+fmtKB(mh)+').','main.cpp');
-
-  if(tp>=4*1024*1024&&fp>=1024*1024)add('ok','Octal PSRAM 8 MB activ',fmtKB(fp)+' liber din '+fmtKB(tp)+' (minim: '+fmtKB(mp)+'). Buffer cameră și audio în PSRAM.','ESP32-S3 N16R8');
-  else add('warn','PSRAM scăzut sau indisponibil',fmtKB(fp)+' liber din '+fmtKB(tp)+'. Verifică opțiunea OPI PSRAM din sdkconfig.','sdkconfig.defaults');
-
-  add(s.ask_worker_ok?'ok':'err',s.ask_worker_ok?'Worker AI persistent activ':'Worker AI nepornit',
-    s.ask_worker_ok?'Task-ul askWorker este pre-alocat din boot (evită eroarea „Memorie insuficientă” la întrebări).':'Stiva task-ului askWorker nu a putut fi alocată la pornire.','main.cpp');
-
-  const cmLbl=s.cam_mode===1?'Doar la poză (0°C standby)':s.cam_mode===2?'Continuu 10 MHz':'Eco (Standby 0x3008 între cadre)';
-  add(s.cam_ok?'ok':'warn',s.cam_ok?'Cameră OV5640 activă ('+cmLbl+')':'Cameră indisponibilă',
-    s.cam_ok?'Clock 10 MHz + ISP SVGA · Standby 0x3008='+(s.cam_sleeping?'DA (rece)':'NU')+' · Flip V='+(s.cam_vflip?'DA':'NU')+', H='+(s.cam_hmirror?'DA':'NU')+'.':'Verifică cei 14 pini și alimentarea camerei în tabul Pini.','cam.c');
-
-  const prOk=!!(s.pres_ok&&(s.pres_frames||0)>0);
-  add((s.cam_mode===1||prOk)?'ok':'warn',s.cam_mode===1?'Prezență oprită (mod Doar poză — rece)':prOk?'Detecție prezență cameră activă':'Detecție prezență fără cadre',
-    s.cam_mode===1?'Senzorul OV5640 stă în standby 0x3008 (0°C) și pornește doar la /api/cam sau comenzi Vision.':prOk?('Cadre decodate: '+(s.pres_frames||0)+' · diff: '+(s.pres_diff||0)+' · stare: '+(s.moving?'Mișcare':s.away?'Plecat (sleepy)':'Prezent (calm)')+'. Timeout somn: 35s.'):'Task-ul presTask nu a decodat încă cadre QQVGA valide (160×120 JPEG).','cam.c');
-
-  add(s.mic_ok?'ok':'warn',s.mic_ok?'Microfon I2S activ':'Eroare microfon I2S',
-    s.mic_ok?'Mod trezire: '+(s.wake_mode===0?'WakeNet „Hi ESP” (Core 1)':s.wake_mode===1?'Buton BOOT':'Mereu ascult')+'.':'Verifică pinii SCK/WS/SD în tabul Pini.','audio.c');
-
-  const rssi=s.rssi||-100;
-  add(rssi>=-70?'ok':rssi>=-82?'warn':'err','Conexiune WiFi & RSSI',
-    'Rețea: '+(s.ssid||'-')+' ('+rssi+' dBm) · IP: '+(s.ip||'-')+' · mDNS: http://'+(s.mdns||'deskbot.local'),'net.c');
-
-  const rr=s.reset_reason||0;
-  const rBad=[4,5,6,7,9].includes(rr);
-  add(rBad?'warn':'ok','Ultimul motiv de reset',(RESETS[rr]||('Cod '+rr))+(s.last_stage?' · Ultima etapă: '+s.last_stage:''),'esp_reset_reason()');
-
-  add((s.has_groq||s.has_gemini)?'ok':'warn','Chei & Model AI activ',
-    'Groq: '+(s.has_groq?'salvată':'lipsă')+' · Gemini: '+(s.has_gemini?'salvată':'lipsă')+' · Provider: '+(s.ai_provider||'auto')+' · Chat: '+(s.ai_model||'auto')+' · Vision: '+(s.vis_model||'auto')+'.','ai.cpp');
-
-  add('info','Licență GNU GPL v3.0','Server HTTP port 80 permanent activ · 19 endpoint-uri înregistrate · pachet complet sursă la /license.','webserver.cpp');
-
-  const okC=items.filter(x=>x.sev==='ok').length,wC=items.filter(x=>x.sev==='warn').length,eC=items.filter(x=>x.sev==='err').length;
-  document.getElementById('aud-sum').textContent=okC+' ok · '+wC+' atenție'+(eC?' · '+eC+' erori':'');
-  const bCls={ok:'b-ok',warn:'b-warn',err:'b-err',info:'b-info'},bTxt={ok:'OK',warn:'ATENȚIE',err:'EROARE',info:'INFO'};
-  document.getElementById('aud-list').innerHTML=items.map(x=>
-    '<div><span class="badge '+bCls[x.sev]+'">'+bTxt[x.sev]+'</span><div style="min-width:0;flex:1"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><b style="font-size:13px">'+esc(x.t)+'</b><span class="meta mono">'+esc(x.f)+'</span></div><div class="meta" style="margin-top:3px;color:#c5ced8">'+esc(x.d)+'</div></div></div>'
-  ).join('');
+async function applyModel(){
+const model=$("custChat").value.trim()||$("selChat").value;
+const vis=$("custVis").value.trim()||$("selVis").value;
+const r=await post("/api/model",{provider:S.prov,model:model,vis_model:vis});
+if(r){S.model=model;S.vis=vis;fillSelects();
+$("modelNote").textContent="Activ: "+(model||"auto")+" · vision "+(vis||"auto")+" · provider "+S.prov+". Scris în NVS, fără repornire.";
+log("ai","Model: "+(model||"auto")+" ("+S.prov+")");toast("Model aplicat",(model||"auto")+" · "+S.prov,"ok");}
 }
+$("tagChips").innerHTML=MOODS.map(([m])=>'<button class="btn sm" data-mood="'+m+'">['+m+"]</button>").join("");
+$("tagChips").addEventListener("click",e=>{const b=e.target.closest("[data-mood]");if(b)setMood(b.dataset.mood);});
 
-// ===== TAB 2: PINOUT & VALIDATOR =====
-const ci=document.getElementById('cam-inputs');
-CAM_LBL.forEach((lbl,i)=>{
-  ci.innerHTML+='<div><label for="cp-'+i+'">'+lbl+'</label><input id="cp-'+i+'" type="number" oninput="renderPins()"></div>';
-});
-function parsePins(raw){return String(raw||'').split(',').map(x=>x.trim()).filter(Boolean).map(Number);}
-function forbidPin(p){
-  if(!Number.isInteger(p)||p<1||p>48)return 'GPIO '+p+' în afara intervalului (1–48)';
-  if(p>=26&&p<=37)return 'GPIO '+p+' rezervat Flash / Octal PSRAM';
-  if(p===19||p===20)return 'GPIO '+p+' USB D-/D+ nativ';
-  if(p===43||p===44)return 'GPIO '+p+' UART0 serial';
-  return null;
-}
-function fillPinForm(c){
-  document.getElementById('p-sda').value=c.sda;
-  document.getElementById('p-scl').value=c.scl;
-  document.getElementById('p-oled').value=String(c.sh1106||0);
-  document.getElementById('p-sck').value=c.sck;
-  document.getElementById('p-ws').value=c.ws;
-  document.getElementById('p-sd').value=c.sd;
-  document.getElementById('p-wake').value=String(c.wake||0);
-  document.getElementById('p-mir').value=String(c.mirror||0);
-  document.getElementById('p-low').value=c.low_pins||'';
-  document.getElementById('p-high').value=c.high_pins||'';
-  document.getElementById('p-mac').value=c.mac||'';
-  const cp=parsePins(c.cam_pins||DEF_CAM);
-  CAM_LBL.forEach((_,i)=>{document.getElementById('cp-'+i).value=cp[i]!==undefined?cp[i]:0;});
-  renderPins();
-}
-function resetPinForm(){
-  fillPinForm({sda:41,scl:42,sh1106:0,sck:1,ws:2,sd:14,wake:0,mirror:0,low_pins:'47,21',high_pins:'3',mac:'',cam_pins:DEF_CAM});
-}
-async function loadCfg(){
-  try{
-    const r=await fetch('/api/config',{cache:'no-store'});if(!r.ok)return;
-    const c=await r.json();cfgLoaded=true;fillPinForm(c);
-  }catch(e){}
+/* pini */
+$("camPins").innerHTML=CAMLBL.map((l,i)=>
+'<div><label>'+l+'</label><input id="cp'+i+'" type="number" inputmode="numeric"></div>').join("");
+function forbid(p){
+if(!Number.isInteger(p)||p<1||p>48)return "GPIO "+p+" în afara intervalului 1–48";
+if(p>=26&&p<=37)return "GPIO "+p+" rezervat Flash / Octal PSRAM";
+if(p===19||p===20)return "GPIO "+p+" USB D-/D+";
+if(p===43||p===44)return "GPIO "+p+" UART0 (serial)";
+return null;}
+const parseList=s=>String(s||"").split(",").map(x=>x.trim()).filter(Boolean).map(Number);
+function readPins(){
+const cam=CAMLBL.map((_,i)=>parseInt($("cp"+i).value,10));
+$("pCamRaw").value=cam.map(n=>isNaN(n)?0:n).join(",");
+return{sda:+$("pSda").value,scl:+$("pScl").value,sck:+$("pSck").value,ws:+$("pWs").value,sd:+$("pSd").value,
+sh1106:+$("pSh").value,wake:+$("pWake").value,mirror:+$("pMirror").value,cam_mode:+$("pCamMode").value,
+low:$("pLow").value,high:$("pHigh").value,mac:$("pMac").value,cam:cam,
+ssid:$("pSsid").value,aiprov:$("pProv").value,aimodel:$("pAiModel").value};}
+function fillPins(c){
+$("pSda").value=c.sda;$("pScl").value=c.scl;$("pSck").value=c.sck;$("pWs").value=c.ws;$("pSd").value=c.sd;
+$("pSh").value=String(c.sh1106||0);$("pWake").value=String(c.wake||0);$("pMirror").value=String(c.mirror||0);
+$("pCamMode").value=String(c.cam_mode||0);$("pLow").value=c.low_pins||"";$("pHigh").value=c.high_pins||"";
+$("pMac").value=c.mac||"";$("pSsid").value=c.ssid||"";$("pProv").value=c.ai_provider||"auto";
+$("pAiModel").value=c.ai_model||"";
+const cp=parseList(c.cam_pins||DEFCAM);
+CAMLBL.forEach((_,i)=>{$("cp"+i).value=cp[i]!=null?cp[i]:0;});
+renderPins();}
+function defaultsPins(){fillPins({sda:41,scl:42,sck:1,ws:2,sd:14,sh1106:0,wake:0,mirror:0,cam_mode:0,
+low_pins:"47,21",high_pins:"3",mac:"",ssid:"",ai_provider:"auto",ai_model:"",cam_pins:DEFCAM});
+toast("Implicit","Valorile din config.c au fost restaurate în formular.","warn");}
+async function loadCfg(user){
+try{
+if(S.live){const r=await api("/api/config");if(!r.ok)throw new Error("HTTP "+r.status);S.cfg=await r.json();}
+else S.cfg=Object.assign({},DEMO_CFG);
+fillPins(S.cfg);
+S.prov=S.cfg.ai_provider||"auto";S.model=S.cfg.ai_model||"";S.vis=S.cfg.vis_model||"";
+syncProv();fillSelects();
+if(user)toast("NVS","Configurație recitită din robot.","ok");
+}catch(e){if(user)toast("Citire NVS eșuată",e.message,"err");}
 }
 function renderPins(){
-  const camArr=CAM_LBL.map((_,i)=>parseInt(document.getElementById('cp-'+i).value,10));
-  document.getElementById('p-cam-raw').value=camArr.map(n=>isNaN(n)?0:n).join(',');
-  const c={
-    sda:parseInt(document.getElementById('p-sda').value,10),
-    scl:parseInt(document.getElementById('p-scl').value,10),
-    sh1106:parseInt(document.getElementById('p-oled').value,10)||0,
-    sck:parseInt(document.getElementById('p-sck').value,10),
-    ws:parseInt(document.getElementById('p-ws').value,10),
-    sd:parseInt(document.getElementById('p-sd').value,10),
-    wake:parseInt(document.getElementById('p-wake').value,10)||0,
-    mirror:parseInt(document.getElementById('p-mir').value,10)||0,
-    lowpins:document.getElementById('p-low').value,
-    highpins:document.getElementById('p-high').value,
-    mac:document.getElementById('p-mac').value,
-    campins:document.getElementById('p-cam-raw').value
-  };
-  const used=new Map(),errs=[],warns=[];
-  const reg=(p,lbl)=>{
-    const fb=forbidPin(p);if(fb)errs.push(lbl+': '+fb);
-    if(Number.isInteger(p)){const a=used.get(p)||[];a.push(lbl);used.set(p,a);}
-  };
-  reg(c.sda,'OLED SDA');reg(c.scl,'OLED SCL');
-  reg(c.sck,'Mic SCK');reg(c.ws,'Mic WS');reg(c.sd,'Mic SD');
-  parsePins(c.lowpins).forEach(p=>reg(p,'LOW'));
-  parsePins(c.highpins).forEach(p=>reg(p,'HIGH'));
-  camArr.forEach((p,i)=>reg(p,CAM_LBL[i]));
-  used.forEach((own,p)=>{if(own.length>1)errs.push('Conflict GPIO '+p+': '+own.join(' și '));});
-  const mh=c.mac.trim().replace(/[^0-9a-fA-F]/g,'');
-  if(c.mac.trim()&&mh.length!==12)warns.push('MAC invalid (necesită 12 caractere hex).');
-
-  const al=document.getElementById('pin-alert');
-  al.className='alert '+(errs.length?'err':warns.length?'warn':'ok');
-  document.getElementById('pin-alert-t').textContent=errs.length?(errs.length+' erori de pini detectate'):warns.length?'Pini valizi cu avertisment minor':'Configurație validă — niciun conflict GPIO';
-  document.getElementById('pin-alert-l').innerHTML=errs.concat(warns).map(x=>'<li>'+esc(x)+'</li>').join('');
-  document.getElementById('pin-save').disabled=errs.length>0;
-
-  let ghtml='';
-  for(let p=1;p<=48;p++){
-    const own=used.get(p)||[];
-    const fb=forbidPin(p);
-    const cf=own.length>1||(own.length>0&&!!fb);
-    const cls=cf?'err':fb?'rsv':own.length?'use':'';
-    const ttl=fb?'GPIO '+p+': '+fb:own.length?'GPIO '+p+': '+own.join(', '):'GPIO '+p+': liber';
-    const short=cf?'ERR':fb?'RSV':own[0]?own[0].replace('OLED ','').replace('Mic ',''):'—';
-    ghtml+='<div class="gp '+cls+'" title="'+esc(ttl)+'"><div class="n">'+p+'</div><div class="l">'+esc(short)+'</div></div>';
-  }
-  document.getElementById('gpio-map').innerHTML=ghtml;
-  document.getElementById('pin-json').textContent=JSON.stringify(c,null,2);
+const c=readPins(),used=new Map(),errs=[],warns=[];
+const reg=(p,l)=>{const f=forbid(p);if(f)errs.push(l+": "+f);
+if(Number.isInteger(p)){const a=used.get(p)||[];a.push(l);used.set(p,a);}};
+reg(c.sda,"OLED SDA");reg(c.scl,"OLED SCL");reg(c.sck,"Mic SCK");reg(c.ws,"Mic WS");reg(c.sd,"Mic SD");
+parseList(c.low).forEach(p=>reg(p,"LOW"));parseList(c.high).forEach(p=>reg(p,"HIGH"));
+c.cam.forEach((p,i)=>reg(p,CAMLBL[i]));
+used.forEach((o,p)=>{if(o.length>1)errs.push("Conflict GPIO "+p+": "+o.join(" și "));});
+if(c.mac.trim()&&c.mac.replace(/[^0-9a-fA-F]/g,"").length!==12)warns.push("MAC invalid (12 caractere hex necesare).");
+const al=$("pinAlert");al.className="alert "+(errs.length?"err":warns.length?"warn":"ok");
+$("pinAlertT").textContent=errs.length?errs.length+" erori de pini":warns.length?"Valid cu avertisment":"Configurație validă — niciun conflict GPIO";
+$("pinAlertL").innerHTML=errs.concat(warns).map(x=>"<li>"+esc(x)+"</li>").join("");
+$("saveBtn").disabled=errs.length>0;
+let g="";
+for(let p=1;p<=48;p++){
+const own=used.get(p)||[],f=forbid(p),cf=own.length>1||(own.length>0&&!!f);
+const cls=cf?"err":f?"rsv":own.length?"use":"";
+const short=cf?"ERR":f?"RSV":own[0]?own[0].replace("OLED ","").replace("Mic ",""):"—";
+g+='<div class="gp '+cls+'" title="'+esc(f||own.join(", ")||("GPIO "+p+" liber"))+'"><b>'+p+"</b><small>"+esc(short)+"</small></div>";}
+$("gpio").innerHTML=g;
+$("json").textContent=JSON.stringify({ssid:c.ssid,mac:c.mac,wake:c.wake,sh1106:c.sh1106,mirror:c.mirror,
+cammode:c.cam_mode,aiprov:c.aiprov,aimodel:c.aimodel,sda:c.sda,scl:c.scl,sck:c.sck,ws:c.ws,sd:c.sd,
+lowpins:c.low,highpins:c.high,campins:$("pCamRaw").value},null,2);
 }
-function copyPinJson(){
-  const txt=document.getElementById('pin-json').textContent;
-  if(navigator.clipboard)navigator.clipboard.writeText(txt).catch(()=>{});
-  const b=document.getElementById('btn-copy');b.textContent='Copiat';setTimeout(()=>b.textContent='Copiază JSON',1500);
+$("pinForm").addEventListener("input",renderPins);
+$("pinForm").addEventListener("change",renderPins);
+$("pinForm").addEventListener("submit",e=>{
+if(!S.live){e.preventDefault();toast("Mod demo","Nu există robot conectat — setările nu au fost scrise în NVS.","warn");
+log("nvs","Salvare simulată (demo)","err");return;}
+$("pinForm").action=(S.base||"")+"/save";
+log("nvs","Salvare NVS + repornire");
+toast("Se salvează","Robotul repornește în ~1 s pentru a aplica pinii.","warn");
+});
+function copyJson(){
+const t=$("json").textContent;
+const done=()=>{$("copyBtn").textContent="Copiat";setTimeout(()=>$("copyBtn").textContent="Copiază",1500);
+toast("Clipboard","JSON NVS copiat.","ok");};
+const fallback=()=>{const ta=document.createElement("textarea");ta.value=t;ta.style.position="fixed";ta.style.opacity="0";
+document.body.appendChild(ta);ta.select();
+try{document.execCommand("copy");done();}catch(err){toast("Clipboard","Copiere blocată de browser.","err");}
+ta.remove();};
+if(navigator.clipboard&&window.isSecureContext)navigator.clipboard.writeText(t).then(done,fallback);
+else fallback();
 }
 
-// ===== OLED EYES ENGINE (PORTED FROM OledEyesCanvas.tsx) =====
-const POSES={
-  neutral:[[26,34,10,0,0,0,0,0],[26,34,10,0,0,0,0,0],10,0.25,0,0],
-  happy:[[28,30,13,0,0,0.62,-2,0],[28,30,13,0,0,0.62,-2,0],24,1,0,0],
-  sad:[[24,32,10,0.3,-0.9,0,3,0],[24,32,10,0.3,-0.9,0,3,0],16,-0.9,0,0],
-  angry:[[30,28,5,0.34,1,0,1,0],[30,28,5,0.34,1,0,1,0],22,-0.45,0,0],
-  sleepy:[[28,15,7,0.28,-0.2,0,4,0],[28,15,7,0.28,-0.2,0,4,0],9,0,0.55,0],
-  love:[[26,26,10,0,0,0,0,1],[26,26,10,0,0,0,0,1],20,0.9,0,0],
-  surprised:[[30,44,15,0,0,0,-2,0],[30,44,15,0,0,0,-2,0],12,0,1,0],
-  wink:[[28,32,12,0,0,0.5,-1,0],[28,4,2,0,0,0,0,0],22,0.9,0,3],
-  think:[[21,26,8,0.18,0.5,0,1,0],[27,36,11,0,0,0,-2,0],9,-0.1,0,12]
+/* audit */
+$("partBody").innerHTML=PARTS.map(p=>
+"<tr><td>"+p[0]+'</td><td style="color:var(--tx-2)">'+p[1]+'</td><td style="color:var(--tx-2)">'+p[2]+
+'</td><td class="hl">'+p[3]+'</td><td class="r">'+p[4]+"</td></tr>").join("");
+$("eps").innerHTML=EPS.map(([r,d])=>'<div class="ep"><b>'+esc(r)+"</b><span>"+esc(d)+"</span></div>").join("");
+function renderAudit(s){
+const fh=s.free_heap||0,th=s.total_heap||1,mh=s.min_heap||0,lh=s.largest_heap||0;
+const fp=s.free_psram||0,tp=s.total_psram||1,mp=s.min_psram||0,lp=s.largest_psram||0;
+const hp=clamp(Math.round((th-fh)/th*100),0,100),pp=clamp(Math.round((tp-fp)/tp*100),0,100);
+const frag=fh>0?clamp(Math.round((1-lh/fh)*100),0,100):0;
+$("heapTs").textContent=new Date().toLocaleTimeString("ro-RO");
+$("hFree").textContent=kb(fh);$("hPct").textContent=hp+"% utilizat";
+$("hBar").style.width=hp+"%";
+$("hBar").style.background=fh<32768?"linear-gradient(90deg,var(--err),var(--err))":
+fh<65536?"linear-gradient(90deg,var(--warn),var(--err))":"linear-gradient(90deg,var(--ok),var(--ok-hi))";
+$("hTot").textContent=kb(fh)+" / "+kb(th);$("hMin").textContent=kb(mh);
+$("hMax").textContent=kb(lh);$("hFrag").textContent=frag+"%";
+$("pFree").textContent=kb(fp);$("pPct").textContent=pp+"% utilizat";
+$("pBar").style.width=pp+"%";$("pTot").textContent=kb(fp)+" / "+kb(tp);
+$("pMin").textContent=kb(mp);$("pMax").textContent=kb(lp);$("pUse").textContent=pp+"%";
+const rr=s.reset_reason||0,bad=[4,5,6,7,9].indexOf(rr)>=0;
+$("resetInfo").textContent="reset: "+(RESETS[rr]||rr)+(s.last_stage?" · etapă "+s.last_stage:"");
+const items=[];const add=(k,t,d,f)=>items.push({k,t,d,f});
+if(fh<32768||lh<20480)add("err","Heap intern critic","Liber "+kb(fh)+", bloc maxim "+kb(lh)+". Risc de eșec la TLS / cJSON.","main.cpp");
+else if(fh<65536||lh<32768)add("warn","Heap intern moderat","Liber "+kb(fh)+", bloc maxim "+kb(lh)+", minim istoric "+kb(mh)+".","main.cpp");
+else add("ok","Heap intern sănătos","Liber "+kb(fh)+", bloc maxim "+kb(lh)+", minim istoric "+kb(mh)+".","main.cpp");
+if(tp>=4*1048576&&fp>=1048576)add("ok","Octal PSRAM activ",kb(fp)+" liber din "+kb(tp)+". Framebuffer-ul camerei și PCM-ul audio trăiesc aici.","esp_psram");
+else add("warn","PSRAM scăzut",kb(fp)+" liber din "+kb(tp)+". Verifică CONFIG_SPIRAM_MODE_OCT.","sdkconfig.defaults");
+add(s.ask_worker_ok?"ok":"err",s.ask_worker_ok?"Worker AI persistent":"Worker AI lipsă",
+s.ask_worker_ok?"Task de 16 KB pre-alocat la boot: întrebările nu mai pot eșua cu „Memorie insuficientă”.":"Alocarea task-ului ask a eșuat la pornire.","main.cpp");
+add(s.cam_ok?"ok":"warn",s.cam_ok?"OV5640 inițializat":"Cameră indisponibilă",
+s.cam_ok?"XCLK 10 MHz · standby 0x3008 "+(s.cam_sleeping?"activ":"oprit")+" · flip V="+(s.cam_vflip?1:0)+" H="+(s.cam_hmirror?1:0)+".":"Verifică cei 14 pini DVP și alimentarea.","cam.c");
+const prOk=s.pres_ok&&(s.pres_frames||0)>0;
+add(s.cam_mode===1||prOk?"ok":"warn",s.cam_mode===1?"Presence oprit (doar poză)":prOk?"Presence activ":"Presence fără cadre",
+s.cam_mode===1?"Senzorul rămâne în standby până la captură.":prOk?(s.pres_frames||0)+" cadre decodate · diff "+(s.pres_diff||0)+" · "+(s.moving?"mișcare":s.away?"plecat":"prezent")+".":"fmt2rgb888 nu a produs încă cadre QQVGA valide.","cam.c");
+add(s.mic_ok?"ok":"warn",s.mic_ok?"Microfon I2S activ":"Eroare I2S",
+"SCK/WS/SD · mod "+["WakeNet Hi ESP (core 1)","Buton BOOT","mereu ascult"][s.wake_mode||0]+". Fără ieșire audio.","audio.c");
+const rs=s.rssi||-100;
+add(rs>=-70?"ok":rs>=-82?"warn":"err","WiFi "+rs+" dBm",(s.ssid||"—")+" · "+(s.ip||"—")+" · http://"+(s.mdns||"deskbot.local"),"net.c");
+add(bad?"warn":"ok","Motiv reset: "+(RESETS[rr]||rr),(s.last_stage?"Ultima etapă RTC: "+s.last_stage:"Fără etapă de crash înregistrată.")+(bad?" · verifică alimentarea și watchdog-ul.":""),"esp_reset_reason");
+add(s.has_groq||s.has_gemini?"ok":"warn","Chei AI","Groq "+(s.has_groq?"✓":"—")+" · Gemini "+(s.has_gemini?"✓":"—")+" · provider "+(s.ai_provider||"auto")+" · chat "+(s.ai_model||"auto")+" · vision "+(s.vis_model||"auto"),"ai.cpp");
+add("info","Fără ieșire audio","Hardware-ul nu conține difuzor, DAC sau I2S TX. Feedback exclusiv vizual.","eyes.h");
+
+/* new: OTA + thermal diagnostics */
+add(s.ota_pending?"warn":"ok",s.ota_pending?"OTA pending verify":"OTA sănătos",
+s.ota_pending?"Firmware nou pending — rollback automat în 30 s dacă nu se confirmă.":"Rulează din slotul confirmat. Update-urile se scriu în slotul inactiv.","ota.cpp");
+const ts2=s.cam_state||"ok";
+const socT2=(typeof s.soc_temp_c==="number")?s.soc_temp_c.toFixed(1)+" °C":"n/a";
+add(ts2==="critical"?"err":ts2==="limit"?"warn":"ok","Thermal "+ts2+" · SoC "+socT2,
+"Duty "+(s.cam_active_ms_60s||0)+" ms / 60 s · cam_mode "+(s.cam_mode||0)+". Guard aplică limite la 65 / 75 / 82 °C.","thermal.cpp");
+
+const ok=items.filter(i=>i.k==="ok").length,wn=items.filter(i=>i.k==="warn").length,er=items.filter(i=>i.k==="err").length;
+$("auditSum").textContent=ok+" ok · "+wn+" atenție · "+er+" erori";
+$("auditSum").className="badge "+(er?"b-no":wn?"b-w":"b-ok");
+const CL={ok:"b-ok",warn:"b-w",err:"b-no",info:"b-i"},TX={ok:"OK",warn:"ATENȚIE",err:"EROARE",info:"INFO"};
+$("diag").innerHTML=items.map(i=>
+'<div class="di"><span class="badge bdg '+CL[i.k]+'">'+TX[i.k]+'</span><div style="min-width:0"><b>'+esc(i.t)+
+"</b><p>"+esc(i.d)+"</p><code>"+esc(i.f)+"</code></div></div>").join("");
+
+const opEl=$("otaPending");
+if(opEl)opEl.textContent=s.ota_pending?"⚠ pending verify":"idle";
+}
+function toggleReboot(v){$("rebBox").classList.toggle("on",v);}
+async function doReboot(){
+toggleReboot(false);
+if(!S.live){toast("Mod demo","Nu există robot de repornit.","warn");return;}
+try{await api("/api/reboot",{method:"POST"});}catch(e){}
+toast("Repornire","Robotul revine în ~6 secunde.","warn");log("sys","Reboot cerut");
+setTimeout(poll,6500);
+}
+
+/* OTA upload */
+async function doOta(){
+const token=$("otaToken").value.trim();
+const file=$("otaFile").files[0];
+if(!token){toast("OTA","Token lipsă. Completează X-OTA-Token.","err");return;}
+if(!file){toast("OTA","Alege un fișier .bin.","err");return;}
+if(file.size>3*1024*1024){toast("OTA","Fișier prea mare (>3 MB pentru slotul ota_*).","err");return;}
+if(!S.live){toast("OTA","Necesită conexiune reală la robot.","warn");return;}
+const btn=$("otaBtn");btn.disabled=true;btn.textContent="Se trimite…";
+$("otaStatus").textContent=file.size+" bytes";
+$("otaBar").style.width="0%";
+try{
+const xhr=new XMLHttpRequest();
+xhr.open("POST",(S.base||"")+"/api/ota",true);
+xhr.setRequestHeader("X-OTA-Token",token);
+xhr.setRequestHeader("Content-Type","application/octet-stream");
+xhr.upload.onprogress=e=>{
+if(e.lengthComputable){
+const pct=Math.round(e.loaded/e.total*100);
+$("otaBar").style.width=pct+"%";
+$("otaInfo").textContent="Trimis "+pct+"% ("+Math.round(e.loaded/1024)+"/"+Math.round(e.total/1024)+" KB)";
+}};
+xhr.onload=()=>{
+btn.disabled=false;btn.textContent="Trimite OTA";
+if(xhr.status>=200&&xhr.status<300){
+$("otaStatus").textContent="OK";
+$("otaInfo").textContent="Upload complet. Robotul repornește în ~1 s…";
+$("otaBar").style.width="100%";
+toast("OTA reușit","Firmware nou scris. Repornire în curs.","ok");
+log("ota","Upload complet · reboot");
+setTimeout(poll,3000);
+setTimeout(poll,8000);
+}else{
+$("otaStatus").textContent="eroare "+xhr.status;
+$("otaInfo").textContent=xhr.responseText||("HTTP "+xhr.status);
+toast("OTA eșuat",xhr.responseText||("HTTP "+xhr.status),"err");
+log("ota","Upload eșuat · HTTP "+xhr.status,"err");
+}};
+xhr.onerror=()=>{
+btn.disabled=false;btn.textContent="Trimite OTA";
+$("otaStatus").textContent="eroare rețea";
+toast("OTA eșuat","Eroare de rețea la upload.","err");
 };
-function foldRo(s){
-  const mp={'ă':'a','Ă':'A','â':'a','Â':'A','î':'i','Î':'I','ș':'s','ş':'s','Ș':'S','Ş':'S','ț':'t','ţ':'t','Ț':'T','Ţ':'T','–':'-','—':'-','„':'"','”':'"','’':"'"};
-  let o='';for(const ch of String(s||'')){if(mp[ch])o+=mp[ch];else if(ch.charCodeAt(0)<128)o+=ch;}return o;
+xhr.send(file);
+}catch(e){
+btn.disabled=false;btn.textContent="Trimite OTA";
+toast("OTA eșuat",e.message,"err");
 }
-function wrap21(raw){
-  const t=foldRo(raw).replace(/\s+/g,' ').trim();if(!t)return[];
-  const ws=t.split(' '),out=[];let cur='';
-  for(let w of ws){
-    while(w.length>21){if(cur){out.push(cur);cur='';}if(out.length>=24)return out;out.push(w.slice(0,21));w=w.slice(21);}
-    if(out.length>=24)break;
-    if(cur.length+w.length+(cur?1:0)>21){if(cur)out.push(cur);cur=w;}else cur=cur?cur+' '+w:w;
-  }
-  if(cur&&out.length<24)out.push(cur);return out;
 }
-let subO={lines:[],page:0,t0:0,on:false};
-function setOledSub(txt){
-  const ln=wrap21(txt);
-  document.getElementById('sub-ln').textContent=ln.length?ln.length+' linii OLED':'';
-  if(ln.length){subO={lines:ln,page:0,t0:performance.now(),on:true};}else{subO.on=false;}
-}
-(function(){
-  const cv=document.getElementById('oled'),ctx=cv.getContext('2d'),bz=document.getElementById('bezel');
-  const S=4,FG='#e8f4ff',ST=8,S_=8/33,pw=d=>Math.pow(d,S_),dm=a=>1-Math.pow(1-a,S_);
-  const flat=mm=>{const p=POSES[mm]||POSES.neutral;return[...p[0],...p[1],p[2],p[3],p[4],p[5]];};
-  let m='neutral',cur=flat(m),vel=cur.map(()=>0);
-  let gx=0,gy=0,gX=0,gY=0,gvx=0,gvy=0,ptr={on:false,x:0,y:0};
-  let nextS=1800,nextB=2600,bl=0,blV=1,bT=0,sq=-1,sqv=0,t=0,acc=0,last=0,pt=[],emT=0,tear=0,dbl=0,emA=0,lg=0,yw=0,act=0,ywW=50000,lastBl=-1e4,trX=0,trT=0,drT=0,dX=0,dY=0;
-  bz.addEventListener('pointermove',e=>{
-    const r=bz.getBoundingClientRect();
-    ptr={on:true,x:Math.max(-1,Math.min(1,((e.clientX-r.left)/r.width)*2-1)),y:Math.max(-1,Math.min(1,((e.clientY-r.top)/r.height)*2-1))};
-  });
-  bz.addEventListener('pointerleave',()=>{ptr.on=false;});
-  const sp=(i,tg,K,D)=>{vel[i]=vel[i]*pw(D)+(tg[i]-cur[i])*K*S_;cur[i]+=vel[i]*S_;};
-  function emit(){
-    if(t-emT<=120)return;
-    const r=Math.random();let a=null;
-    if(m==='love'&&r<0.18)a=[1,64+(Math.random()-0.5)*30,24,(Math.random()-0.5)*0.4,-0.9,28];
-    else if(m==='sleepy'&&r<0.09)a=[2,103,22,0.35,-0.45,38];
-    else if(m==='sad'&&t-tear>3200){tear=t;a=[3,30,43,0,0.2,30];}
-    else if(m==='happy'&&r<0.07)a=[4,(Math.random()<0.5?8:118)+Math.random()*6,8+Math.random()*14,0,0,9];
-    else if(m==='think'&&t-tear>2500){tear=t;a=[5,108,14,0,-0.05,70];}
-    else if(m==='surprised'&&t-tear>1200){tear=t;a=[6,110,12,0,0,36];}
-    if(a&&pt.length<8){emT=t;pt.push({ty:a[0],x:a[1],y:a[2],vx:a[3],vy:a[4],l:a[5]});}
-  }
-  function step(){
-    const cmp=subO.on,tg=flat(m);
-    if(cmp){for(const o of[0,8]){tg[o]*=0.82;tg[o+1]*=0.72;tg[o+6]-=7;}tg[16]=0;}
-    if(!cmp&&m==='neutral'&&yw<=0&&t-act>ywW){yw=1700;act=t;ywW=40000+Math.random()*30000;}
-    if(yw>0){
-      let a=Math.sin((1-yw/1700)*Math.PI);a=a*a*(3-2*a);
-      for(const o of[0,8]){tg[o+3]+=0.32*a;tg[o+1]*=1-0.22*a;tg[o+6]+=2*a;}
-      tg[16]=12+2*a;tg[17]=0;tg[18]=0.25+0.75*a;yw-=ST;
-      if(yw<=0){yw=0;bl=1;bT=0;lastBl=t;}
-    }
-    if(lg>0)lg-=S_;
-    for(let i=0;i<tg.length;i++)sp(i,tg,0.26,0.62);
-    sqv=sqv*pw(0.7)-sq*0.35*S_;sq+=sqv*S_;
-    if(trkOn&&ptr.on){gx=ptr.x*(state.mirror?-1:1);gy=ptr.y;}
-    else if(t>=nextS){
-      nextS=t+1200+Math.random()*3200;
-      const nx=Math.random()<0.3?0:(Math.random()*2-1)*0.8,ny=(Math.random()*2-1)*0.35;
-      if(Math.abs(nx-gx)+Math.abs(ny-gy)>0.9&&t-lastBl>700){bl=1;bT=0;lastBl=t;}
-      gx=nx;gy=ny;
-    }
-    let tx=gx,ty=gy;
-    if(state.moving&&!(trkOn&&ptr.on)&&typeof state.pres_x==='number'&&typeof state.pres_y==='number'){
-      tx=Math.max(-1,Math.min(1,state.pres_x));
-      ty=Math.max(-1,Math.min(1,state.pres_y));
-    }else if(m==='think'&&!(trkOn&&ptr.on)){tx=0.75;ty=-0.7;}
-    if(t>=drT){drT=t+160;dX=(Math.random()-0.5)*0.05;dY=(Math.random()-0.5)*0.05;}
-    tx+=dX;ty+=dY;
-    gvx=gvx*pw(0.46)+(tx-gX)*0.38*S_;gX+=gvx*S_;
-    gvy=gvy*pw(0.5)+(ty-gY)*0.3*S_;gY+=gvy*S_;
-    if(m==='angry'&&t>=trT){trT=t+45;trX=Math.random()*1.6-0.8;}
-    if(t>=nextB){
-      bl=1;bT=0;lastBl=t;nextB=t+2200+Math.random()*3800;
-      if(!dbl&&Math.random()<0.18){nextB=t+260;dbl=1;}else dbl=0;
-    }
-    bT+=ST;if(bT>(m==='sleepy'?700:90))bl=0;
-    let b=m==='sleepy'&&t%6000<1500?0.55:bl;
-    if(t<1400){let u=t<350?0:Math.min(1,(t-350)/1000);u=u*u*(3-2*u);let bo=1-u*0.9;if(t>900)bo=0;if(bo>b)b=bo;}
-    blV+=(b-blV)*dm(b>blV?0.75:0.5);
-    emA+=ST;if(emA>=33){emA=0;emit();}
-    pt.forEach(p=>{p.x+=p.vx*S_;p.y+=p.vy*S_;p.l-=S_;if(p.ty===3)p.vy+=0.12*S_;});
-    pt=pt.filter(p=>p.l>0);
-  }
-  function heart(x,y,r){
-    ctx.beginPath();ctx.moveTo(x,y+r+2);
-    ctx.bezierCurveTo(x-r*1.9,y-r*0.2,x-r*0.9,y-r*1.4,x,y-r*0.35);
-    ctx.bezierCurveTo(x+r*0.9,y-r*1.4,x+r*1.9,y-r*0.2,x,y+r+2);ctx.fill();
-  }
-  function drawEye(i,x,y,w,h,p,full){
-    const X=x-w/2,Y=y-h/2,R=Math.max(0,Math.min(p[2]*(h<full?h/full:1),h/2,w/2));
-    ctx.save();ctx.shadowColor='rgba(150,210,255,0.45)';ctx.shadowBlur=(p[5]>0.02||p[3]>0.02)?0:8*S;
-    ctx.fillStyle=FG;ctx.beginPath();ctx.roundRect(X,Y,w,h,R);ctx.fill();ctx.restore();
-    ctx.save();ctx.beginPath();ctx.roundRect(X,Y,w,h,R);ctx.clip();ctx.fillStyle='#000';
-    const lid=p[3]*full;
-    if(lid>0.6&&h>6){
-      const s=p[4]*0.22*w*0.5,inn=i?-1:1;
-      const aL=Math.max(0,lid+(inn===-1?s:-s)),aR=Math.max(0,lid+(inn===1?s:-s));
-      ctx.beginPath();ctx.moveTo(X-2,Y-2);ctx.lineTo(X+w+2,Y-2);ctx.lineTo(X+w+2,Y+aR);ctx.lineTo(X-2,Y+aL);ctx.fill();
-    }
-    if(p[5]>0.02&&h>6){const Rr=w*0.85;ctx.beginPath();ctx.arc(X+w/2,Y+h+Rr-p[5]*h*0.95,Rr,0,Math.PI*2);ctx.fill();}
-    if(h>18&&p[3]<0.2&&p[5]<0.1&&m!=='sleepy'&&blV<0.2){
-      const sx=X+w/2-gX*3-w/4,sy=Y+h/4-gY*2;
-      ctx.beginPath();ctx.roundRect(sx-1,sy-1,5,5,2.2);ctx.fill();ctx.fillRect(sx+5,sy+4,2,2);
-    }
-    ctx.restore();
-  }
-  function render(nowTs){
-    ctx.setTransform(S,0,0,S,0,0);ctx.fillStyle='#000';ctx.fillRect(0,0,128,64);
-    ctx.save();ctx.translate(state.sh1106?2:0,0);
-    ctx.fillStyle=FG;ctx.strokeStyle=FG;
-    const br=Math.sin(t*0.0021),ex=gX*9+Math.round(1.6*Math.sin(t/9000)),ey=gY*5+Math.round(Math.sin(t/13000));
-    const jx=m==='angry'?trX:0,jy=lg>0?(3*Math.sin(t*0.045)*lg)/24:0;
-    for(let i=0;i<2;i++){
-      const p=cur.slice(i*8,i*8+8),k=1-p[7],w=p[0]*k*(1+0.04*sq);
-      let h=p[1]*(1-0.18*sq)*k+br*0.9*(m==='sleepy'?2.4:1);
-      h*=1+0.16*gX*(i?1:-1);h*=1-0.1*gY;
-      const bh=Math.max(2,h*(1-0.93*blV)),x=(i?90:38)+ex+jx,y=29+p[6]+ey*0.8+jy;
-      if(k>0.04)drawEye(i,x,y,w,bh,p,h);
-      if(p[7]>0.04){ctx.fillStyle=FG;heart(x,y+1,6+p[7]*(7+1.2*sq+1.2*Math.sin(t*0.011)));}
-    }
-    const mw=cur[16],mc=cur[17],mo=cur[18],mx=64+cur[19]+ex*0.5,my=54+br*0.6+ey*0.3;
-    ctx.fillStyle=FG;ctx.lineWidth=1.6;ctx.lineCap='round';
-    if(mw>2&&!subO.on){
-      if(mo>0.12){ctx.beginPath();ctx.arc(mx,my+1,2+3*mo,0,Math.PI*2);ctx.lineWidth=2;ctx.stroke();}
-      else{ctx.beginPath();const hw=mw/2;ctx.moveTo(mx-hw,my-mc);ctx.quadraticCurveTo(mx,my-mc+mc*8,mx+hw,my-mc);ctx.stroke();}
-    }
-    if(!subO.on){
-      pt.forEach(p=>{
-        ctx.fillStyle=FG;ctx.strokeStyle=FG;
-        if(p.ty===1)heart(p.x,p.y,p.l>20?3:2);
-        else if(p.ty===2){ctx.font='bold '+(p.l>18?9:7)+'px monospace';ctx.fillText(p.l>18?'Z':'z',p.x,p.y+7);}
-        else if(p.ty===3){ctx.beginPath();ctx.ellipse(p.x,p.y+2,1.4,2.2,0,0,Math.PI*2);ctx.fill();}
-        else if(p.ty===4){ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(p.x-3,p.y);ctx.lineTo(p.x+3,p.y);ctx.moveTo(p.x,p.y-3);ctx.lineTo(p.x,p.y+3);ctx.stroke();}
-        else{ctx.font='bold 14px monospace';ctx.fillText(p.ty===5?'?':'!',p.x,p.y+12);}
-      });
-    }
-    if(state.listening||nowTs<localWakeUntil){
-      ctx.fillStyle='#4cc2a1';ctx.beginPath();ctx.arc(7,7,2+Math.sin(nowTs*0.012)*1.1,0,Math.PI*2);ctx.fill();
-    }
-    if(subO.on){
-      if(nowTs-subO.t0>4200){subO.t0=nowTs;subO.page++;if(subO.page*2>=subO.lines.length){subO.on=false;document.getElementById('sub-ln').textContent='';}}
-      if(subO.on){
-        ctx.fillStyle=FG;ctx.font='bold 6.8px ui-monospace,monospace';ctx.textBaseline='top';
-        for(let l=0;l<2&&subO.page*2+l<subO.lines.length;l++){
-          const ln=subO.lines[subO.page*2+l],lx=Math.max(0,(128-ln.length*5.6)/2);
-          ctx.fillText(ln,lx,46+l*9);
-        }
-        if((subO.page+1)*2<subO.lines.length)ctx.fillRect(125,61,2,2);
-      }
-    }
-    ctx.restore();
-  }
-  function loop(ts){
-    if(curTab==='panou'&&!document.hidden){
-      if(!last)last=ts;acc+=ts-last;last=ts;if(acc>250)acc=250;
-      const dmM=state.busy?'think':(POSES[state.mood]?state.mood:'neutral');
-      if(dmM!==m){m=dmM;sq=-1;pt=[];tear=t;act=t;if(m==='happy')lg=20;}
-      while(acc>=ST){acc-=ST;t+=ST;step();}
-      render(ts);
-    }else{last=0;}
-    requestAnimationFrame(loop);
-  }
-  requestAnimationFrame(loop);
-})();
 
-poll();setInterval(poll,1500);
-loadCfg();
-fillModelSelects();
-setTimeout(()=>loadModels(false),450);
+/* poll */
+let polling=false;
+async function poll(){
+if(polling)return;polling=true;
+try{
+if(S.live){
+const r=await api("/api/status");
+if(!r.ok)throw new Error("HTTP "+r.status);
+S.st=await r.json();
+}else S.st=demoStatus();
+renderStatus(S.st);
+}catch(e){
+if(S.live){S.live=false;setPill("off");log("net","Conexiune pierdută — trec pe DEMO","err");
+toast("Offline",e.message+" · consolă în mod demo.","err");
+setTimeout(()=>{if(!S.live)setPill("demo");},2400);}
+}finally{polling=false;}
+}
+
+/* navigație */
+function go(id){const el=$(id);if(el)window.scrollTo({top:el.offsetTop-78,behavior:"smooth"});}
+function closeMob(){$("mob").classList.remove("on");}
+const SEC=["console","vision","brain","pins","audit"];
+function spy(){
+let cur=SEC[0];
+for(const id of SEC){const el=$(id);if(el&&el.getBoundingClientRect().top<=140)cur=id;}
+if(document.body.dataset.sec!==cur){
+document.body.dataset.sec=cur;
+document.querySelectorAll("[data-s]").forEach(a=>a.classList.toggle("on",a.dataset.s===cur));
+}
+}
+window.addEventListener("scroll",spy,{passive:true});
+document.addEventListener("click",e=>{
+if(!e.target.closest("#conn")&&!e.target.closest("#pill"))$("conn").classList.remove("on");
+});
+document.addEventListener("keydown",e=>{
+if(/input|select|textarea/i.test(e.target.tagName))return;
+const k=e.key.toLowerCase();
+if(k==="l"){e.preventDefault();listen();}
+else if(k==="g"){opt.grid=!opt.grid;syncToggles();saveOptics();}
+else if(k==="r"){randomize();}
+else if(k==="/"){e.preventDefault();$("askIn").focus();}
+});
+
+/* boot */
+(function boot(){
+const hosted=location.protocol==="http:"||location.protocol==="https:";
+let saved=null;try{saved=localStorage.getItem("deskbot.base");}catch(e){}
+S.base=saved!==null?saved:(hosted?"":"http://deskbot.local");
+$("baseUrl").value=S.base;
+syncRanges();syncToggles();syncSw();syncProv();fillSelects();
+S.cfg=Object.assign({},DEMO_CFG);fillPins(S.cfg);
+sizeCanvas();setPill("demo");
+
+const flashBar=$("flashBar");
+if(flashBar){
+flashBar.innerHTML=
+'<i style="width:18.75%;background:#4dc994">ota_0 3 MB</i>'+
+'<i style="width:18.75%;background:#5b9bd9">ota_1 3 MB</i>'+
+'<i style="width:25%;background:#9b7bff">model 4 MB</i>'+
+'<i style="width:6.25%;background:#e0b567">1 MB</i>'+
+'<i style="flex:1;background:transparent;color:var(--tx-3)">liber ~4.7 MB</i>';
+}
+const flashLegend=$("flashLegend");
+if(flashLegend){
+flashLegend.innerHTML=
+'<span><s style="background:#6b7b8c"></s>nvs 24 KB</span>'+
+'<span><s style="background:#93aeb8"></s>phy_init 4 KB</span>'+
+'<span><s style="background:#4dc994"></s>ota_0 3 MB</span>'+
+'<span><s style="background:#5b9bd9"></s>ota_1 3 MB</span>'+
+'<span><s style="background:#9b7bff"></s>model 4 MB (WakeNet)</span>'+
+'<span><s style="background:#e0b567"></s>storage 1 MB</span>';
+}
+const fm=$("flashMeta");
+if(fm)fm.textContent="10.99 MB alocat · 5.01 MB liber";
+
+const robotCard=document.querySelector("#console .rail .card:last-child .kv");
+if(robotCard){
+const kvi=document.createElement("div");
+kvi.className="kvi";
+kvi.innerHTML='<u>Comportament</u><b id="kBehavior">—</b>';
+robotCard.appendChild(kvi);
+}
+
+const auditGrid=document.querySelector("#audit .audit");
+if(auditGrid){
+const otaCard=document.createElement("div");
+otaCard.className="card";
+otaCard.style.gridColumn="1/-1";
+otaCard.innerHTML=
+'<div class="ch"><h3>OTA · actualizare firmware</h3><span class="meta" id="otaStatus">—</span></div>'+
+'<p class="meta" style="margin:0 0 12px">Upload fișier <code>.bin</code> (merged sau app image). Scris în slotul inactiv (<code>ota_0</code> / <code>ota_1</code>) cu rollback automat dacă noul firmware nu pornește.</p>'+
+'<div class="compose">'+
+'<input type="password" id="otaToken" placeholder="X-OTA-Token (cfg.token din NVS)" autocomplete="new-password" style="flex:1">'+
+'<input type="file" id="otaFile" accept=".bin,application/octet-stream" style="flex:2">'+
+'<button class="btn pri" id="otaBtn" onclick="doOta()" style="min-width:140px">Trimite OTA</button>'+
+'</div>'+
+'<div class="bar" style="margin-top:12px"><i id="otaBar" style="width:0%;background:linear-gradient(90deg,var(--ok),var(--ok-hi))"></i></div>'+
+'<p class="meta" id="otaInfo" style="margin:8px 0 0">Status curent: <span id="otaPending">—</span></p>';
+auditGrid.insertBefore(otaCard,auditGrid.children[auditGrid.children.length-1]);
+}
+
+log("sys","Consolă pornită · motor OLED portat din eyes.h");
+log("sys","Fără difuzor: feedback exclusiv vizual");
+poll();setInterval(()=>{if(!document.hidden)poll();},1300);
+setInterval(()=>{if(!document.hidden&&!S.live&&S.st)drawHeat(S.st);},700);
+requestAnimationFrame(loop);
+spy();
+if(hosted||saved!==null)setTimeout(connect,350);
+setTimeout(()=>{if(!S.live)toast("Mod demo","Conectează robotul din pastila DEMO pentru telemetrie reală.","warn");},1200);
+setTimeout(()=>loadModels(false),900);
+})();
 </script>
 </body>
 </html>
+
 )DESKBOT_HTML";
 
 static esp_err_t onRoot(httpd_req_t *r) {
   httpd_resp_set_type(r, "text/html; charset=utf-8");
   httpd_resp_set_hdr(r, "Cache-Control", "no-store");
+  httpd_resp_set_hdr(r, "Access-Control-Allow-Origin", "*");
   return sendChunkedFlash(r, INDEX_HTML, sizeof(INDEX_HTML) - 1);
 }
 
@@ -1459,6 +2081,26 @@ static esp_err_t onStatus(httpd_req_t *r) {
   j += "\"reset_reason\":" + std::to_string(st.reset_reason) + ",";
   j += "\"last_stage\":\"" + jsonEsc(st.last_stage) + "\",";
   j += "\"uptime_s\":" + std::to_string(st.uptime_s) + ",";
+  {
+    char cam_state_s[16] = "ok";
+    strncpy(cam_state_s, thermal_state_name(thermal_state()), sizeof(cam_state_s) - 1);
+    cam_state_s[sizeof(cam_state_s) - 1] = '\0';
+    float soc_c = thermal_soc_celsius();
+    uint32_t cam_active_ms = thermal_cam_active_ms_recent();
+    const char *beh_s = behavior_state_name(behavior_state());
+    bool ota_pend = ota_pending_verify();
+    char tbuf[192];
+    if (std::isfinite(soc_c)) {
+      snprintf(tbuf, sizeof(tbuf),
+               "\"cam_state\":\"%s\",\"soc_temp_c\":%.2f,\"cam_active_ms_60s\":%lu,\"behavior\":\"%s\",\"ota_pending\":%s,",
+               cam_state_s, (double)soc_c, (unsigned long)cam_active_ms, beh_s, ota_pend ? "true" : "false");
+    } else {
+      snprintf(tbuf, sizeof(tbuf),
+               "\"cam_state\":\"%s\",\"soc_temp_c\":null,\"cam_active_ms_60s\":%lu,\"behavior\":\"%s\",\"ota_pending\":%s,",
+               cam_state_s, (unsigned long)cam_active_ms, beh_s, ota_pend ? "true" : "false");
+    }
+    j += tbuf;
+  }
   j += "\"license\":\"" DESKBOT_LICENSE "\"";
   j += "}";
   httpd_resp_set_type(r, "application/json; charset=utf-8");
@@ -1639,6 +2281,110 @@ static esp_err_t onReboot(httpd_req_t *r) {
   return ESP_OK;
 }
 
+static esp_err_t thermal_handler(httpd_req_t *req) {
+  char buf[160];
+  float soc_c = thermal_soc_celsius();
+  if (std::isfinite(soc_c)) {
+    snprintf(buf, sizeof(buf),
+             "{\"state\":\"%s\",\"soc_c\":%.2f,\"active_ms_60s\":%lu}",
+             thermal_state_name(thermal_state()),
+             (double)soc_c,
+             (unsigned long)thermal_cam_active_ms_recent());
+  } else {
+    snprintf(buf, sizeof(buf),
+             "{\"state\":\"%s\",\"soc_c\":null,\"active_ms_60s\":%lu}",
+             thermal_state_name(thermal_state()),
+             (unsigned long)thermal_cam_active_ms_recent());
+  }
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+  return httpd_resp_sendstr(req, buf);
+}
+
+static std::atomic<bool> s_ota_in_progress{false};
+
+static esp_err_t send_status(httpd_req_t *req, const char *code, const char *msg) {
+  httpd_resp_set_status(req, code);
+  httpd_resp_set_type(req, "text/plain");
+  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+  httpd_resp_send(req, msg, HTTPD_RESP_USE_STRLEN);
+  return ESP_OK;
+}
+
+static esp_err_t ota_handler(httpd_req_t *req) {
+  bool expected = false;
+  if (!s_ota_in_progress.compare_exchange_strong(expected, true)) {
+    return send_status(req, "409 Conflict", "OTA already in progress");
+  }
+  const size_t CHUNK = 4096;
+  esp_err_t    result   = ESP_FAIL;
+  const char  *err_msg  = NULL;
+  void        *handle   = NULL;
+  uint8_t     *buf      = NULL;
+  char         tok[96]  = {0};
+  deskbot_cfg_t cfg     = {};
+  size_t       clen     = 0;
+  size_t       received = 0;
+
+  if (httpd_req_get_hdr_value_str(req, "X-OTA-Token", tok, sizeof(tok)) != ESP_OK) {
+    err_msg = "missing token";
+    goto cleanup;
+  }
+  config_load(&cfg);
+  if (strcmp(tok, cfg.token) != 0) {
+    err_msg = "bad token";
+    goto cleanup;
+  }
+  if (req->content_len <= 0 || (size_t)req->content_len > (size_t)4 * 1024 * 1024) {
+    err_msg = "bad content length";
+    goto cleanup;
+  }
+  clen = (size_t)req->content_len;
+  if (ota_begin(clen, &handle) != ESP_OK) {
+    err_msg = "ota_begin failed";
+    handle = NULL;
+    goto cleanup;
+  }
+  buf = (uint8_t *)heap_caps_malloc(CHUNK, MALLOC_CAP_SPIRAM);
+  if (!buf) {
+    err_msg = "no PSRAM";
+    goto cleanup;
+  }
+  while (received < clen) {
+    vTaskDelay(1);
+    size_t to_read = (clen - received) < CHUNK ? (clen - received) : CHUNK;
+    int r = httpd_req_recv(req, (char *)buf, to_read);
+    if (r <= 0) { err_msg = "recv failed"; goto cleanup; }
+    if (ota_write(handle, buf, (size_t)r) != ESP_OK) {
+      err_msg = "write failed";
+      goto cleanup;
+    }
+    received += (size_t)r;
+  }
+  if (ota_finish(handle) != ESP_OK) {
+    handle = NULL;
+    err_msg = "finish failed";
+    goto cleanup;
+  }
+  handle = NULL;
+  result = ESP_OK;
+
+cleanup:
+  if (handle) ota_abort(handle);
+  if (buf)    heap_caps_free(buf);
+  s_ota_in_progress.store(false);
+  if (result == ESP_OK) {
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    httpd_resp_sendstr(req, "{\"ok\":true,\"rebooting\":true}");
+    vTaskDelay(pdMS_TO_TICKS(500));
+    esp_restart();
+    return ESP_OK;
+  }
+  return send_status(req, "500 Internal Server Error",
+                     err_msg ? err_msg : "OTA failed");
+}
+
 static void reg(const char *uri, httpd_method_t method, esp_err_t (*handler)(httpd_req_t *)) {
   httpd_uri_t u = {};
   u.uri = uri;
@@ -1652,7 +2398,7 @@ bool webserver_start(const deskbot_web_hooks_t *hooks) {
   if (hooks) gHooks = *hooks;
   httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
   hc.server_port = 80;
-  hc.max_uri_handlers = 24;
+  hc.max_uri_handlers = 28;
   hc.stack_size = 10240;
   hc.lru_purge_enable = true;
   hc.uri_match_fn = httpd_uri_match_wildcard;
@@ -1678,6 +2424,8 @@ bool webserver_start(const deskbot_web_hooks_t *hooks) {
   reg("/api/cam-flip", HTTP_GET, onCamFlipGet);
   reg("/api/cam-flip", HTTP_POST, onCamFlipPost);
   reg("/api/cam-mode", HTTP_POST, onCamModePost);
+  reg("/api/thermal", HTTP_GET, thermal_handler);
+  reg("/api/ota", HTTP_POST, ota_handler);
   reg("/api/reboot", HTTP_POST, onReboot);
   reg("/api/*", HTTP_OPTIONS, onOptions);
 

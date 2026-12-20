@@ -6,10 +6,207 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "cJSON.h"
+#include "overlay.h"
+#include "behavior.h"
+#include "thermal.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include <esp_system.h>
+#include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include <algorithm>
 #include <vector>
+
+static const char *MOOD_TAGS[15] = {
+    "neutral","happy","sad","think","angry","sleepy","love","surprised","wink",
+    "cool","dizzy","shy","excited","party","cyber"
+};
+
+static uint8_t mood_id_from_tag(const std::string &tag) {
+    for (uint8_t i = 0; i < 15; i++) {
+        if (tag == MOOD_TAGS[i]) return i;
+    }
+    return 0;
+}
+
+static uint8_t extract_reply_mood_and_text(const std::string &raw, std::string &out_text) {
+    std::string t = raw;
+    trim_str(t);
+    uint8_t mid = 0;
+    if (!t.empty() && t[0] == '[') {
+        size_t e = t.find(']');
+        if (e != std::string::npos && e > 1 && e < 14) {
+            std::string tag = norm_text(t.substr(1, e - 1));
+            mid = mood_id_from_tag(tag);
+            t = t.substr(e + 1);
+            trim_str(t);
+        }
+    }
+    out_text = t;
+    return mid;
+}
+
+typedef enum { LOCAL_NOT_FOUND = 0, LOCAL_HANDLED, LOCAL_NEED_VISION } local_result_t;
+
+typedef enum {
+    ACT_NONE = 0, ACT_BLINK, ACT_ATTENTION, ACT_PAUSE, ACT_NIGHT,
+    ACT_RESET_WIFI, ACT_SHOW_IP, ACT_TEMP, ACT_VISION,
+} local_action_t;
+
+typedef struct {
+    const char *text;
+    uint8_t     mood;
+    local_action_t action;
+    uint32_t    param;
+} local_reply_t;
+
+static void lower_copy(char *dst, size_t cap, const char *src) {
+    size_t i = 0;
+    for (; src[i] && i + 1 < cap; i++) {
+        char c = src[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        dst[i] = c;
+    }
+    dst[i] = '\0';
+}
+
+static local_result_t try_local_command(const char *msg, local_reply_t *out) {
+    char lower[96];
+    std::string folded = norm_text(msg ? msg : "");
+    lower_copy(lower, sizeof(lower), folded.c_str());
+
+    if (strstr(lower, "ce vezi")) {
+        out->text = "Ma uit..."; out->mood = 3;
+        out->action = ACT_VISION; out->param = VISION_SEE;
+        return LOCAL_NEED_VISION;
+    }
+    if (strstr(lower, "citeste asta")) {
+        out->text = "Citesc..."; out->mood = 3;
+        out->action = ACT_VISION; out->param = VISION_READ;
+        return LOCAL_NEED_VISION;
+    }
+    if (strstr(lower, "numara persoane")) {
+        out->text = "Numar..."; out->mood = 3;
+        out->action = ACT_VISION; out->param = VISION_COUNT;
+        return LOCAL_NEED_VISION;
+    }
+    if (strstr(lower, "verifica piesa")) {
+        out->text = "Verific..."; out->mood = 3;
+        out->action = ACT_VISION; out->param = VISION_DEFECT;
+        return LOCAL_NEED_VISION;
+    }
+    if (strstr(lower, "ce faci")) {
+        out->text = "Ma uit in jur si invat."; out->mood = 3;
+        out->action = ACT_NONE; return LOCAL_HANDLED;
+    }
+    if (strstr(lower, "clipeste") || strstr(lower, "clipit")) {
+        out->text = "Clipesc."; out->mood = 1;
+        out->action = ACT_BLINK; return LOCAL_HANDLED;
+    }
+    if (strstr(lower, "uita te") || strstr(lower, "uito te") ||
+        strstr(lower, "priveste ma")) {
+        out->text = "Te privesc."; out->mood = 0;
+        out->action = ACT_ATTENTION; return LOCAL_HANDLED;
+    }
+    if (strstr(lower, "fa o pauza") || strstr(lower, "odihneste te")) {
+        out->text = "Pauza scurta..."; out->mood = 5;
+        out->action = ACT_PAUSE; out->param = 30; return LOCAL_HANDLED;
+    }
+    if (strstr(lower, "mod noapte")) {
+        out->text = "Noapte buna."; out->mood = 6;
+        out->action = ACT_NIGHT; return LOCAL_HANDLED;
+    }
+    if (strstr(lower, "reset wifi") || strstr(lower, "sterge wifi") ||
+        strstr(lower, "sterge datele wifi")) {
+        out->text = "Sterg datele WiFi si repornesc."; out->mood = 7;
+        out->action = ACT_RESET_WIFI; return LOCAL_HANDLED;
+    }
+    if (strstr(lower, "temperatura")) {
+        out->text = NULL; out->mood = 3;
+        out->action = ACT_TEMP; return LOCAL_HANDLED;
+    }
+    if (strstr(lower, "cine esti") || strstr(lower, "ce esti")) {
+        out->text = "Sunt Deskbot. Am ochi mari, dar nu am glas."; out->mood = 0;
+        out->action = ACT_NONE; return LOCAL_HANDLED;
+    }
+    if (strstr(lower, "care e ip") || strstr(lower, "ce ip am")) {
+        out->text = NULL; out->mood = 0;
+        out->action = ACT_SHOW_IP; return LOCAL_HANDLED;
+    }
+    return LOCAL_NOT_FOUND;
+}
+
+static const char *VISION_PROMPTS[4] = {
+    [VISION_SEE]    = "Descrie ce se vede in imagine in romana, in 1-2 propozitii scurte. "
+                      "Daca e o piesa electronica, rezistor sau cip, zi ce este si citeste inscriptiile. "
+                      "Incepe cu [happy] [neutral] [think] sau [sad].",
+    [VISION_READ]   = "Citeste exact textul din imagine si spune-l pe scurt. "
+                      "Daca nu e niciun text, spune asta. "
+                      "Incepe cu [happy] [neutral] [think] sau [sad].",
+    [VISION_DEFECT] = "Analizeaza ca un tehnician: lipituri reci, componente lipsa, arsuri, condensatori umflati. "
+                      "2 propozitii. Incepe cu [happy] [neutral] [think] sau [sad].",
+    [VISION_COUNT]  = "Numara persoanele din imagine. Raspunde doar cu numarul si eventual genul. "
+                      "Incepe cu [happy] [neutral] [think] sau [sad].",
+};
+
+const char *ai_vision_prompt(vision_mode_t mode) {
+    int idx = (int)mode;
+    if (idx < 0 || idx > 3) idx = 0;
+    return VISION_PROMPTS[idx];
+}
+
+bool ai_dispatch_local(const char *msg, char *out_text, size_t out_cap, uint8_t *out_mood, bool *need_vision, vision_mode_t *vision_mode) {
+    local_reply_t lr = {};
+    local_result_t res = try_local_command(msg ? msg : "", &lr);
+    if (res == LOCAL_NOT_FOUND) return false;
+
+    if (res == LOCAL_NEED_VISION) {
+        overlay_push(OVL_LOW, 2000, lr.text, lr.mood);
+        if (out_text && out_cap > 0) snprintf(out_text, out_cap, "%s", lr.text ? lr.text : "");
+        if (out_mood) *out_mood = lr.mood;
+        if (need_vision) *need_vision = true;
+        if (vision_mode) *vision_mode = (vision_mode_t)lr.param;
+        return true;
+    }
+
+    char text_buf[96];
+    if (lr.action == ACT_TEMP) {
+        snprintf(text_buf, sizeof(text_buf), "SoC: %.1f C, cam %lu ms/60s",
+                 thermal_soc_celsius(),
+                 (unsigned long)thermal_cam_active_ms_recent());
+    } else if (lr.action == ACT_SHOW_IP) {
+        char ipbuf[24] = {0};
+        net_ip(ipbuf, sizeof(ipbuf));
+        snprintf(text_buf, sizeof(text_buf), "IP: %s", ipbuf);
+    } else {
+        snprintf(text_buf, sizeof(text_buf), "%s", lr.text ? lr.text : "");
+    }
+    overlay_prio_t prio = (lr.action == ACT_SHOW_IP) ? OVL_HIGH : OVL_LOW;
+    uint32_t ttl        = (lr.action == ACT_SHOW_IP) ? 5000 : 4000;
+    overlay_push(prio, ttl, text_buf, lr.mood);
+
+    bool state_handled = false;
+    switch (lr.action) {
+        case ACT_ATTENTION:  behavior_trigger_attention(0, 0); state_handled = true; break;
+        case ACT_PAUSE:      behavior_pause(lr.param ? lr.param : 30); state_handled = true; break;
+        case ACT_NIGHT:      behavior_pause(3600); state_handled = true; break;
+        case ACT_RESET_WIFI:
+            config_erase_key("ssid");
+            config_erase_key("pass");
+            vTaskDelay(pdMS_TO_TICKS(300));
+            esp_restart();
+            state_handled = true;
+            break;
+        default: break;
+    }
+    if (!state_handled) behavior_on_mood(lr.mood);
+
+    if (out_text && out_cap > 0) snprintf(out_text, out_cap, "%s", text_buf);
+    if (out_mood) *out_mood = lr.mood;
+    if (need_vision) *need_vision = false;
+    return true;
+}
 
 static const char *TAG = "ai";
 static int cSTT = 0, cChat = 0, cVision = 0, cBackup = 0;
@@ -391,6 +588,13 @@ bool ai_chat(const deskbot_cfg_t *c, const std::string &user, std::string &reply
   hist.push_back({"user", user});
   hist.push_back({"assistant", reply});
   if (hist.size() > 6) hist.erase(hist.begin(), hist.begin() + 2);
+  {
+    std::string parsed_text;
+    uint8_t parsed_mood = extract_reply_mood_and_text(reply, parsed_text);
+    overlay_clear_low();
+    overlay_push(OVL_LOW, 4000, parsed_text.c_str(), parsed_mood);
+    behavior_on_mood(parsed_mood);
+  }
   return true;
 }
 
@@ -445,6 +649,13 @@ bool ai_vision(const deskbot_cfg_t *c, const uint8_t *jpg, size_t len, const std
 
   cJSON_Delete(msgs);
   if (!ok) { err = codeMsg(code, src); return false; }
+  {
+    std::string parsed_text;
+    uint8_t parsed_mood = extract_reply_mood_and_text(reply, parsed_text);
+    overlay_clear_low();
+    overlay_push(OVL_LOW, 4000, parsed_text.c_str(), parsed_mood);
+    behavior_on_mood(parsed_mood);
+  }
   return true;
 }
 

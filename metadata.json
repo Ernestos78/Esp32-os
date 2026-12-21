@@ -1,0 +1,6 @@
+{
+  "name": "Deskbot Studio",
+  "description": "Studio interactiv, simulator OLED cu ochi expresivi, configurator pini ESP32-S3, audit și pachet complet ESP-IDF pentru Deskbot.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

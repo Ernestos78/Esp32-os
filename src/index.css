@@ -1,0 +1,66 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-canvas: #0e1114;
+  --color-surface: #15191e;
+  --color-surface-elevated: #1b2026;
+  --color-border-subtle: #262c33;
+  --color-border-strong: #343d47;
+  --color-accent: #4cc2a1;
+  --color-accent-dim: #122923;
+  --color-accent-ink: #06201a;
+  --color-fg: #eceff3;
+  --color-fg-muted: #94a0ad;
+  --color-oled: #000000;
+  --color-oled-eye: #e8f4ff;
+  --color-danger: #e06c75;
+  --color-warn: #d99b38;
+}
+
+@layer base {
+  html {
+    background-color: #0e1114;
+    color: #eceff3;
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom subtle scrollbars for code inspector */
+.code-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.code-scroll::-webkit-scrollbar-track {
+  background: #0e1114;
+}
+
+.code-scroll::-webkit-scrollbar-thumb {
+  background: #2b333c;
+  border-radius: 9999px;
+}
+
+.code-scroll::-webkit-scrollbar-thumb:hover {
+  background: #3d4754;
+}
+
+/* Subtle OLED scanline effect when pixel-grid mode is enabled */
+.oled-grid-overlay {
+  background-image:
+    linear-gradient(to right, rgba(0, 0, 0, 0.16) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(0, 0, 0, 0.16) 1px, transparent 1px);
+  background-size: 4px 4px;
+}

@@ -1,0 +1,39 @@
+# ESP-IDF build artifacts
+build/
+sdkconfig
+sdkconfig.old
+partitions.bin
+merged.bin
+*.bin
+*.elf
+*.map
+*.hex
+*.uf2
+.flasher_args.json
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+serial_monitor.txt
+
+# Python
+__pycache__/
+*.pyc
+settings.json
+snaps/
+models.json
+
+# Artifacts
+dist-bin/
+*.zip
+pkg/

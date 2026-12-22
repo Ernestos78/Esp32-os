@@ -171,6 +171,29 @@ Dimensiuni raportate de `idf.py size`:
 | Flash Data | 411 072 |
 | **Total imagine** | **1 788 120** (~1,7 MiB, încape lejer în cele două sloturi OTA de 3 MiB) |
 
+## Runda 3 — releases automate și o singură sursă de adevăr
+
+- **Șters `deskbot/phone/`** (ultima rămășiță a copiei vechi). Repo-ul are acum o
+  singură sursă de adevăr: `firmware/idf` + `phone/`. Guard-ul din CI verifică
+  absența completă a folderului `deskbot/`, iar `README.md`, `AGENTS.md`, `PATCHES.md`,
+  `HANDOFF_NEMOTRON.md` și `tools/CHECK.md` au fost actualizate să folosească noile căi.
+- **Artifact pe fiecare build verde** (`Actions → run → Artifacts →
+  deskbot-esp32s3-idf`, păstrat 90 de zile) cu `deskbot-merged.bin`, `firmware.bin`
+  (alias al aplicației), `bootloader.bin`, `partition-table.bin`, `flash_args`,
+  `srmodels.bin` (dacă există) și `SHA256SUMS`.
+- **Release automat pe tag `v*`**: jobul `release` (permisiuni `contents: write`)
+  descarcă artifactul, generează notele din commit-uri și atașează binarele. Fluxul
+  complet: `git tag v1.0.0 && git push origin v1.0.0`.
+- **Instrucțiuni de scriere** în `README.md`: binar combinat la `0x0`, imagini separate
+  (`0x0` bootloader / `0x8000` partition-table / `0x20000` firmware), ESP Web Flasher
+  din browser, verificare `sha256sum -c SHA256SUMS`, intrare în modul download cu BOOT.
+- **Tabela de partiții din README era greșită** (vorbea de o partiție `factory` la
+  `0x10000`, fără `otadata`/`ota_1`). Acum e generată din `partitions.csv`, iar testul
+  `docs: partitions.csv matches the README table` eșuează dacă offset-urile sau numele
+  diverg (7 partiții verificate).
+- `tools/CHECK.md` rescris: trimite la `bash tests/run.sh` și la flag-urile reale de
+  compilare, în loc de comenzile vechi cu `deskbot/firmware`.
+
 ## Limite cunoscute
 
 - **Nu s-a putut compila cu ESP-IDF și nici rula pe placă** în acest mediu (fără

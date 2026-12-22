@@ -1,9 +1,32 @@
-# Verificari pe PC (fara ESP-IDF)
+# Verificări pe PC (fără ESP-IDF)
+
+Sursa de adevăr pentru verificări locale este scriptul de teste:
+
 ```bash
-# 1) sintaxa cu antete ESP-IDF inlocuite (din radacina proiectului, dupa ce copiezi patch-ul peste el)
-cd deskbot/firmware/idf/main && for f in main.cpp ai.cpp webserver.cpp; do g++ -std=c++17 -fsyntax-only -Wall -Wextra -I ../../../../tools/idf_stubs -I . $f; done
-# 2) animatiile: compileaza si ruleaza toate cele 19 (scrie cadre in frames.bin), apoi previzualizare
-g++ -O1 -std=c++11 -Wall -Wextra -fsanitize=address,undefined -I deskbot/firmware/idf/main -o test_anim tools/test_anim.cpp && ./test_anim frames.bin
-python3 tools/make_preview.py frames.bin     # -> preview/anim_pack.gif + anim_sheet.png (are nevoie de numpy + Pillow)
+bash tests/run.sh        # sintaxă + teste unitare + panou + documentație (419 verificări)
 ```
-Stub-urile acopera `main.cpp`, `ai.cpp` si `webserver.cpp` (scrise din cunoasterea API-ului ESP-IDF, nu din antetele reale, deci prind erori de sintaxa/tipuri, nu diferente de versiune). `audio.c` (driver I2S + esp-sr) si compilarea/linkarea reala se fac doar cu ESP-IDF in CI.
+
+Ce face, pe scurt:
+
+1. **Sintaxă** — fiecare `*.c` / `*.cpp` din `firmware/idf/main` se compilează cu
+   `-Wall -Wextra` și `-fno-exceptions -fno-rtti` (flag-urile reale ale ESP-IDF), cu
+   antetele ESP-IDF înlocuite de `tools/idf_stubs` + `tests/stubs`.
+2. **Unitare** — `test_mem`, `test_ease`, `test_dsp`, `test_power`, `test_hud`,
+   `test_motion`, `test_telemetry` plus testele de logică (`test_logic`,
+   `test_overlay`, `test_thermal`, `test_thermal_nosensor`, `test_cam`).
+3. **Panou** — `webserver.cpp` trebuie să conțină exact `index.html`, JS-ul trece
+   `node --check` și panoul nu are voie să încarce nimic din exterior.
+4. **Documentație** — fiecare rută `reg("/...")` și fiecare partiție din
+   `partitions.csv` trebuie să apară în `README.md`.
+
+Animatiile (opțional, cere numpy + Pillow):
+
+```bash
+g++ -O1 -std=c++17 -fsanitize=address,undefined -I firmware/idf/main \
+    -o /tmp/test_anim tools/test_anim.cpp && /tmp/test_anim /tmp/frames.bin
+python3 tools/make_preview.py /tmp/frames.bin   # preview/anim_pack.gif + anim_sheet.png
+```
+
+Stub-urile sunt scrise din cunoașterea API-ului ESP-IDF, nu din antetele reale, deci
+prind erori de sintaxă/tipuri, nu diferențe de versiune. Compilarea și linkarea reală
+se fac în CI (jobul `build-idf`, `espressif/idf:v5.4.3`) pe fiecare PR.

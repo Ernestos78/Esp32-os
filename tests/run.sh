@@ -111,6 +111,25 @@ print("OK: %d routes documented" % (len(routes) - 1))
 PY
 then :; else FAILED=1; fi
 
+step "docs: partitions.csv matches the README table"
+if python3 - "$FW" <<'PY'
+import sys
+rows = []
+for line in open(sys.argv[1] + '/../partitions.csv', encoding='utf-8'):
+    line = line.strip()
+    if not line or line.startswith('#'):
+        continue
+    f = [x.strip() for x in line.split(',')]
+    rows.append((f[0], f[3]))
+readme = open('../README.md', encoding='utf-8').read()
+missing = [(n, o) for n, o in rows if ('| `%s`' % n) not in readme or ('`%s`' % o) not in readme]
+if missing:
+    print("FAIL: partitions missing/stale in README:", missing)
+    sys.exit(1)
+print("OK: %d partitions documented with the right offsets" % len(rows))
+PY
+then :; else FAILED=1; fi
+
 step "panel: stays 100% offline (no external resources)"
 if python3 - "$FW" <<'PY'
 import re, sys

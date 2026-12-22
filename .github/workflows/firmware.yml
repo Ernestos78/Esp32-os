@@ -3,6 +3,8 @@ name: firmware
 on:
   push:
     branches: [main, master, develop]
+    # Un tag `v*` produce release cu binarele atașate (vezi jobul `release`).
+    tags: ['v*']
   # PR-urile rulează tot: structura, testele de host și build-ul ESP-IDF real,
   # ca să vedem în Actions dacă firmware-ul încă compilează și linkează curat.
   pull_request:
@@ -74,11 +76,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ -d deskbot/firmware ]; then
-            echo "::error::deskbot/firmware is a legacy duplicate - keep firmware/idf only"
+          if [ -e deskbot ]; then
+            echo "::error::deskbot/ is a legacy duplicate - keep firmware/idf and phone/ only"
             exit 1
           fi
-          echo "Single firmware tree: firmware/idf"
+          echo "Single source of truth: firmware/idf + phone/ (no deskbot/)"
 
       - name: Verify partition table
         shell: bash
@@ -188,17 +190,64 @@ jobs:
              partition_table/partition-table.bin \
              flash_args \
              "$GITHUB_WORKSPACE/dist-bin/"
+          # The app image is the same file under both names: `firmware.bin` is what
+          # the README and ESP Web Flasher instructions refer to.
+          cp deskbot.bin "$GITHUB_WORKSPACE/dist-bin/firmware.bin"
           if [ -f srmodels/srmodels.bin ]; then
             cp srmodels/srmodels.bin "$GITHUB_WORKSPACE/dist-bin/"
           fi
-          ls -lh "$GITHUB_WORKSPACE/dist-bin"
+          cd "$GITHUB_WORKSPACE/dist-bin"
+          sha256sum * > SHA256SUMS
+          ls -lh .
 
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4
         with:
           name: deskbot-esp32s3-idf
           path: dist-bin/
-          retention-days: 30
+          retention-days: 90
+          if-no-files-found: error
+
+  # Publicare automată: doar pe tag `v*`, după ce build-ul și testele au trecut.
+  release:
+    needs: [verify-structure, host-tests, build-idf]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download firmware artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: deskbot-esp32s3-idf
+          path: dist-bin
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Deskbot ${{ github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: dist-bin/*
+          body: |
+            Firmware ESP32-S3 (N16R8) pentru ${{ github.ref_name }}.
+
+            ### Scriere rapidă (binar combinat, adresa 0x0)
+            ```bash
+            esptool.py --chip esp32s3 --port /dev/ttyACM0 write_flash 0x0 deskbot-merged.bin
+            ```
+            sau, din browser: <https://espressif.github.io/esptool-js/> — alegi
+            `deskbot-merged.bin` la offset `0x0`.
+
+            ### Scriere pe bucăți (dacă preferi imaginile separate)
+            ```bash
+            esptool.py --chip esp32s3 --port /dev/ttyACM0 write_flash \
+              0x0 bootloader.bin 0x8000 partition-table.bin 0x20000 firmware.bin
+            ```
+            Verifică descărcarea cu `sha256sum -c SHA256SUMS`.
+
+            Tine apăsat **BOOT** în timp ce conectezi USB dacă placa nu intră singură
+            în modul download.
 
   package-source:
     needs: [verify-structure, build-idf]

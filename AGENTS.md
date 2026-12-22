@@ -56,8 +56,12 @@ CI (`.github/workflows/firmware.yml`) rulează `tests/run.sh` în jobul `host-te
 - Panoul: **fără resurse externe** (fără CDN de fonturi). `tests/run.sh` eșuează dacă
   apare un `src=`/`href=`/`@import` către `http(s)://`. Previzualizarea trebuie să
   reproducă `eyes.h` + `hud.h` (același `dt`, aceleași praguri).
-- O singură arborescență de firmware: `firmware/idf`. Nu recrea `deskbot/firmware`
-  (CI eșuează) și nu adăuga un al doilea workflow; cel activ e `.github/workflows/firmware.yml`.
+- O singură sursă de adevăr: `firmware/idf` + `phone/`. Folderul `deskbot/` a fost
+  șters complet (era o copie veche); CI eșuează dacă reapare, și nu adăuga un al
+  doilea workflow - cel activ e `.github/workflows/firmware.yml`.
+- Release: un tag `v*` publică automat binarele (`deskbot-merged.bin`, `firmware.bin`,
+  `bootloader.bin`, `partition-table.bin`, `SHA256SUMS`) în GitHub Releases; pe orice
+  build verde binarele sunt și artifact. Nu șterge jobul `release`.
 - CI rulează pe `pull_request` **și** build-ul ESP-IDF (`espressif/idf:v5.4.3`, ccache);
   dacă schimbi `main/`, verifică și că `idf.py build` trece în PR.
 - Teste: `bash tests/run.sh` (g++/gcc + node + python3, fără ESP-IDF); ~420 de

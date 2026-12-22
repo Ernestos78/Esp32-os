@@ -62,7 +62,7 @@ jobs:
         run: |
           set -euo pipefail
           PART="firmware/idf/partitions.csv"
-          for p in nvs phy_init ota_0 ota_1 model storage; do
+          for p in nvs otadata phy_init ota_0 ota_1 model storage; do
             if ! grep -q "^${p}," "$PART"; then
               echo "::error file=$PART::Missing partition: $p"
               exit 1

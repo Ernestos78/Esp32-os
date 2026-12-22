@@ -889,9 +889,9 @@ const CAMLBL=["XCLK","SIOD","SIOC","D0","D1","D2","D3","D4","D5","D6","D7","VSYN
 const DEFCAM="15,4,5,11,9,8,10,12,18,17,16,6,7,13";
 const RESETS={0:"Necunoscut",1:"Power-On",2:"Pin extern",3:"Software (esp_restart)",4:"Panic / Crash",
 5:"Interrupt WDT",6:"Task WDT",7:"Watchdog general",8:"Deep Sleep",9:"Brownout",10:"SDIO",11:"USB"};
-const PARTS=[["nvs","data","nvs","0x9000","24 KB"],["phy_init","data","phy","0xF000","4 KB"],
-["ota_0","app","ota_0","0x10000","3 MB"],["ota_1","app","ota_1","0x310000","3 MB"],
-["model","data","spiffs","0x610000","4 MB"],["storage","data","spiffs","0xA10000","1 MB"]];
+const PARTS=[["nvs","data","nvs","0x9000","24 KB"],["otadata","data","ota","0xF000","8 KB"],["phy_init","data","phy","0x11000","4 KB"],
+["ota_0","app","ota_0","0x20000","3 MB"],["ota_1","app","ota_1","0x320000","3 MB"],
+["model","data","spiffs","0x620000","4 MB"],["storage","data","spiffs","0xA20000","1 MB"]];
 const EPS=[["GET /","panou"],["GET /config","configurare"],["POST /save","NVS + reboot"],["GET /license","GPL v3"],
 ["GET /api/status","telemetrie"],["GET /api/config","NVS json"],["GET /api/models","catalog live"],
 ["POST /api/model","provider + modele"],["POST /api/mood","expresie"],["POST /api/say","subtitru"],

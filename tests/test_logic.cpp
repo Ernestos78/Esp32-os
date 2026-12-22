@@ -1,0 +1,92 @@
+// Host tests for pure logic: text helpers, spoken durations, offline intents, OTA auth.
+#include "textutil.h"
+#include "intent.h"
+#include "ota_auth.h"
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+static int fails = 0;
+#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
+
+static void test_durations() {
+  auto secs = [](const char *s, int *unit = nullptr, int *val = nullptr) {
+    return spoken_duration_sec(norm_text(s), unit, val);
+  };
+  int unit = 0, val = 0;
+  // the reported bug: "o ora si jumatate" must be 90 minutes, not 30
+  CHECK(secs("pune un timer de o ora si jumatate", &unit, &val) == 5400);
+  CHECK(unit == 3600 && val == 1);
+  CHECK(secs("o ora si jumatate") == 5400);
+  CHECK(secs("pune timer 5 minute") == 300);
+  CHECK(secs("alarma 30 secunde") == 30);
+  CHECK(secs("o ora") == 3600);
+  CHECK(secs("doua ore") == 7200);
+  CHECK(secs("un minut") == 60);
+  CHECK(secs("jumate de ora") == 1800);
+  CHECK(secs("10 minute si jumatate") == 630);
+  CHECK(secs("un sfert de ora") == 900);
+  CHECK(secs("porneste timerul") == 0);       // nothing numeric: not a duration
+  CHECK(secs("pune timer 25 ore") == -1);     // over the 24 h cap
+  CHECK(secs("ce faci") == 0);
+}
+
+static void test_text() {
+  CHECK(ascii_fold("ăâîșț") == "aaist");
+  CHECK(norm_text("  Ce   Vezi?! ") == "ce vezi");
+  std::vector<std::string> l = wrap_lines("unu doi trei patru cinci sase sapte opt noua zece unsprezece doisprezece", 21);
+  CHECK(!l.empty());
+  for (auto &s : l) CHECK(s.size() <= 21);
+  std::string mood, text;
+  parse_mood_reply("[happy] Buna ziua!", mood, text);
+  CHECK(mood == "happy" && text == "Buna ziua!");
+}
+
+static void test_intents() {
+  local_intent_reply_t r{};
+  // destructive command: only the imperative form resets the WiFi
+  CHECK(intent_classify("sterge wifi", &r) == INTENT_RESET_WIFI);
+  CHECK(intent_classify("reset wifi", &r) == INTENT_RESET_WIFI);
+  CHECK(intent_classify("sterge datele wifi", &r) == INTENT_RESET_WIFI);
+  // informational questions must NOT erase anything (they go to the AI)
+  CHECK(intent_classify("cum se sterge wifi-ul?", &r) == INTENT_NONE);
+  CHECK(intent_classify("ce face reset wifi", &r) == INTENT_NONE);
+  CHECK(intent_classify("pot sa sterg wifi din panou?", &r) == INTENT_NONE);
+  CHECK(intent_classify("de ce ai sterge wifi", &r) == INTENT_NONE);
+  // temperature: weather goes to the AI, the SoC reading only when asked about the chip
+  CHECK(intent_classify("ce temperatura e afara", &r) == INTENT_NONE);
+  CHECK(intent_classify("cat e temperatura la meteo", &r) == INTENT_NONE);
+  CHECK(intent_classify("care e temperatura cipului", &r) == INTENT_TEMP);
+  CHECK(intent_classify("temperatura interna", &r) == INTENT_TEMP);
+  CHECK(intent_classify("ce temperatura ai", &r) == INTENT_TEMP);
+  // vision intents keep their mode
+  r = local_intent_reply_t{};
+  CHECK(intent_classify("ce vezi", &r) == INTENT_VISION_SEE && r.vision_mode == 0);
+  CHECK(intent_classify("citeste asta", &r) == INTENT_VISION_READ && r.vision_mode == 1);
+  CHECK(intent_classify("verifica piesa", &r) == INTENT_VISION_DEFECT && r.vision_mode == 2);
+  CHECK(intent_classify("numara persoane", &r) == INTENT_VISION_COUNT && r.vision_mode == 3);
+  // normal chat is not hijacked
+  CHECK(intent_classify("spune-mi o gluma", &r) == INTENT_NONE);
+  CHECK(intent_classify("", &r) == INTENT_NONE);
+  CHECK(intent_classify(nullptr, &r) == INTENT_NONE);
+}
+
+static void test_ota_auth() {
+  CHECK(secure_equals("parola-buna-1", "parola-buna-1"));
+  CHECK(!secure_equals("parola-buna-1", "parola-buna-2"));
+  CHECK(!secure_equals("parola", "parol"));
+  CHECK(!secure_equals(nullptr, "x"));
+  CHECK(panel_pin_is_weak("schimba-ma"));
+  CHECK(panel_pin_is_weak("1234567"));         // 7 chars
+  CHECK(panel_pin_is_weak("deskbot"));
+  CHECK(!panel_pin_is_weak("AltfelDeParola1"));
+}
+
+int main() {
+  test_durations();
+  test_text();
+  test_intents();
+  test_ota_auth();
+  printf(fails ? "test_logic: %d FAILURES\n" : "test_logic: ALL OK\n", fails);
+  return fails ? 1 : 0;
+}

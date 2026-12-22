@@ -10,6 +10,10 @@ static const char *TAG = "ota";
 void ota_init(void) {
     const esp_partition_t *running = esp_ota_get_running_partition();
     esp_ota_img_states_t st = ESP_OTA_IMG_UNDEFINED;
+    if (!running) {
+        ESP_LOGW(TAG, "no running partition");
+        return;
+    }
     if (esp_ota_get_state_partition(running, &st) == ESP_OK) {
         ESP_LOGI(TAG, "running '%s' state=%d", running->label, (int)st);
     }
@@ -18,11 +22,14 @@ void ota_init(void) {
 bool ota_pending_verify(void) {
     const esp_partition_t *running = esp_ota_get_running_partition();
     esp_ota_img_states_t st = ESP_OTA_IMG_UNDEFINED;
+    if (!running) return false;
     if (esp_ota_get_state_partition(running, &st) != ESP_OK) return false;
     return st == ESP_OTA_IMG_PENDING_VERIFY;
 }
 
 esp_err_t ota_begin(size_t content_length, void **out_handle) {
+    if (!out_handle) return ESP_ERR_INVALID_ARG;
+    *out_handle = NULL;
     if (content_length < 100) {
         ESP_LOGE(TAG, "image too small: %zu bytes", content_length);
         return ESP_ERR_INVALID_SIZE;
@@ -60,6 +67,10 @@ esp_err_t ota_finish(void *handle) {
         return err;
     }
     const esp_partition_t *next = esp_ota_get_next_update_partition(NULL);
+    if (!next) {
+        ESP_LOGE(TAG, "no next OTA partition");
+        return ESP_ERR_NOT_FOUND;
+    }
     err = esp_ota_set_boot_partition(next);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "set_boot_partition: %s", esp_err_to_name(err));

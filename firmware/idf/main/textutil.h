@@ -73,6 +73,64 @@ inline void trim_str(std::string &s) {
   while (!s.empty() && (unsigned char)s.back()  <= ' ') s.pop_back();
 }
 
+// Spoken duration -> seconds. "o ora si jumatate" = 5400 s (90 min), "jumate de ora" = 1800 s.
+// Returns 0 when nothing numeric/recognisable was said, -1 when longer than 24 h.
+inline int spoken_duration_sec(const std::string &n, int *outUnitSecs = nullptr, int *outValue = nullptr) {
+  if (outUnitSecs) *outUnitSecs = 60;
+  if (outValue)    *outValue = 0;
+
+  int unit = 60;
+  if (n.find("secund") != std::string::npos) unit = 1;
+  else if ((n.find(" ora") != std::string::npos || n.find(" ore") != std::string::npos) &&
+           n.find("minut") == std::string::npos) unit = 3600;
+
+  bool half  = n.find("jumatate") != std::string::npos || n.find("jumate") != std::string::npos;
+  bool quart = n.find("sfert") != std::string::npos;
+
+  int v = 0;
+  for (size_t i = 0; i < n.size(); i++) {
+    if (n[i] >= '0' && n[i] <= '9') {
+      while (i < n.size() && n[i] >= '0' && n[i] <= '9') v = v * 10 + (n[i++] - '0');
+      break;
+    }
+  }
+  if (v == 0) {
+    static const struct { const char *w; int v; bool fraction; } W[] = {
+      {" cincisprezece ", 15, false}, {" douazeci ", 20, false}, {" treizeci ", 30, false},
+      {" patruzeci ", 40, false}, {" cincizeci ", 50, false}, {" saizeci ", 60, false},
+      {" saisprezece ", 16, false}, {" saptesprezece ", 17, false}, {" optsprezece ", 18, false},
+      {" nouasprezece ", 19, false}, {" unu ", 1, false}, {" una ", 1, false},
+      {" zece ", 10, false}, {" noua ", 9, false}, {" opt ", 8, false}, {" sapte ", 7, false},
+      {" sase ", 6, false}, {" cinci ", 5, false}, {" patru ", 4, false}, {" trei ", 3, false},
+      {" doua ", 2, false}, {" doi ", 2, false}, {" un minut", 1, false},
+      /* fractions carry no count: "un sfert de ora" is 900 s, not 3600+900 */
+      {" un sfert", 0, true}, {" o jumatate", 0, true}, {" jumatate de", 0, true},
+      {" o ora", 1, false}, {" o secunda", 1, false}, {" un ceas", 1, false}};
+    std::string p = " " + n + " ";
+    for (unsigned i = 0; i < sizeof W / sizeof W[0]; i++) {
+      if (p.find(W[i].w) != std::string::npos) {
+        if (W[i].fraction) { v = 0; half = half || W[i].w[2] == 'j'; }
+        else v = W[i].v;
+        break;
+      }
+    }
+  }
+
+  int64_t total;
+  if (v <= 0) {
+    if (!half && !quart) return 0;
+    total = half ? unit / 2 : unit / 4;      // "jumate de ora" = 1800 s
+  } else {
+    total = (int64_t)v * unit;
+    if (half)  total += unit / 2;            // "o ora si jumatate" = 5400 s
+    if (quart) total += unit / 4;
+  }
+  if (total <= 0 || total > 24 * 3600) return -1;
+  if (outUnitSecs) *outUnitSecs = unit;
+  if (outValue)    *outValue = v;
+  return (int)total;
+}
+
 inline void parse_mood_reply(const std::string &raw, std::string &mood, std::string &text) {
   text = raw;
   trim_str(text);

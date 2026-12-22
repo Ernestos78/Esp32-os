@@ -13,7 +13,7 @@ typedef enum {
     OVL_HIGH   = 2,
 } overlay_prio_t;
 
-#define OVL_TEXT_MAX 96
+#define OVL_TEXT_MAX 256   /* enough for a full 2-sentence AI answer (was 96 = cut at 95 chars) */
 #define OVL_CAPACITY 8
 
 typedef struct {

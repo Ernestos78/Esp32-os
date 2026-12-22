@@ -8,7 +8,8 @@
 static SemaphoreHandle_t s_mux = NULL;
 static overlay_t s_q[OVL_CAPACITY];
 static bool      s_used[OVL_CAPACITY];
-static uint32_t  s_seq[OVL_CAPACITY];
+static uint32_t  s_seq[OVL_CAPACITY];   /* global, monotonic: 0 means "never used" */
+static uint32_t  s_next_seq = 1;
 
 static inline int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 
@@ -16,10 +17,12 @@ void overlay_init(void) {
     if (!s_mux) s_mux = xSemaphoreCreateMutex();
     memset(s_used, 0, sizeof(s_used));
     memset(s_seq, 0, sizeof(s_seq));
+    s_next_seq = 1;
 }
 
 bool overlay_push(overlay_prio_t prio, uint32_t ttl_ms, const char *text, uint8_t mood) {
     if (!text || !text[0]) return false;
+    if (!s_mux) return false;
     xSemaphoreTake(s_mux, portMAX_DELAY);
 
     int slot = -1;
@@ -45,12 +48,14 @@ bool overlay_push(overlay_prio_t prio, uint32_t ttl_ms, const char *text, uint8_
     e->created_ms = now_ms();
     e->ttl_ms     = ttl_ms;
     s_used[slot]  = true;
-    s_seq[slot]  += 1;
+    s_seq[slot]   = s_next_seq++;
+    if (s_next_seq == 0) s_next_seq = 1;
     xSemaphoreGive(s_mux);
     return true;
 }
 
 void overlay_clear_low(void) {
+    if (!s_mux) return;
     xSemaphoreTake(s_mux, portMAX_DELAY);
     for (int i = 0; i < OVL_CAPACITY; i++) {
         if (s_used[i] && s_q[i].prio == OVL_LOW) s_used[i] = false;
@@ -60,6 +65,7 @@ void overlay_clear_low(void) {
 
 void overlay_tick(void) {
     int64_t now = now_ms();
+    if (!s_mux) return;
     xSemaphoreTake(s_mux, portMAX_DELAY);
     for (int i = 0; i < OVL_CAPACITY; i++) {
         if (s_used[i] && now - s_q[i].created_ms >= (int64_t)s_q[i].ttl_ms) {
@@ -70,15 +76,16 @@ void overlay_tick(void) {
 }
 
 bool overlay_pop_current(overlay_t *out) {
+    if (!out || !s_mux) return false;
     xSemaphoreTake(s_mux, portMAX_DELAY);
     int best = -1;
-    uint8_t best_prio = 0;
+    int best_prio = -1;          /* -1 so an OVL_LOW entry is never skipped */
     uint32_t best_seq = 0;
     for (int i = 0; i < OVL_CAPACITY; i++) {
         if (!s_used[i]) continue;
-        if (s_q[i].prio > best_prio ||
-            (s_q[i].prio == best_prio && s_seq[i] > best_seq)) {
-            best = i; best_prio = s_q[i].prio; best_seq = s_seq[i];
+        if ((int)s_q[i].prio > best_prio ||
+            ((int)s_q[i].prio == best_prio && (best < 0 || s_seq[i] > best_seq))) {
+            best = i; best_prio = (int)s_q[i].prio; best_seq = s_seq[i];
         }
     }
     bool found = (best >= 0);

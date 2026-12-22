@@ -8,6 +8,7 @@ idf_component_register(
         "portal.cpp"
         "webserver.cpp"
         "ai.cpp"
+        "intent.cpp"
         "cam.c"
         "thermal.cpp"
         "behavior.cpp"

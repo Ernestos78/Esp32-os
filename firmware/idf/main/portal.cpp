@@ -142,11 +142,12 @@ static esp_err_t onSave(httpd_req_t *r) {
     return ESP_FAIL;
   }
   std::string body(r->content_len, '\0');
-  int got = 0;
-  while (got < r->content_len) {
-    int n = httpd_req_recv(r, &body[got], r->content_len - got);
+  size_t got = 0;
+  while (got < body.size()) {
+    int n = httpd_req_recv(r, &body[got], body.size() - got);
+    if (n == HTTPD_SOCK_ERR_TIMEOUT) continue;
     if (n <= 0) break;
-    got += n;
+    got += (size_t)n;
   }
   body.resize(got);
   auto f = parseForm(body);
@@ -221,8 +222,8 @@ static esp_err_t on404(httpd_req_t *r, httpd_err_code_t) {
   esp_wifi_set_max_tx_power(52);
 
   wifi_config_t ap = {};
-  strcpy((char *)ap.ap.ssid, "Deskbot-Setup");
-  ap.ap.ssid_len = (uint8_t)strlen("Deskbot-Setup");
+  snprintf((char *)ap.ap.ssid, sizeof(ap.ap.ssid), "%s", "Deskbot-Setup");
+  ap.ap.ssid_len = (uint8_t)strlen((const char *)ap.ap.ssid);
   ap.ap.channel = 1;
   ap.ap.max_connection = 4;
   ap.ap.authmode = WIFI_AUTH_OPEN;

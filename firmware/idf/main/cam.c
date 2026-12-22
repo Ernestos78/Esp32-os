@@ -28,18 +28,28 @@ static int64_t lastMoveUs = 0;
 static bool wasAway = false;
 static volatile bool presPaused = false;
 
+// 0x3008 bit 6 (0x40) is the software power-down register of the OV5640/OV3660.
+// Other sensors (OV2640, ...) do not implement it: lying about camSleeping here made
+// cam_photo() skip the wake-up and every capture failed in "photo only" mode.
+static bool sensor_has_powerdown(const sensor_t *sn) {
+  return sn && sn->set_reg && (sn->id.PID == 0x5640 || sn->id.PID == 0x3660);
+}
+
 static void sensor_sleep_locked(sensor_t *sn, bool sleep) {
-  if (!sn || !sn->set_reg) return;
-  // OV5640 / OV3660 register 0x3008 bit 6 (0x40) = software power down (<1mA, pastreaza registrii SCCB)
-  if (sn->id.PID == 0x5640 || sn->id.PID == 0x3660) {
-    sn->set_reg(sn, 0x3008, 0x40, sleep ? 0x40 : 0x00);
-    camSleeping = sleep;
+  if (!sensor_has_powerdown(sn)) {
+    camSleeping = false;
+    return;
   }
+  sn->set_reg(sn, 0x3008, 0x40, sleep ? 0x40 : 0x00);
+  camSleeping = sleep;
 }
 
 void cam_sensor_standby(void) {
   sensor_t *s = esp_camera_sensor_get();
-  if (!s || !s->set_reg) return;
+  if (!sensor_has_powerdown(s)) {
+    camSleeping = false;
+    return;
+  }
   s->set_reg(s, 0x3008, 0xFF, 0x42);
   camSleeping = true;
 }
@@ -205,10 +215,14 @@ bool deskbot_cam_init(const char *pins) {
 bool cam_ok(void) { return ok; }
 
 bool cam_photo(uint8_t **jpg, size_t *len) {
+  if (!jpg || !len) return false;
+  *jpg = NULL;
+  *len = 0;
   if (!ok || !camMtx) return false;
+
   const char *why = NULL;
   if (!thermal_cam_allowed(&why)) {
-    ESP_LOGW(TAG_CAM, "capture blocked (%s) SoC=%.1f C", why, thermal_soc_celsius());
+    ESP_LOGW(TAG_CAM, "capture blocked (%s) SoC=%.1f C", why ? why : "?", (double)thermal_soc_celsius());
     if (thermal_state() == THERMAL_CRITICAL)
       overlay_push(OVL_HIGH, 4000, "Camera oprita: SoC prea cald!", 7);
     return false;
@@ -220,51 +234,77 @@ bool cam_photo(uint8_t **jpg, size_t *len) {
     }
     return false;
   }
-  xSemaphoreTake(camMtx, portMAX_DELAY);
+
+  /* held across the warm-up: the presence task would otherwise re-enter standby
+     between the wake-up and the frame grab (that was the "Poza a esuat" path) */
+  if (xSemaphoreTake(camMtx, pdMS_TO_TICKS(3000)) != pdTRUE) {
+    ESP_LOGW(TAG_CAM, "capture skipped: camera busy");
+    thermal_cam_mark_standby();
+    return false;
+  }
+
   sensor_t *sn = esp_camera_sensor_get();
+  if (!sensor_has_powerdown(sn)) camSleeping = false;
   if (sn) {
     if (camSleeping) sensor_sleep_locked(sn, false);
     if (sn->set_framesize) sn->set_framesize(sn, FRAMESIZE_SVGA);
     if (sn->set_quality) sn->set_quality(sn, 6);
     apply_sensor_flip(sn);
   }
-  xSemaphoreGive(camMtx);
-  /* Așteaptă stabilizarea senzorului FARA mutexul ținut */
   vTaskDelay(pdMS_TO_TICKS(650));
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < 4; i++) {           // drop the stale frames queued before wake-up
     camera_fb_t *d = esp_camera_fb_get();
     if (d) esp_camera_fb_return(d);
   }
-  xSemaphoreTake(camMtx, portMAX_DELAY);
-  camera_fb_t *fb = esp_camera_fb_get();
+
+  camera_fb_t *fb = NULL;
+  for (int attempt = 0; attempt < 3 && !fb; attempt++) {
+    fb = esp_camera_fb_get();
+    if (!fb) {
+      ESP_LOGW(TAG_CAM, "esp_camera_fb_get esuat (incercare %d/3)", attempt + 1);
+      vTaskDelay(pdMS_TO_TICKS(150));
+    }
+  }
+
   bool got = false;
-  if (fb && fb->len > 0) {
-    *jpg = (uint8_t *)heap_caps_malloc(fb->len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!*jpg) *jpg = (uint8_t *)malloc(fb->len);
-    if (*jpg) {
-      memcpy(*jpg, fb->buf, fb->len);
-      *len = fb->len;
-      got = true;
+  if (fb) {
+    if (fb->format == PIXFORMAT_JPEG && fb->len > 0) {
+      *jpg = (uint8_t *)heap_caps_malloc(fb->len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+      if (!*jpg) *jpg = (uint8_t *)malloc(fb->len);
+      if (*jpg) {
+        memcpy(*jpg, fb->buf, fb->len);
+        *len = fb->len;
+        got = true;
+      } else {
+        ESP_LOGE(TAG_CAM, "nu pot aloca %u bytes pentru poza", (unsigned)fb->len);
+      }
+    } else {
+      ESP_LOGW(TAG_CAM, "cadru neasteptat: fmt=%d len=%u", (int)fb->format, (unsigned)fb->len);
     }
     esp_camera_fb_return(fb);
   }
+
   if (sn) {
     if (sn->set_framesize) sn->set_framesize(sn, FRAMESIZE_QQVGA);
     if (sn->set_quality) sn->set_quality(sn, 6);
     apply_sensor_flip(sn);
-    if (camMode != 2) {
-      cam_sensor_standby();
-      thermal_cam_mark_standby();
-    } else {
-      for (int i = 0; i < 2; i++) {
-        camera_fb_t *d = esp_camera_fb_get();
-        if (d) esp_camera_fb_return(d);
-      }
-    }
-  } else if (camMode != 2) {
+  }
+  if (camMode != 2) {
+    cam_sensor_standby();
     thermal_cam_mark_standby();
+  } else {
+    for (int i = 0; i < 2; i++) {
+      camera_fb_t *d = esp_camera_fb_get();
+      if (d) esp_camera_fb_return(d);
+    }
   }
   xSemaphoreGive(camMtx);
+
+  if (!got) {
+    free(*jpg);
+    *jpg = NULL;
+    *len = 0;
+  }
   return got;
 }
 
@@ -492,8 +532,9 @@ void cam_pause_presence(bool paused) { presPaused = paused; }
 void cam_start_presence(bool mirror) {
   camMirror = mirror;
   if (ok) {
-    if (xTaskCreatePinnedToCore(presTask, "cam", 8192, NULL, 1, NULL, 0) != pdPASS) {
-      xTaskCreatePinnedToCore(presTask, "cam", 6144, NULL, 1, NULL, 0);
+    if (xTaskCreatePinnedToCore(presTask, "cam", 8192, NULL, 1, NULL, 0) != pdPASS &&
+        xTaskCreatePinnedToCore(presTask, "cam", 6144, NULL, 1, NULL, 0) != pdPASS) {
+      ESP_LOGE(TAG, "nu pot porni task-ul de prezenta");
     }
   }
 }

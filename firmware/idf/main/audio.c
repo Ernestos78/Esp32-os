@@ -31,7 +31,7 @@ bool audio_init(int sck, int ws, int sd) {
   i2s_chan_config_t ccfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
   ccfg.dma_desc_num = 8;
   ccfg.dma_frame_num = 512;
-  if (i2s_new_channel(&ccfg, NULL, &rx) != ESP_OK) return false;
+  if (i2s_new_channel(&ccfg, NULL, &rx) != ESP_OK) { rx = NULL; return false; }
 
   i2s_std_config_t scfg;
   memset(&scfg, 0, sizeof(scfg));
@@ -45,8 +45,12 @@ bool audio_init(int sck, int ws, int sd) {
   scfg.gpio_cfg.ws = (gpio_num_t)ws;
   scfg.gpio_cfg.dout = I2S_GPIO_UNUSED;
   scfg.gpio_cfg.din = (gpio_num_t)sd;
-  if (i2s_channel_init_std_mode(rx, &scfg) != ESP_OK) return false;
-  if (i2s_channel_enable(rx) != ESP_OK) return false;
+  if (i2s_channel_init_std_mode(rx, &scfg) != ESP_OK) {
+    i2s_del_channel(rx); rx = NULL; return false;
+  }
+  if (i2s_channel_enable(rx) != ESP_OK) {
+    i2s_del_channel(rx); rx = NULL; return false;
+  }
   ESP_LOGI(TAG, "I2S mic OK (SCK=%d WS=%d SD=%d)", sck, ws, sd);
   return true;
 }
@@ -62,6 +66,7 @@ float audio_read(int16_t *out, int n) {
     esp_err_t e = i2s_channel_read(rx, rawBuf, (size_t)want * 4, &got, pdMS_TO_TICKS(100));
     if (e != ESP_OK || got == 0) { vTaskDelay(pdMS_TO_TICKS(5)); return -1.0f; }
     int cnt = (int)(got / 4);
+    if (cnt > want) cnt = want;           /* never run past the caller's buffer */
     for (int i = 0; i < cnt; i++) {
       int32_t v = rawBuf[i] >> 14;
       dcMic += ((float)v - dcMic) * 0.002f;
@@ -113,6 +118,7 @@ int wake_chunk(void) {
 }
 
 bool wake_detect(int16_t *chunk) {
+  if (!chunk) return false;
 #if DESKBOT_WAKEWORD
   if (!wn || !wnData) return false;
   wakenet_state_t st = wn->detect(wnData, chunk);

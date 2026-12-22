@@ -5,29 +5,60 @@
 #include "nvs_flash.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 static const char *TAG = "cfg";
 static const char *NS = "deskbot";
 
 #define CFG_SCHEMA_VER 2
 
+/* ---- NVS access is serialised: the web server task, the UI loop (quota) and
+   the boot code all touch the same handle/batch state ---- */
+static SemaphoreHandle_t s_mux = NULL;
+
+static void cfg_lock(void) {
+  /* created on first use (app_main calls config_load() before any other task
+     can reach this file); a double create would only leak one mutex */
+  if (!s_mux) s_mux = xSemaphoreCreateMutex();
+  if (s_mux) xSemaphoreTake(s_mux, portMAX_DELAY);
+}
+
+static void cfg_unlock(void) {
+  if (s_mux) xSemaphoreGive(s_mux);
+}
+
 /* ---- Batch NVS write: reduce flash wear by grouping multiple sets into one commit ---- */
 static nvs_handle_t s_batch_handle = 0;
 static bool         s_batch_active = false;
 
-bool config_begin_batch(void) {
+static bool config_begin_batch_nolock(void) {
   if (s_batch_active) return true;
-  if (nvs_open(NS, NVS_READWRITE, &s_batch_handle) != ESP_OK) return false;
+  if (nvs_open(NS, NVS_READWRITE, &s_batch_handle) != ESP_OK) {
+    s_batch_handle = 0;
+    return false;
+  }
   s_batch_active = true;
   return true;
 }
 
+bool config_begin_batch(void) {
+  cfg_lock();
+  bool ok = config_begin_batch_nolock();
+  cfg_unlock();
+  return ok;
+}
+
 bool config_commit_batch(void) {
-  if (!s_batch_active) return true;
-  bool ok = (nvs_commit(s_batch_handle) == ESP_OK);
-  nvs_close(s_batch_handle);
-  s_batch_handle = 0;
-  s_batch_active = false;
+  cfg_lock();
+  bool ok = true;
+  if (s_batch_active) {
+    ok = (nvs_commit(s_batch_handle) == ESP_OK);
+    nvs_close(s_batch_handle);
+    s_batch_handle = 0;
+    s_batch_active = false;
+  }
+  cfg_unlock();
   return ok;
 }
 
@@ -80,9 +111,23 @@ static void copy_str(char *dst, size_t cap, const char *src) {
 
 static void get_str(nvs_handle_t h, const char *key, char *out, size_t cap, const char *def) {
   size_t len = cap;
-  if (nvs_get_str(h, key, out, &len) != ESP_OK) {
-    copy_str(out, cap, def);
+  esp_err_t err = nvs_get_str(h, key, out, &len);
+  if (err == ESP_OK) return;
+  if (err == ESP_ERR_NVS_INVALID_LENGTH) {
+    /* value longer than the field: read it fully and truncate instead of
+       silently falling back to the default (which would drop e.g. the SSID) */
+    size_t need = 0;
+    if (nvs_get_str(h, key, NULL, &need) == ESP_OK && need > 0 && need < 4096) {
+      char *tmp = (char *)malloc(need);
+      if (tmp) {
+        size_t got = need;
+        if (nvs_get_str(h, key, tmp, &got) == ESP_OK) copy_str(out, cap, tmp);
+        free(tmp);
+        return;
+      }
+    }
   }
+  copy_str(out, cap, def);
 }
 
 static int get_int(nvs_handle_t h, const char *key, int def) {
@@ -92,6 +137,8 @@ static int get_int(nvs_handle_t h, const char *key, int def) {
 }
 
 void config_load(deskbot_cfg_t *out) {
+  if (!out) return;
+  cfg_lock();
   migrate_nvs();
   memset(out, 0, sizeof(*out));
   copy_str(out->server, CFG_STR_MAX, "http://192.168.1.14:8000");
@@ -115,6 +162,7 @@ void config_load(deskbot_cfg_t *out) {
   nvs_handle_t h;
   if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) {
     ESP_LOGI(TAG, "no NVS config, using defaults");
+    cfg_unlock();
     return;
   }
   get_str(h, "ssid", out->ssid, CFG_STR_MAX, "");
@@ -141,40 +189,59 @@ void config_load(deskbot_cfg_t *out) {
   out->cam_mode = get_int(h, "cammode", 0);
   if (out->cam_mode < 0 || out->cam_mode > 2) out->cam_mode = 0;
   nvs_close(h);
+  cfg_unlock();
   ESP_LOGI(TAG, "config loaded (ssid='%s', groq=%s, gemini=%s, prov=%s, mod=%s, cam=%d, wake=%d)",
            out->ssid, out->groq_key[0] ? "set" : "-", out->gemini_key[0] ? "set" : "-",
            out->ai_provider, out->ai_model[0] ? out->ai_model : "auto", out->cam_mode, out->wake);
 }
 
 bool config_set_str(const char *key, const char *val) {
-  return config_set_str_locked(key, val, true);
+  if (!key || !val) return false;
+  cfg_lock();
+  bool ok = config_set_str_locked(key, val, true);
+  cfg_unlock();
+  return ok;
 }
 
 bool config_set_int(const char *key, int val) {
-  return config_set_int_locked(key, val, true);
+  if (!key) return false;
+  cfg_lock();
+  bool ok = config_set_int_locked(key, val, true);
+  cfg_unlock();
+  return ok;
 }
 
 bool config_erase_key(const char *key) {
+  if (!key) return false;
+  cfg_lock();
   nvs_handle_t h = s_batch_active ? s_batch_handle : 0;
   if (!h) {
-    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) return false;
+    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) { cfg_unlock(); return false; }
   }
-  nvs_erase_key(h, key);
-  bool ok = true;
-  if (!s_batch_active) ok = (nvs_commit(h) == ESP_OK);
+  esp_err_t err = nvs_erase_key(h, key);
+  bool ok = (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND);
+  if (!ok) ESP_LOGW(TAG, "erase '%s': %s", key, esp_err_to_name(err));
+  if (!s_batch_active) ok = ok && (nvs_commit(h) == ESP_OK);
   if (!s_batch_active) nvs_close(h);
+  cfg_unlock();
   return ok;
 }
 
 /* Batch variants: write without commit; call config_commit_batch() when done */
 bool config_set_str_batch(const char *key, const char *val) {
-  if (!s_batch_active) if (!config_begin_batch()) return false;
-  return config_set_str_locked(key, val, false);
+  if (!key || !val) return false;
+  cfg_lock();
+  bool ok = config_begin_batch_nolock() && config_set_str_locked(key, val, false);
+  cfg_unlock();
+  return ok;
 }
 
 bool config_set_int_batch(const char *key, int val) {
-  if (!s_batch_active) if (!config_begin_batch()) return false;
-  return config_set_int_locked(key, val, false);
+  if (!key) return false;
+  cfg_lock();
+  bool ok = config_begin_batch_nolock() && config_set_int_locked(key, val, false);
+  cfg_unlock();
+  return ok;
 }
 
 bool config_has_wifi(const deskbot_cfg_t *c) {

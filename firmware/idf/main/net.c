@@ -59,9 +59,10 @@ static void onEvent(void *arg, esp_event_base_t base, int32_t id, void *data) {
 void net_init(void) {
   if (inited) return;
   esp_err_t e;
-  eg = xEventGroupCreate();
+  if (!eg) eg = xEventGroupCreate();
   if (!eg) { ESP_LOGE(TAG, "Nu pot crea event group"); return; }
   e = esp_netif_init();
+  if (e == ESP_ERR_INVALID_STATE) e = ESP_OK;   /* already initialised by another module */
   if (e != ESP_OK) { ESP_LOGE(TAG, "esp_netif_init: %s", esp_err_to_name(e)); return; }
   e = esp_event_loop_create_default();
   if (e != ESP_OK) { ESP_LOGE(TAG, "esp_event_loop_create_default: %s", esp_err_to_name(e)); return; }
@@ -102,6 +103,14 @@ static void reason_str(int r, char *out, size_t cap) {
 
 bool net_connect(const char *ssid, const char *pass, int timeoutMs, char *why, size_t whyCap) {
   net_init();
+  if (!eg) {
+    if (why && whyCap) copy_str(why, whyCap, "stiva WiFi indisponibila");
+    return false;
+  }
+  if (!ssid || !ssid[0]) {
+    if (why && whyCap) copy_str(why, whyCap, "SSID lipsa");
+    return false;
+  }
   wantRetry = false;
   connected = false;
   lastReason = 0;
@@ -115,8 +124,16 @@ bool net_connect(const char *ssid, const char *pass, int timeoutMs, char *why, s
   wifi_mode_t curMode = WIFI_MODE_STA;
   esp_wifi_get_mode(&curMode);
   if (curMode == WIFI_MODE_AP) esp_wifi_set_mode(WIFI_MODE_APSTA);
-  ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
-  esp_wifi_connect();
+  esp_err_t cfgErr = esp_wifi_set_config(WIFI_IF_STA, &wc);
+  if (cfgErr != ESP_OK) {
+    ESP_LOGE(TAG, "esp_wifi_set_config: %s", esp_err_to_name(cfgErr));
+    if (why && whyCap) copy_str(why, whyCap, "configurare WiFi respinsa");
+    return false;
+  }
+  if (esp_wifi_connect() != ESP_OK) {
+    if (why && whyCap) copy_str(why, whyCap, "nu pot porni conectarea WiFi");
+    return false;
+  }
   EventBits_t b = xEventGroupWaitBits(eg, GOT_IP | FAILED, pdFALSE, pdFALSE, pdMS_TO_TICKS(timeoutMs));
   if (b & GOT_IP) {
     if (why && whyCap) why[0] = '\0';

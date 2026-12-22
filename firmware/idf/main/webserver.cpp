@@ -17,11 +17,13 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <strings.h>
 #include <cstdint>
 #include "esp_heap_caps.h"
 #include "thermal.h"
 #include "behavior.h"
 #include "ota.h"
+#include "ota_auth.h"
 #include "nvs.h"
 
 static const char *TAG = "web";
@@ -981,7 +983,10 @@ let opt=Object.assign({},DEF_OPT);
 try{const s=localStorage.getItem("deskbot.optics");if(s)opt=Object.assign(opt,JSON.parse(s));}catch(e){}
 const saveOptics=()=>{try{localStorage.setItem("deskbot.optics",JSON.stringify(opt));}catch(e){}};
 
-const S={live:false,base:"",st:null,cfg:null,cat:{groq:[],gemini:[]},fetched:false,
+/* live = a robot address is configured (we WANT real telemetry)
+   online = the last poll reached the robot
+   demo = simulated data, only when the user (or a file:// preview) asks for it */
+const S={live:false,online:false,demo:false,base:"",st:null,cfg:null,cat:{groq:[],gemini:[]},fetched:false,
 prov:"auto",model:"",vis:"",mood:"neutral",manualMood:false};
 let events=[],lastSub="",wakeUntil=0,liveCam=false,liveTimer=0,camRot=0,camInv=false,camVf=false,camHm=false;
 let rssiHist=[],fps=0,frames=0,fpsT=0,visible=true,moodTimer=0,wasBusy=false;
@@ -1025,18 +1030,28 @@ cam_active_ms_60s:D.mode===2?Math.round(D.frames*100):(D.mode===0?Math.round(Mat
 behavior:D.busy?"thinking":(D.listening?"listening":(D.away?"paused":(D.moving?"attention":"idle"))),
 ota_pending:false};
 }
+const NEUTRAL_CFG={ssid:"",has_pass:false,has_groq:false,has_gemini:false,ai_provider:"auto",
+ai_model:"",vis_model:"",cam_mode:0,mac:"",wake:0,sh1106:0,mirror:0,
+sda:41,scl:42,sck:1,ws:2,sd:14,low_pins:"47,21",high_pins:"3",cam_pins:DEFCAM};
 const DEMO_CFG={ssid:"Atelier-2.4G",has_pass:true,has_groq:true,has_gemini:true,ai_provider:"auto",
 ai_model:"",vis_model:"",cam_mode:0,mac:"a4:bb:6d:11:22:33",wake:0,sh1106:0,mirror:0,
 sda:41,scl:42,sck:1,ws:2,sd:14,low_pins:"47,21",high_pins:"3",cam_pins:DEFCAM};
 
 /* ============================ transport ============================ */
-function api(path,init){
-const ctl=new AbortController();const to=setTimeout(()=>ctl.abort(),2600);
-return fetch((S.base||"")+path,Object.assign({cache:"no-store",signal:ctl.signal},init||{}))
-.finally(()=>clearTimeout(to));
+async function apiOnce(path,init,ms){
+const ctl=new AbortController();const to=setTimeout(()=>ctl.abort(),ms);
+try{return await fetch((S.base||"")+path,Object.assign({cache:"no-store",signal:ctl.signal},init||{}));}
+finally{clearTimeout(to);}
+}
+/* the robot handles one HTTP request at a time (AI/camera can hold the socket):
+   6 s and one retry, instead of failing the whole panel after 2.6 s */
+async function api(path,init){
+try{return await apiOnce(path,init,6000);}
+catch(e){await new Promise(r=>setTimeout(r,400));return await apiOnce(path,init,6000);}
 }
 async function post(path,body){
-if(!S.live)return demoEffect(path,body);
+if(S.demo)return demoEffect(path,body);
+if(!S.live){toast("Neconectat","Configurează adresa robotului din pastila DEMO/LIVE.","warn");return null;}
 try{
 const r=await api(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body||{})});
 if(!r.ok)throw new Error("HTTP "+r.status);
@@ -1086,23 +1101,25 @@ return res;
 }
 async function connect(){
 const v=$("baseUrl").value.trim().replace(/\/+$/,"");
-S.base=v;
+S.base=v;S.live=true;S.demo=false;S.online=false;failN=0;nextTryT=0;
 try{localStorage.setItem("deskbot.base",v);}catch(e){}
 try{
 const r=await api("/api/status");
 if(!r.ok)throw new Error("HTTP "+r.status);
-S.st=await r.json();S.live=true;setPill("live");
+S.st=await r.json();S.online=true;setPill("live");
 toast("Conectat","Telemetrie reală de la "+(S.st.ip||"robot"),"ok");
 log("net","Conectat la "+(S.base||"same-origin"));
 $("conn").classList.remove("on");
 syncClock();loadCfg();loadModels(false);poll();
 }catch(e){
-S.live=false;setPill("off");
-toast("Nu răspunde",(v||"same-origin")+" · "+e.message+". Rămân în DEMO.","err");
-setTimeout(()=>{if(!S.live)setPill("demo");},2600);
+S.online=false;setPill("off");nextTryT=Date.now()+4000;
+/* IMPORTANT: no auto-DEMO here. Demo values must never overwrite the real settings. */
+toast("Robotul nu răspunde",(v||"same-origin")+" · "+e.message+". Reîncerc automat, rămân pe date reale.","err");
+log("net","Conectare eșuată — reîncerc, fără mod demo","err");
 }
 }
-function useDemo(){S.live=false;S.base="";try{localStorage.removeItem("deskbot.base");}catch(e){}
+function useDemo(){S.live=false;S.online=false;S.demo=true;S.base="";
+try{localStorage.removeItem("deskbot.base");}catch(e){}
 setPill("demo");$("conn").classList.remove("on");S.cfg=Object.assign({},DEMO_CFG);fillPins(S.cfg);
 toast("Mod demo","Telemetrie simulată, toate comenzile răspund local.","warn");}
 function setPill(k){const p=$("pill");p.className="pill "+k;
@@ -1309,7 +1326,7 @@ new IntersectionObserver(es=>{visible=es[0].isIntersecting;},{threshold:.02}).ob
 /* banc optic */
 let eyesTimer=0;
 function pushEyes(immediate){
-if(!S.live)return;
+if(S.demo||!S.live||!S.online)return;
 clearTimeout(eyesTimer);
 const send=()=>fetch((S.base||"")+"/api/eyes",{method:"POST",cache:"no-store",
 headers:{"Content-Type":"application/json"},
@@ -1400,7 +1417,7 @@ function askInput(){const v=$("askIn").value.trim();if(!v)return;$("askIn").valu
 async function quick(t){
 lastSub="";
 const n=normCmd(t);
-if(S.live&&(n==="ceas"||n==="ora"||n.indexOf("ceas")>=0||n.indexOf("ora")>=0)){
+if(S.online&&(n==="ceas"||n==="ora"||n.indexOf("ceas")>=0||n.indexOf("ora")>=0)){
 await syncClock();
 }
 holdMood("think",9000);setSub("Gândesc…");log("ai","→ "+t);
@@ -1574,8 +1591,11 @@ return cv;
 }
 function capture(){
 $("camPh").style.display="none";
-if(!S.live){const cv=demoFrame();cv.style.display="block";$("camImg").style.display="none";applyCamFx();
-$("camTime").textContent=new Date().toLocaleTimeString("ro-RO");$("camStamp").textContent="cadru simulat";return;}
+if(S.demo||!S.live||!S.online){
+if(S.demo){const cv=demoFrame();cv.style.display="block";$("camImg").style.display="none";applyCamFx();
+$("camTime").textContent=new Date().toLocaleTimeString("ro-RO");$("camStamp").textContent="cadru simulat";}
+else{$("camStamp").textContent="robot offline — fără cadru";toast("Camera","Robotul nu răspunde.","warn");}
+return;}
 const im=$("camImg");
 $("camStamp").textContent="se capturează…";
 im.onload=()=>{im.style.display="block";$("camDemo").style.display="none";
@@ -1615,7 +1635,7 @@ sel.innerHTML=h;sel.value=cur||"";});
 async function loadModels(user){
 const b=$("loadBtn");b.disabled=true;b.textContent="Se încarcă…";
 try{
-if(S.live){
+if(S.live&&S.online){
 const r=await api("/api/models");if(!r.ok)throw new Error("HTTP "+r.status);
 const d=await r.json();
 if(Array.isArray(d.groq)&&d.groq.length)S.cat.groq=d.groq;
@@ -1675,12 +1695,15 @@ low_pins:"47,21",high_pins:"3",mac:"",ssid:"",ai_provider:"auto",ai_model:"",cam
 toast("Implicit","Valorile din config.c au fost restaurate în formular.","warn");}
 async function loadCfg(user){
 try{
-if(S.live){const r=await api("/api/config");if(!r.ok)throw new Error("HTTP "+r.status);S.cfg=await r.json();}
-else S.cfg=Object.assign({},DEMO_CFG);
+if(S.demo){S.cfg=Object.assign({},DEMO_CFG);}
+else if(S.live&&S.online){const r=await api("/api/config");if(!r.ok)throw new Error("HTTP "+r.status);S.cfg=await r.json();}
+else{ /* offline: keep compiled defaults, never demo values over the real form */
+if(user)toast("Robot offline","Configurația reală nu poate fi citită acum.","err");
+S.cfg=Object.assign({},NEUTRAL_CFG);}
 fillPins(S.cfg);
 S.prov=S.cfg.ai_provider||"auto";S.model=S.cfg.ai_model||"";S.vis=S.cfg.vis_model||"";
 syncProv();fillSelects();
-if(user)toast("NVS","Configurație recitită din robot.","ok");
+if(user&&S.online)toast("NVS","Configurație recitită din robot.","ok");
 }catch(e){if(user)toast("Citire NVS eșuată",e.message,"err");}
 }
 function renderPins(){
@@ -1710,8 +1733,8 @@ lowpins:c.low,highpins:c.high,campins:$("pCamRaw").value},null,2);
 $("pinForm").addEventListener("input",renderPins);
 $("pinForm").addEventListener("change",renderPins);
 $("pinForm").addEventListener("submit",e=>{
-if(!S.live){e.preventDefault();toast("Mod demo","Nu există robot conectat — setările nu au fost scrise în NVS.","warn");
-log("nvs","Salvare simulată (demo)","err");return;}
+if(S.demo||!S.live||!S.online){e.preventDefault();toast("Neconectat","Nu există robot conectat — setările nu au fost scrise în NVS.","warn");
+log("nvs","Salvare blocată: robot offline","err");return;}
 $("pinForm").action=(S.base||"")+"/save";
 log("nvs","Salvare NVS + repornire");
 toast("Se salvează","Robotul repornește în ~1 s pentru a aplica pinii.","warn");
@@ -1793,7 +1816,7 @@ if(opEl)opEl.textContent=s.ota_pending?"⚠ pending verify":"idle";
 function toggleReboot(v){$("rebBox").classList.toggle("on",v);}
 async function doReboot(){
 toggleReboot(false);
-if(!S.live){toast("Mod demo","Nu există robot de repornit.","warn");return;}
+if(!S.live||!S.online){toast("Robot offline","Nu există robot de repornit.","warn");return;}
 try{await api("/api/reboot",{method:"POST"});}catch(e){}
 toast("Repornire","Robotul revine în ~6 secunde.","warn");log("sys","Reboot cerut");
 setTimeout(poll,6500);
@@ -1803,10 +1826,11 @@ setTimeout(poll,6500);
 async function doOta(){
 const token=$("otaToken").value.trim();
 const file=$("otaFile").files[0];
-if(!token){toast("OTA","Token lipsă. Completează X-OTA-Token.","err");return;}
+if(!token){toast("OTA","Parola panoului lipsește (X-OTA-Token).","err");return;}
+if(token.length<8){toast("OTA","Parola panoului trebuie să aibă minim 8 caractere.","err");return;}
 if(!file){toast("OTA","Alege un fișier .bin.","err");return;}
 if(file.size>3*1024*1024){toast("OTA","Fișier prea mare (>3 MB pentru slotul ota_*).","err");return;}
-if(!S.live){toast("OTA","Necesită conexiune reală la robot.","warn");return;}
+if(!S.live||!S.online){toast("OTA","Necesită conexiune reală la robot.","warn");return;}
 const btn=$("otaBtn");btn.disabled=true;btn.textContent="Se trimite…";
 $("otaStatus").textContent=file.size+" bytes";
 $("otaBar").style.width="0%";
@@ -1850,20 +1874,27 @@ toast("OTA eșuat",e.message,"err");
 }
 
 /* poll */
-let polling=false;
+let polling=false,failN=0,nextTryT=0;
 async function poll(){
 if(polling)return;polling=true;
 try{
 if(S.live){
+if(!S.online&&Date.now()<nextTryT)return;
 const r=await api("/api/status");
 if(!r.ok)throw new Error("HTTP "+r.status);
 S.st=await r.json();
-}else S.st=demoStatus();
-renderStatus(S.st);
+if(!S.online){S.online=true;failN=0;log("net","Conexiune reală restabilită");loadCfg();}
+failN=0;renderStatus(S.st);setPill("live");
+}else if(S.demo){S.st=demoStatus();renderStatus(S.st);}
 }catch(e){
-if(S.live){S.live=false;setPill("off");log("net","Conexiune pierdută — trec pe DEMO","err");
-toast("Offline",e.message+" · consolă în mod demo.","err");
-setTimeout(()=>{if(!S.live)setPill("demo");},2400);}
+if(S.live){
+failN++;S.online=false;nextTryT=Date.now()+Math.min(2500*failN,15000);
+/* keep the last REAL values on screen; only the badge changes. Never fall back to DEMO data. */
+setPill("off");
+if(failN===1)log("net","Răspuns întârziat — reîncerc","warn");
+else if(failN===3){log("net","Robot indisponibil ("+e.message+") — afișez ultimele date reale","err");
+toast("Robot indisponibil",e.message+" · reîncerc automat, datele demo nu sunt afișate.","err");}
+}
 }finally{polling=false;}
 }
 
@@ -1899,8 +1930,12 @@ let saved=null;try{saved=localStorage.getItem("deskbot.base");}catch(e){}
 S.base=saved!==null?saved:(hosted?"":"http://deskbot.local");
 $("baseUrl").value=S.base;
 syncRanges();syncToggles();syncSw();syncProv();fillSelects();
-S.cfg=Object.assign({},DEMO_CFG);fillPins(S.cfg);
-sizeCanvas();setPill("demo");
+/* a page opened from disk (file://) has nothing to talk to -> demo preview.
+   A page served over http(s) is the robot itself (or a known address) -> real data. */
+S.demo=!hosted&&saved===null;
+S.live=S.demo?false:true;
+S.cfg=Object.assign({},S.demo?DEMO_CFG:NEUTRAL_CFG);fillPins(S.cfg);
+sizeCanvas();setPill(S.demo?"demo":"off");
 
 const flashBar=$("flashBar");
 if(flashBar){
@@ -1939,9 +1974,9 @@ otaCard.className="card";
 otaCard.style.gridColumn="1/-1";
 otaCard.innerHTML=
 '<div class="ch"><h3>OTA · actualizare firmware</h3><span class="meta" id="otaStatus">—</span></div>'+
-'<p class="meta" style="margin:0 0 12px">Upload fișier <code>.bin</code> (merged sau app image). Scris în slotul inactiv (<code>ota_0</code> / <code>ota_1</code>) cu rollback automat dacă noul firmware nu pornește.</p>'+
+'<p class="meta" style="margin:0 0 12px">Upload fișier <code>.bin</code> (merged sau app image). Scris în slotul inactiv (<code>ota_0</code> / <code>ota_1</code>) cu rollback automat dacă noul firmware nu pornește. Necesită parola panoului (minim 8 caractere, setată în <a href="/config" style="color:var(--ok)">/config</a>); fără parolă OTA este blocat.</p>'+
 '<div class="compose">'+
-'<input type="password" id="otaToken" placeholder="X-OTA-Token (cfg.token din NVS)" autocomplete="new-password" style="flex:1">'+
+'<input type="password" id="otaToken" placeholder="Parola panoului (X-OTA-Token)" autocomplete="new-password" minlength="8" style="flex:1">'+
 '<input type="file" id="otaFile" accept=".bin,application/octet-stream" style="flex:2">'+
 '<button class="btn pri" id="otaBtn" onclick="doOta()" style="min-width:140px">Trimite OTA</button>'+
 '</div>'+
@@ -1951,13 +1986,14 @@ auditGrid.insertBefore(otaCard,auditGrid.children[auditGrid.children.length-1]);
 }
 
 log("sys","Consolă pornită · motor OLED portat din eyes.h");
+log("sys",(S.demo?"Mod DEMO (previzualizare)":"Aștept telemetrie reală de la robot"));
 log("sys","Fără difuzor: feedback exclusiv vizual");
 poll();setInterval(()=>{if(!document.hidden)poll();},1300);
-setInterval(()=>{if(!document.hidden&&!S.live&&S.st)drawHeat(S.st);},700);
+setInterval(()=>{if(!document.hidden&&!S.online&&S.st)drawHeat(S.st);},700);
 requestAnimationFrame(loop);
 spy();
 if(hosted||saved!==null)setTimeout(connect,350);
-setTimeout(()=>{if(!S.live)toast("Mod demo","Conectează robotul din pastila DEMO pentru telemetrie reală.","warn");},1200);
+setTimeout(()=>{if(S.demo)toast("Mod demo","Previzualizare locală. Deschide pagina de pe robot pentru telemetrie reală.","warn");},1200);
 setTimeout(()=>loadModels(false),900);
 })();
 </script>
@@ -2025,6 +2061,7 @@ static esp_err_t onConfig(httpd_req_t *r) {
     "<option value=gemini" + std::string(strcmp(c.ai_provider, "gemini") == 0 ? " selected" : "") + ">Doar Gemini</option></select>"
     "<label>Model Chat (gol = auto; schimbare fără restart și în Panou)</label><input name=aimodel value=\"" + htmlEsc(c.ai_model) + "\" placeholder='ex: openai/gpt-oss-120b'>"
     "<label>Parola panou (gol = neschimbata, - = fara parola; utilizator: deskbot)</label><input type=password name=webpin autocomplete=new-password>"
+    "<p style='color:#94a0ad;font-size:12px;margin:-6px 0 12px'>Minim 8 caractere. OTA cere această parolă; dacă o ștergi, OTA rămâne blocat.</p>"
     "<label>MAC PC pentru Wake-on-LAN</label><input name=mac value=\"" + htmlEsc(c.mac) + "\" placeholder='aa:bb:cc:dd:ee:ff'>"
     "<details><summary style='margin:6px 0 10px;cursor:pointer;color:#4cc2a1;font-size:13px'>Hardware / Pini (avansat — editați și în tabul Pini)</summary>"
     "<label>Tip OLED</label><select name=sh1106><option value=0" + std::string(c.sh1106 ? "" : " selected") + ">SSD1306</option><option value=1" + std::string(c.sh1106 ? " selected" : "") + ">SH1106</option></select>"
@@ -2466,6 +2503,20 @@ static esp_err_t thermal_handler(httpd_req_t *req) {
 
 static std::atomic<bool> s_ota_in_progress{false};
 
+/* ---- OTA authorisation uses the real panel password (NVS "webpin") ---- */
+static bool load_panel_pin(char *out, size_t cap) {
+  if (!out || cap < 2) return false;
+  out[0] = '\0';
+  nvs_handle_t h;
+  size_t n = cap;
+  if (nvs_open("deskbot", NVS_READONLY, &h) != ESP_OK) return false;
+  bool ok = (nvs_get_str(h, "webpin", out, &n) == ESP_OK && out[0] != '\0');
+  nvs_close(h);
+  if (!ok) out[0] = '\0';
+  return ok;
+}
+
+
 static esp_err_t send_status(httpd_req_t *req, const char *code, const char *msg) {
   httpd_resp_set_status(req, code);
   httpd_resp_set_type(req, "text/plain");
@@ -2482,22 +2533,35 @@ static esp_err_t ota_handler(httpd_req_t *req) {
   const size_t CHUNK = 4096;
   esp_err_t    result   = ESP_FAIL;
   const char  *err_msg  = NULL;
+  const char  *err_code = "500 Internal Server Error";
   void        *handle   = NULL;
   uint8_t     *buf      = NULL;
-  char         tok[96]  = {0};
-  deskbot_cfg_t cfg     = {};
+  char         tok[160] = {0};
+  char         pin[CFG_STR_MAX] = {0};
   size_t       clen     = 0;
   size_t       received = 0;
 
-  if (httpd_req_get_hdr_value_str(req, "X-OTA-Token", tok, sizeof(tok)) != ESP_OK) {
-    err_msg = "missing token";
+  if (httpd_req_get_hdr_value_str(req, "X-OTA-Token", tok, sizeof(tok)) != ESP_OK || !tok[0]) {
+    err_msg  = "missing token (X-OTA-Token = panel password)";
+    err_code = "401 Unauthorized";
     goto cleanup;
   }
-  config_load(&cfg);
-  if (strcmp(tok, cfg.token) != 0) {
-    err_msg = "bad token";
+  if (!load_panel_pin(pin, sizeof(pin))) {
+    err_msg  = "panel password not set: open /config and set one (min 8 chars) before OTA";
+    err_code = "403 Forbidden";
     goto cleanup;
   }
+  if (panel_pin_is_weak(pin)) {
+    err_msg  = "panel password too weak (min 8 chars, not a default): change it in /config";
+    err_code = "403 Forbidden";
+    goto cleanup;
+  }
+  if (!secure_equals(tok, pin)) {
+    err_msg  = "bad token";
+    err_code = "401 Unauthorized";
+    goto cleanup;
+  }
+  ESP_LOGI(TAG, "OTA authorised (panel password)");
   if (req->content_len <= 0 || (size_t)req->content_len > (size_t)4 * 1024 * 1024) {
     err_msg = "bad content length";
     goto cleanup;
@@ -2508,21 +2572,27 @@ static esp_err_t ota_handler(httpd_req_t *req) {
     handle = NULL;
     goto cleanup;
   }
-  buf = (uint8_t *)heap_caps_malloc(CHUNK, MALLOC_CAP_SPIRAM);
+  buf = (uint8_t *)heap_caps_malloc(CHUNK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!buf) buf = (uint8_t *)malloc(CHUNK);      /* no/full PSRAM must not break OTA */
   if (!buf) {
-    err_msg = "no PSRAM";
+    err_msg = "no memory for OTA buffer";
     goto cleanup;
   }
   while (received < clen) {
     vTaskDelay(1);
     size_t to_read = (clen - received) < CHUNK ? (clen - received) : CHUNK;
     int r = httpd_req_recv(req, (char *)buf, to_read);
+    if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;    /* slow client: keep the connection */
     if (r <= 0) { err_msg = "recv failed"; goto cleanup; }
     if (ota_write(handle, buf, (size_t)r) != ESP_OK) {
       err_msg = "write failed";
       goto cleanup;
     }
     received += (size_t)r;
+  }
+  if (received != clen) {
+    err_msg = "incomplete upload";
+    goto cleanup;
   }
   if (ota_finish(handle) != ESP_OK) {
     handle = NULL;
@@ -2544,8 +2614,7 @@ cleanup:
     esp_restart();
     return ESP_OK;
   }
-  return send_status(req, "500 Internal Server Error",
-                     err_msg ? err_msg : "OTA failed");
+  return send_status(req, err_code, err_msg ? err_msg : "OTA failed");
 }
 
 // ---- optional panel password: HTTP Basic, user "deskbot", password = NVS key "webpin" (empty = open, like before) ----

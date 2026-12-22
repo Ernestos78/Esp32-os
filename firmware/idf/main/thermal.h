@@ -16,6 +16,7 @@ typedef enum {
 } thermal_state_t;
 
 void            thermal_init(void);
+void           *thermal_task_handle(void);   /* stack watermark telemetry */
 bool            thermal_sensor_ok(void);
 thermal_state_t thermal_state(void);
 float           thermal_soc_celsius(void);   /* NAN when the sensor has no valid reading yet */

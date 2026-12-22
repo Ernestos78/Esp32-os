@@ -6,6 +6,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <algorithm>
+#include "ease.h"
 
 enum class Expr : uint8_t {
   NEUTRAL = 0,
@@ -67,6 +68,10 @@ public:
   void setSparkles(bool on) { spark_ = on; }
   void setScale(float s) { scale_ = std::max(0.6f, std::min(1.4f, s)); }
   void setBreathMul(float m) { breathMul_ = std::max(0.0f, std::min(2.5f, m)); }
+  /* Speaking state: a gentle procedural nod so the face looks alive while the
+     subtitle pages advance (there is no speaker on this board). */
+  void setSpeaking(bool on) { if (on && !speaking_) talkPhase_ = 0.0f; speaking_ = on; }
+  void setTalkLevel(float l) { talkLevel_ = ease::clampf(l, 0.0f, 1.0f); }
   void setBlinkMul(float m) { blinkMul_ = std::max(0.3f, std::min(2.5f, m)); }
   void setBaseGaze(float x, float y) {
     baseGX_ = std::max(-1.0f, std::min(1.0f, x));
@@ -91,7 +96,8 @@ public:
     if (dtMs > 120u) dtMs = 120u;
     lastNow_ = nowMs;
     float dt = (float)dtMs / 1000.0f;
-    float k = std::min(1.0f, dt * 11.0f);
+    /* exponential smoothing: the same motion at 15 fps and at 60 fps */
+    float k = ease::smooth(dt, 11.0f);
 
     bool comp = compact_ || userCompact_;
     applyTarget(expr_, tgt_);
@@ -125,7 +131,7 @@ public:
     cur_.mouthC += (tgt_.mouthC - cur_.mouthC) * k;
     cur_.mouthO += (tgt_.mouthO - cur_.mouthO) * k;
 
-    // Gaze target (1:1 with Studio tickEyes)
+    // Gaze target (Studio-compatible poses, delta-time smoothing)
     float tx = 0.0f, ty = 0.0f;
     if (nowMs < gazeReqUntil_) {
       tx = gazeReqX_;
@@ -163,30 +169,45 @@ public:
       tx = idleGX_;
       ty = idleGY_;
     }
-    float gk = std::min(1.0f, dt * 8.5f);
-    gazeX_ += (tx - gazeX_) * gk;
-    gazeY_ += (ty - gazeY_) * gk;
+    /* Velocity-limited chase: saccades read as eye movements instead of
+       instantaneous jumps, and stay frame-rate independent. */
+    float vmax = (nowMs < gazeReqUntil_) ? 7.5f : 4.2f;
+    gazeX_ = ease::chase(gazeX_, tx, vmax, dt);
+    gazeY_ = ease::chase(gazeY_, ty, vmax * 0.7f, dt);
 
-    // Natural blinking (with occasional double blink)
-    if (nowMs >= nextBlink_) {
-      blinkTarget_ = 1.0f;
+    /* Natural blinking: asymmetric envelope (fast close, short hold, slower
+       open), occasional long "sigh" blink, double and triple chains. */
+    if (!blinking_ && nowMs >= nextBlink_) {
+      blinking_  = true;
       blinkStart_ = nowMs;
-      if (!doubleBlink_ && (rng() % 100u) < 18u) {
-        doubleBlink_ = true;
-        nextBlink_ = nowMs + 280u;
-      } else {
-        doubleBlink_ = false;
-        uint32_t span = 2200u + (rng() % 3800u);
-        nextBlink_ = nowMs + (uint32_t)((float)span / blinkMul_);
+      bool sleepy = (expr_ == Expr::SLEEPY);
+      blinkClose_ = sleepy ? 200u : 90u;
+      blinkHold_  = sleepy ? 120u : 40u;
+      blinkOpen_  = sleepy ? 320u : 150u;
+      uint32_t r = rng() % 100u;
+      if (r < 5u)                        blinkHold_ += 120u;   /* long blink    */
+      else if (r >= 18u && r < 30u)      chain_ = 2u;          /* double blink  */
+      else if (r >= 30u && r < 34u)      chain_ = 3u;          /* triple blink  */
+      else                               chain_ = 0u;
+    }
+    if (blinking_) {
+      blink_ = ease::blink_envelope(nowMs - blinkStart_, blinkClose_, blinkHold_, blinkOpen_);
+      if (nowMs - blinkStart_ >= blinkClose_ + blinkHold_ + blinkOpen_) {
+        blinking_ = false;
+        blink_    = 0.0f;
+        if (chain_ > 1u) { chain_--; nextBlink_ = nowMs + 130u; }
+        else {
+          chain_ = 0u;
+          uint32_t span = 2200u + (rng() % 3800u);
+          nextBlink_ = nowMs + (uint32_t)((float)span / blinkMul_);
+        }
       }
     }
-    if (nowMs - blinkStart_ > (expr_ == Expr::SLEEPY ? 520u : 110u)) {
-      blinkTarget_ = 0.0f;
-    }
-    float bk = std::min(1.0f, dt * (blinkTarget_ > blink_ ? 24.0f : 15.0f));
-    blink_ += (blinkTarget_ - blink_) * bk;
 
-    if (bounce_ > 0.0f) bounce_ = std::max(0.0f, bounce_ - dt * 2.2f);
+    /* Spring-driven expression bounce (subtle overshoot instead of a decay). */
+    bounceSpring_.step(bounce_, dt, 120.0f, 13.0f);
+    bounce_ = std::max(0.0f, bounce_ - dt * 2.2f);
+    if (speaking_) talkPhase_ += dt;
   }
 
   void render() {
@@ -202,7 +223,11 @@ public:
     } else if (expr_ == Expr::ANGRY) {
       shakeX = ((int)(rng() % 3u) - 1) * 0.7f;
     }
-    float bounceY = bounce_ > 0.0f ? -sinf(bounce_ * 3.14159f) * 2.5f : 0.0f;
+    float bounceY = bounceSpring_.x * -2.5f;
+    if (speaking_) {
+      float amp = (talkLevel_ > 0.02f) ? talkLevel_ : 0.55f;
+      bounceY += -fabsf(sinf(talkPhase_ * 9.0f)) * amp * 1.6f;   /* talking nod */
+    }
     if (expr_ == Expr::PARTY) {
       bounceY += -fabsf(sinf(tSec * 14.0f)) * 4.2f;
     } else if (expr_ == Expr::EXCITED) {
@@ -440,9 +465,15 @@ private:
   float gazeX_ = 0.0f, gazeY_ = 0.0f;
   float gazeReqX_ = 0.0f, gazeReqY_ = 0.0f;
   float idleGX_ = 0.0f, idleGY_ = 0.0f;
-  float blink_ = 0.0f, blinkTarget_ = 0.0f;
+  float blink_ = 0.0f;
   float bounce_ = 0.0f;
-  bool doubleBlink_ = false;
+  bool  blinking_ = false;
+  uint8_t chain_ = 0u;
+  uint32_t blinkClose_ = 90u, blinkHold_ = 40u, blinkOpen_ = 150u;
+  bool  speaking_ = false;
+  float talkLevel_ = 0.0f;
+  float talkPhase_ = 0.0f;
+  ease::Spring bounceSpring_;
 
   uint32_t lastNow_ = 0u;
   uint32_t blinkStart_ = 0u;

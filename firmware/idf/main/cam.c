@@ -16,6 +16,7 @@
 static const char *TAG = "cam";
 static const char *TAG_CAM = "cam";
 static bool ok = false;
+static TaskHandle_t presHandle = NULL;
 static bool camMirror = false;
 static bool camVFlip = false;
 static bool camHMirror = false;
@@ -148,6 +149,8 @@ static void apply_sensor_tuning(sensor_t *sn) {
   if (sn->set_saturation) sn->set_saturation(sn, 1); // +1 saturatie culori
   apply_sensor_flip(sn);
 }
+
+void *cam_task_handle(void) { return (void *)presHandle; }
 
 bool deskbot_cam_init(const char *pins) {
   if (!pins) return false;
@@ -532,8 +535,8 @@ void cam_pause_presence(bool paused) { presPaused = paused; }
 void cam_start_presence(bool mirror) {
   camMirror = mirror;
   if (ok) {
-    if (xTaskCreatePinnedToCore(presTask, "cam", 8192, NULL, 1, NULL, 0) != pdPASS &&
-        xTaskCreatePinnedToCore(presTask, "cam", 6144, NULL, 1, NULL, 0) != pdPASS) {
+    if (xTaskCreatePinnedToCore(presTask, "cam", 8192, NULL, 1, &presHandle, 0) != pdPASS &&
+        xTaskCreatePinnedToCore(presTask, "cam", 6144, NULL, 1, &presHandle, 0) != pdPASS) {
       ESP_LOGE(TAG, "nu pot porni task-ul de prezenta");
     }
   }

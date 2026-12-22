@@ -3,6 +3,7 @@
 #include "sdkconfig.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include <string.h>
 
 static const char *TAG = "oled";
@@ -10,6 +11,10 @@ static bool ok = false;
 static bool isSh1106 = false;
 static uint8_t shadow[1024];
 static bool shadowOk = false;
+static SemaphoreHandle_t busMux = NULL;     /* UI task + boot animation share the bus */
+static uint8_t contrastNow = 0xCF;          /* value from the init sequence         */
+static bool panelOn = true;
+static uint32_t statFrames = 0, statPages = 0;
 
 #ifdef CONFIG_SCCB_HARDWARE_I2C_DRIVER_NEW
 #include "driver/i2c_master.h"
@@ -91,8 +96,21 @@ static void cmd(uint8_t c) {
   i2c_write_bytes(pkt, sizeof(pkt));
 }
 
+/* One control transaction instead of three: page address + column address.
+   Halves the I2C overhead per dirty page and removes the visible page tearing
+   that happened when a data burst slipped between two separate commands. */
+static void page_window(int page) {
+  uint8_t pkt[4];
+  pkt[0] = 0x00;
+  pkt[1] = (uint8_t)(0xB0 | (page & 0x07));
+  pkt[2] = isSh1106 ? 0x02 : 0x00;
+  pkt[3] = 0x10;
+  i2c_write_bytes(pkt, sizeof(pkt));
+}
+
 bool display_init(int sda, int scl, bool sh1106) {
   isSh1106 = sh1106;
+  if (!busMux) busMux = xSemaphoreCreateMutex();
   uint8_t addr = 0;
   if (!bus_start(sda, scl, &addr)) {
     ESP_LOGW(TAG, "OLED nu raspunde la 0x3C/0x3D (SDA=%d SCL=%d)", sda, scl);
@@ -103,9 +121,13 @@ bool display_init(int sda, int scl, bool sh1106) {
     0x8D, 0x14, 0x20, 0x02, 0xA1, 0xC8, 0xDA, 0x12,
     0x81, 0xCF, 0xD9, 0xF1, 0xDB, 0x40, 0xA4, 0xA6, 0xAF
   };
+  if (busMux) xSemaphoreTake(busMux, portMAX_DELAY);
   for (size_t i = 0; i < sizeof(initSeq); i++) cmd(initSeq[i]);
+  if (busMux) xSemaphoreGive(busMux);
   ok = true;
   shadowOk = false;
+  contrastNow = 0xCF;
+  panelOn = true;
   ESP_LOGI(TAG, "OLED gasit la 0x%02X (%s)", addr, sh1106 ? "SH1106" : "SSD1306");
   return true;
 }
@@ -114,17 +136,47 @@ bool display_ok(void) { return ok; }
 
 void display_flush(const uint8_t *fb, bool force) {
   if (!ok || !fb) return;
+  if (busMux && xSemaphoreTake(busMux, pdMS_TO_TICKS(200)) != pdTRUE) return;
+
   uint8_t pkt[129];
   pkt[0] = 0x40;
+  int sent = 0;
   for (int p = 0; p < 8; p++) {
     const uint8_t *row = fb + p * 128;
     if (!force && shadowOk && memcmp(row, shadow + p * 128, 128) == 0) continue;
-    cmd((uint8_t)(0xB0 | p));
-    cmd(isSh1106 ? 0x02 : 0x00);
-    cmd(0x10);
+    page_window(p);
     memcpy(pkt + 1, row, 128);
     i2c_write_bytes(pkt, sizeof(pkt));
     memcpy(shadow + p * 128, row, 128);
+    sent++;
   }
   shadowOk = true;
+  statFrames++;
+  statPages += (uint32_t)sent;
+  if (busMux) xSemaphoreGive(busMux);
+}
+
+void display_set_contrast(uint8_t value) {
+  if (!ok || value == contrastNow) return;
+  if (busMux && xSemaphoreTake(busMux, pdMS_TO_TICKS(50)) != pdTRUE) return;
+  cmd(0x81);
+  cmd(value);
+  contrastNow = value;
+  if (busMux) xSemaphoreGive(busMux);
+}
+
+uint8_t display_contrast(void) { return contrastNow; }
+
+void display_power(bool on) {
+  if (!ok || on == panelOn) return;
+  if (busMux && xSemaphoreTake(busMux, pdMS_TO_TICKS(50)) != pdTRUE) return;
+  cmd(on ? 0xAF : 0xAE);
+  panelOn = on;
+  if (!on) shadowOk = false;      /* the panel lost its RAM: force a full redraw */
+  if (busMux) xSemaphoreGive(busMux);
+}
+
+void display_stats(uint32_t *frames, uint32_t *pages) {
+  if (frames) *frames = statFrames;
+  if (pages)  *pages  = statPages;
 }

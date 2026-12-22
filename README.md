@@ -8,6 +8,12 @@ Licență: **GNU GPL v3.0** (`LICENSE`).
 
 ## Funcționalități principale
 
+- **HUD pe rândul de sus al OLED-ului** (`hud.h`): microfon cu bară de nivel, bare WiFi, cronometru `MM:SS`, termometru de protecție, puncte „gândește” și `Zzz` când nu e nimeni în față. Totul stă în banda de 10 px de deasupra ochilor, testat automat să nu iasă din ecran.
+- **Randare adaptivă și dimming automat** (`power.h`): 60 fps când robotul reacționează, 30 fps în repaus, 15 fps somnoros; contrastul OLED scade lin după 20 s de inactivitate și revine instant la orice input (voce, mișcare, atingeri din panou). Plafonul de luminozitate se setează din panou și se salvează în NVS.
+- **Mișcare naturală** (`ease.h` + `eyes.h`): interpolare independentă de frame-rate, saccade cu viteză limitată, clipit asimetric cu lanțuri duble/triple, arc dinamic la schimbarea stării și „nod” sincronizat cu vocea.
+- **Buget de memorie PSRAM-first** (`mem.h`): istoricul conversației, buffer-ele AI și blocurile audio mari stau în PSRAM (`MALLOC_CAP_SPIRAM`) cu fallback automat pe DRAM; DRAM-ul rămâne pentru TLS, DMA și stive.
+- **Monitorizare live în panou**: card „Sănătate sistem” (DRAM, PSRAM, temperatură, contrast, watermark-uri de stivă) și 8 carduri de telemetrie; panoul e 100% offline (fără CDN-uri) și nu mai intră singur în mod DEMO la un timeout.
+
 - **Ochi expresivi OLED 128×64** (`eyes.h`, SSD1306 / SH1106): 9 expresii (`neutral`, `happy`, `sad`, `think`, `angry`, `sleepy`, `love`, `surprised`, `wink`), clipit natural, urmărirea privirii după mișcare, mod compact pentru subtitrări (21 col.), animație de confuzie și indicator de ascultare.
 - **Activare microfon I2S configurabilă**:
   - `0` — Wake word **„Hi ESP”** (ESP-SR WakeNet9 stocat în flash)
@@ -19,7 +25,7 @@ Licență: **GNU GPL v3.0** (`LICENSE`).
   - **Chat**: implicit `openai/gpt-oss-120b` → `gemini-3.8-flash`, sau **orice model** disponibil pe cheile Groq / Gemini încărcat live din Panou (`GET /api/models`, `POST /api/model`, salvat în NVS fără repornire).
   - **Vision**: implicit `qwen/qwen3.8-27b` → `gemini-3.8-flash` (sau model Vision ales manual).
   - Cheile API pot fi schimbate oricând din panoul web `/config` (salvate în NVS; `-` șterge cheia).
-- **Comenzi locale rapide**: `care e IP?`, `cât e ceasul?`, `trezește PC` (Wake-on-LAN), `ce vezi?`, `citește asta`.
+- **Comenzi locale rapide** (fără rețea, răspuns în aceeași iterație de UI): `care e IP?`, `cât e ceasul?`, `trezește PC` (Wake-on-LAN), `ce vezi?`, `citește asta`, `pune un cronometru de…`.
 - **Server web permanent pe portul 80 (mobile-friendly)** + **mDNS** (`espressif/mdns`):
   - Accesibil în rețeaua WiFi la **`http://<IP-ul-robotului>`** (afișat pe OLED la pornire și la comanda „care e IP?”) sau la **`http://deskbot.local`**.
   - `http://localhost` funcționează doar local pe dispozitivul de pe care deschizi browserul, nu către robot.
@@ -44,6 +50,8 @@ Licență: **GNU GPL v3.0** (`LICENSE`).
 | `/api/show-ip` | `POST` | Afișează IP-ul și `deskbot.local` pe ecranul OLED |
 | `/api/cam` | `GET` | Captură JPEG live de la camera OV5640 |
 | `/api/cam-mode` | `POST` | Schimbă modul de putere/răcire cameră (`0` Eco, `1` Doar poză 0°C, `2` Continuu 10MHz) |
+| `/api/telemetry` | `GET` | Instantaneu de sănătate în JSON: DRAM/PSRAM (liber, cel mai mare bloc, minim istoric), watermark-urile stivei pentru fiecare task, FPS, cadre sărite, temperatură SoC, pagini OLED scrise, uptime |
+| `/api/brightness` | `POST` | Plafon de luminozitate OLED `{"value":0..100}`, persistat în NVS; `100` = auto (dimming adaptiv) |
 | `/license` | `GET` | Notă licență GNU GPL v3.0 |
 
 ---

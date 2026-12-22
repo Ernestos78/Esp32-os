@@ -34,6 +34,10 @@
 #include "overlay.h"
 #include "ota.h"
 #include "anim_pack.h"
+#include "mem.h"
+#include "power.h"
+#include "hud.h"
+#include "telemetry.h"
 
 static const char *MOOD_NAMES_15[15] = {
   "neutral", "happy", "sad", "think", "angry", "sleepy", "love", "surprised", "wink",
@@ -62,6 +66,14 @@ static const char *TAG = "deskbot";
 static deskbot_cfg_t cfg;
 static Gfx gfx;
 static Eyes<Gfx> eyes(gfx, 7);
+
+/* ---- power / pacing / render health ------------------------------------- */
+static power_state_t s_power;
+static TaskHandle_t hUi = nullptr, hMic = nullptr, hAsk = nullptr;
+static volatile bool webActivity = false;      /* panel touched: wake the panel  */
+static volatile uint32_t fpsNow = 0;           /* measured render rate (httpd reads it) */
+static volatile uint32_t framesTotal = 0, framesSkipped = 0;
+static volatile int32_t  timerLeftS = -1;      /* exposed to HUD + telemetry     */               /* exposed to HUD + telemetry     */
 
 // ---- animation pack (anim_pack.h): other tasks only post an event, the UI loop plays it ----
 static Anim<Gfx> anim(gfx);
@@ -237,6 +249,7 @@ static void micTask(void *) {
       micListening = true;
       behavior_on_mic_trigger();
       cam_pause_presence(true);
+      audio_reset();                       /* drain stale DMA, reset DC/AGC */
       int n = audio_record(pcm, maxSamples, 5000, &noiseFloor);
       micListening = false;
       cam_pause_presence(askBusy);
@@ -266,6 +279,7 @@ static void micTask(void *) {
         behavior_on_mic_trigger();
         cam_pause_presence(true);
         setStage("AUDIO_REC");
+        audio_reset();
         int n = audio_record(pcm, maxSamples, 5000, &noiseFloor);
         micListening = false;
         cam_pause_presence(askBusy || n > RATE / 3);
@@ -280,6 +294,7 @@ static void micTask(void *) {
       continue;
     }
 
+    audio_reset();
     int n = audio_record(pcm, maxSamples, 4000, &noiseFloor);
     if (n > RATE / 3 && utteranceWorthSending(pcm, n)) { utterN = n; utterReady = true; }
   }
@@ -532,6 +547,20 @@ static void webGetStatus(deskbot_web_status_t *out) {
   out->pres_y = pr.y;
   out->cam_mode = pr.mode;
   out->cam_sleeping = pr.sleeping;
+  out->mic_level = (int)audio_last_level();
+  out->fps = fpsNow;
+  out->frames_skipped = framesSkipped;
+  out->brightness = display_contrast();
+  out->timer_left_s = timerLeftS;
+  out->stack_ui = hUi ? (uint32_t)uxTaskGetStackHighWaterMark(hUi) : 0u;
+  out->stack_mic = hMic ? (uint32_t)uxTaskGetStackHighWaterMark(hMic) : 0u;
+  out->stack_ask = hAsk ? (uint32_t)uxTaskGetStackHighWaterMark(hAsk) : 0u;
+  {
+    TaskHandle_t hc = cam_task_handle();
+    TaskHandle_t ht = thermal_task_handle();
+    out->stack_cam = hc ? (uint32_t)uxTaskGetStackHighWaterMark(hc) : 0u;
+    out->stack_thermal = ht ? (uint32_t)uxTaskGetStackHighWaterMark(ht) : 0u;
+  }
   out->free_heap = (unsigned int)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
   out->total_heap = (unsigned int)heap_caps_get_total_size(MALLOC_CAP_INTERNAL);
   out->min_heap = (unsigned int)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
@@ -552,8 +581,55 @@ static void webGetStatus(deskbot_web_status_t *out) {
   out->has_mac = (cfg.mac[0] != '\0');
 }
 
+static volatile int brightReq = -1;    /* panel slider: 0..100 %, -1 = keep */
+
+static void webSetBrightness(int pct) {
+  if (pct < 0) pct = 0;
+  if (pct > 100) pct = 100;
+  brightReq = pct;
+  webActivity = true;
+}
+
+static void webGetTelemetry(telemetry_t *out) {
+  if (!out) return;
+  memset(out, 0, sizeof(*out));
+  out->uptime_s       = (uint32_t)(nowMs() / 1000);
+  out->dram_free      = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+  out->dram_largest   = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+  out->dram_min       = (uint32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+  out->psram_free     = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+  out->psram_largest  = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+  out->psram_total    = (uint32_t)heap_caps_get_total_size(MALLOC_CAP_SPIRAM);
+  out->rssi           = net_rssi();
+  out->thermal_state  = (int)thermal_state();
+  out->soc_c          = thermal_soc_celsius();
+  out->has_soc        = thermal_sensor_ok();
+  out->fps            = fpsNow;
+  out->frames         = framesTotal;
+  out->frames_skipped = framesSkipped;
+  out->stack_ui       = hUi ? (uint32_t)uxTaskGetStackHighWaterMark(hUi) : 0u;
+  out->stack_mic      = hMic ? (uint32_t)uxTaskGetStackHighWaterMark(hMic) : 0u;
+  out->stack_ask      = hAsk ? (uint32_t)uxTaskGetStackHighWaterMark(hAsk) : 0u;
+  {
+    TaskHandle_t hc = cam_task_handle();
+    TaskHandle_t ht = thermal_task_handle();
+    out->stack_cam = hc ? (uint32_t)uxTaskGetStackHighWaterMark(hc) : 0u;
+    out->stack_thermal = ht ? (uint32_t)uxTaskGetStackHighWaterMark(ht) : 0u;
+  }
+  out->cam_mode     = (uint8_t)cfg.cam_mode;
+  out->behavior     = (uint8_t)behavior_state();
+  out->timer_left_s = timerLeftS;
+  out->brightness   = display_contrast();
+  {
+    uint32_t f = 0, pg = 0;
+    display_stats(&f, &pg);
+    out->oled_pages = pg;
+  }
+}
+
 static void webSetMood(const char *m) {
   if (!m || !stateMux) return;
+  webActivity = true;
   if (xSemaphoreTake(stateMux, pdMS_TO_TICKS(50)) == pdTRUE) {
     webMoodReq = m;
     xSemaphoreGive(stateMux);
@@ -562,6 +638,7 @@ static void webSetMood(const char *m) {
 
 static void webSetSubtitle(const char *text, const char *m) {
   if (!stateMux) return;
+  webActivity = true;
   if (xSemaphoreTake(stateMux, pdMS_TO_TICKS(50)) == pdTRUE) {
     webSubReq = text ? text : "";
     webSubMood = (m && m[0]) ? m : "happy";
@@ -569,11 +646,12 @@ static void webSetSubtitle(const char *text, const char *m) {
   }
 }
 
-static void webTriggerWake(void) { webWakeReq = true; }
-static void webTriggerShowIp(void) { webShowIpReq = true; }
+static void webTriggerWake(void) { webWakeReq = true; webActivity = true; }
+static void webTriggerShowIp(void) { webShowIpReq = true; webActivity = true; }
 
 static void webQueueChat(const char *message) {
   if (!message || !stateMux) return;
+  webActivity = true;
   if (xSemaphoreTake(stateMux, pdMS_TO_TICKS(50)) == pdTRUE) {
     webChatReq = message;
     xSemaphoreGive(stateMux);
@@ -610,6 +688,7 @@ static void webSetCamMode(int mode) {
 
 static void webSetEyes(const deskbot_eyes_cfg_t *ec) {
   if (!ec) return;
+  webActivity = true;
   if (stateMux && xSemaphoreTake(stateMux, pdMS_TO_TICKS(50)) == pdTRUE) {
     webEyesReq = *ec;
     webEyesDirty = true;
@@ -772,11 +851,15 @@ extern "C" void app_main(void) {
   gpio_set_direction(BOOT_GPIO, GPIO_MODE_INPUT);
   gpio_set_pull_mode(BOOT_GPIO, GPIO_PULLUP_ONLY);
 
+  ai_mem_init();                     /* JSON trees -> PSRAM                     */
+  power_init(&s_power, nowMs());
+  hUi = xTaskGetCurrentTaskHandle();
+
   stateMux = xSemaphoreCreateMutex();
   askSem = xSemaphoreCreateBinary();
   if (askSem) {
-    if (xTaskCreate(askWorker, "ask", 16384, nullptr, 1, nullptr) == pdPASS ||
-        xTaskCreate(askWorker, "ask", 12288, nullptr, 1, nullptr) == pdPASS) {
+    if (xTaskCreate(askWorker, "ask", 16384, nullptr, 1, &hAsk) == pdPASS ||
+        xTaskCreate(askWorker, "ask", 12288, nullptr, 1, &hAsk) == pdPASS) {
       askWorkerReady = true;
     } else {
       ESP_LOGE(TAG, "Nu pot porni askWorker!");
@@ -788,14 +871,17 @@ extern "C" void app_main(void) {
            askWorkerReady ? 1 : 0);
   config_load(&cfg);
   {
-    nvs_handle_t nh; int32_t qc = 0, qd = -1, ts = 0;
+    nvs_handle_t nh; int32_t qc = 0, qd = -1, ts = 0, br = -1;
     if (nvs_open("deskbot", NVS_READONLY, &nh) == ESP_OK) {
       nvs_get_i32(nh, "qcnt", &qc);
       nvs_get_i32(nh, "qday", &qd);
       nvs_get_i32(nh, "timersec", &ts);
+      nvs_get_i32(nh, "bright", &br);
       nvs_close(nh);
     }
     quotaCount = qc; quotaDay = qd;
+    if (br >= 0 && br <= 100)
+      power_set_ceiling(&s_power, 0.08f + (float)br / 100.0f * 0.92f);
     /* "timersec" holds the REMAINING seconds: an absolute uptime stamp would
        look already expired after a reboot and ring immediately */
     if (ts > 0 && ts <= 24 * 3600) {
@@ -814,10 +900,11 @@ extern "C" void app_main(void) {
   vTaskDelay(pdMS_TO_TICKS(1500));
   if (bootHeld(3000)) runPortal("Setup (BOOT)");
 
-  pcm = (int16_t *)heap_caps_malloc((size_t)maxSamples * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  /* up to ~12 s of 16 kHz audio: PSRAM first, internal RAM only as fallback */
+  pcm = (int16_t *)mem::alloc((size_t)maxSamples * sizeof(int16_t));
   if (!pcm) {
     maxSamples = RATE * 2;
-    pcm = (int16_t *)malloc((size_t)maxSamples * sizeof(int16_t));
+    pcm = (int16_t *)mem::alloc((size_t)maxSamples * sizeof(int16_t));
   }
 
   bool camReady = deskbot_cam_init(cfg.cam_pins);
@@ -909,6 +996,8 @@ extern "C" void app_main(void) {
     webSetCamMode,
     webSetEyes,
     webExecLocal,
+    webGetTelemetry,
+    webSetBrightness,
   };
   webserver_start(&webHooks);
   char ipbuf[24] = {0};
@@ -922,8 +1011,8 @@ extern "C" void app_main(void) {
       float l = audio_read(tmp, 320);
       if (l >= 0) noiseFloor += (l - noiseFloor) * 0.1f;
     }
-    if (xTaskCreatePinnedToCore(micTask, "mic", 16384, nullptr, 1, nullptr, 1) != pdPASS) {
-      xTaskCreatePinnedToCore(micTask, "mic", 12288, nullptr, 1, nullptr, 1);
+    if (xTaskCreatePinnedToCore(micTask, "mic", 16384, nullptr, 1, &hMic, 1) != pdPASS) {
+      xTaskCreatePinnedToCore(micTask, "mic", 12288, nullptr, 1, &hMic, 1);
     }
   }
   if (camReady) cam_start_presence(cfg.mirror != 0);
@@ -1093,8 +1182,11 @@ extern "C" void app_main(void) {
     }
 
     if (now >= nextFrame) {
-      nextFrame += 25;
-      if (now > nextFrame + 100) nextFrame = now + 25;
+      static int64_t lastFrameAt = 0;
+      static int64_t fpsWindowAt = 0;
+      static uint32_t fpsAccum = 0;
+      float dtS = lastFrameAt ? (float)(now - lastFrameAt) * 0.001f : 0.016f;
+      lastFrameAt = now;
 
       behavior_frame_t bf;
       behavior_tick(&bf);
@@ -1189,11 +1281,59 @@ extern "C" void app_main(void) {
         }
         anim.tick((uint32_t)now);
       }
+      /* any input keeps the panel at full brightness: the robot must feel awake
+         the instant you speak, touch it or move in front of the camera */
+      if (pr.arrived || pr.moving || micListening || askBusy || webActivity) {
+        webActivity = false;
+        power_touch(&s_power, now);
+      }
+
+      eyes.setSpeaking(subOn);
       if (anim.active()) { anim.render(); subT = now; }                        // subtitle waits until the animation is over
       else { eyes.render(); drawSubtitle(now); }
+
+      /* HUD last: the face owns the middle band, the HUD lives on row 0..9 */
+      HudState hs;
+      hs.wifi_known   = net_connected();
+      hs.rssi         = net_rssi();
+      hs.mic_on       = micListening;
+      hs.mic_level    = ease::clampf(audio_last_level() / 2500.0f, 0.0f, 1.0f);
+      hs.listening    = micListening || (now < bootListenUntil);
+      hs.timer_left_s = timerAtSec ? (int32_t)(timerAtSec - (int32_t)(now / 1000)) : -1;
+      if (timerAtSec && hs.timer_left_s < 0) hs.timer_left_s = 0;
+      hs.thermal      = (int)thermal_state();
+      hs.busy         = askBusy;
+      hs.away         = pr.away;
+      hud::draw(gfx, hs, (uint32_t)now);
+      timerLeftS = hs.timer_left_s;
+
+      /* adaptive pacing + smooth dimming: 60 fps when reacting, 30 fps idle,
+         15 fps sleepy, and the contrast follows the same curve */
+      if (brightReq >= 0) {
+        int pct = brightReq;
+        brightReq = -1;
+        power_set_ceiling(&s_power, 0.08f + (float)pct / 100.0f * 0.92f);
+        config_set_int("bright", pct);
+      }
+      power_tick(&s_power, now, face == "sleepy", dtS);
+      display_set_contrast(power_contrast(&s_power));
       display_flush(gfx.fb, false);
+
+      framesTotal++;
+      if (dtS > 0.100f) framesSkipped++;      // a stall longer than 100 ms
+      fpsAccum++;
+      if (!fpsWindowAt) fpsWindowAt = now;
+      if (now - fpsWindowAt >= 1000) {
+        uint32_t ms = (uint32_t)(now - fpsWindowAt);
+        if (ms) fpsNow = fpsAccum * 1000u / ms;
+        fpsAccum = 0;
+        fpsWindowAt = now;
+      }
+
+      uint32_t iv = s_power.frame_interval_ms ? s_power.frame_interval_ms : (1000u / POWER_FPS_ACTIVE);
+      nextFrame = now + (int64_t)iv;
     }
 
-    vTaskDelay(pdMS_TO_TICKS(5));
+    vTaskDelay(1);
   }
 }

@@ -47,6 +47,10 @@ static uint8_t pick_idle_mood(void) {
 
 void behavior_init(void) {
     if (!s_mux) s_mux = xSemaphoreCreateMutex();
+    if (!s_mux) {
+        ESP_LOGE(TAG, "fara mutex: behavior ramane pe valorile implicite");
+        return;
+    }
     xSemaphoreTake(s_mux, portMAX_DELAY);
     s_state              = BEH_IDLE_WANDER;
     s_state_enter_ms     = now_ms();
@@ -72,7 +76,12 @@ static void enter_state_locked(behavior_state_t ns) {
 }
 
 void behavior_tick(behavior_frame_t *out) {
+    if (!out) return;
     int64_t now = now_ms();
+    if (!s_mux) {                     /* the UI must still get a valid frame */
+        out->mood = s_mood; out->gaze_x = s_gaze_x; out->gaze_y = s_gaze_y; out->dim = 0;
+        return;
+    }
     xSemaphoreTake(s_mux, portMAX_DELAY);
 
     if (s_state == BEH_PAUSED && now >= s_pause_until_ms)
@@ -124,6 +133,7 @@ void behavior_trigger_attention(int8_t gx, int8_t gy) {
     if (gx > 2) gx = 2;
     if (gy < -1) gy = -1;
     if (gy > 1) gy = 1;
+    if (!s_mux) return;
     xSemaphoreTake(s_mux, portMAX_DELAY);
     s_gaze_x = gx; s_gaze_y = gy;
     s_attention_until_ms = now_ms() + 2500;
@@ -132,6 +142,7 @@ void behavior_trigger_attention(int8_t gx, int8_t gy) {
 }
 
 void behavior_on_mic_trigger(void) {
+    if (!s_mux) return;
     xSemaphoreTake(s_mux, portMAX_DELAY);
     s_listen_until_ms = now_ms() + 15000;
     enter_state_locked(BEH_LISTENING);
@@ -139,6 +150,7 @@ void behavior_on_mic_trigger(void) {
 }
 
 void behavior_on_ai_start(void) {
+    if (!s_mux) return;
     xSemaphoreTake(s_mux, portMAX_DELAY);
     s_was_paused = (s_state == BEH_PAUSED);
     s_think_until_ms = now_ms() + 30000;
@@ -147,6 +159,7 @@ void behavior_on_ai_start(void) {
 }
 
 void behavior_on_ai_done(void) {
+    if (!s_mux) return;
     xSemaphoreTake(s_mux, portMAX_DELAY);
     if (s_was_paused && now_ms() < s_pause_until_ms) {
         enter_state_locked(BEH_PAUSED);
@@ -158,6 +171,7 @@ void behavior_on_ai_done(void) {
 }
 
 void behavior_on_mood(uint8_t mood_id) {
+    if (!s_mux) return;
     xSemaphoreTake(s_mux, portMAX_DELAY);
     bool in_ai_call = (s_state == BEH_THINKING || s_state == BEH_LISTENING);
     bool suppress   = (s_state == BEH_PAUSED) || (in_ai_call && s_was_paused);
@@ -173,6 +187,7 @@ void behavior_on_mood(uint8_t mood_id) {
 }
 
 void behavior_pause(uint32_t seconds) {
+    if (!s_mux) return;
     xSemaphoreTake(s_mux, portMAX_DELAY);
     s_pause_until_ms = now_ms() + (int64_t)seconds * 1000LL;
     enter_state_locked(BEH_PAUSED);
@@ -180,6 +195,7 @@ void behavior_pause(uint32_t seconds) {
 }
 
 void behavior_resume(void) {
+    if (!s_mux) return;
     xSemaphoreTake(s_mux, portMAX_DELAY);
     s_pause_until_ms = 0;
     enter_state_locked(BEH_IDLE_WANDER);
@@ -187,6 +203,7 @@ void behavior_resume(void) {
 }
 
 behavior_state_t behavior_state(void) {
+    if (!s_mux) return BEH_IDLE_WANDER;
     xSemaphoreTake(s_mux, portMAX_DELAY);
     behavior_state_t st = s_state;
     xSemaphoreGive(s_mux);

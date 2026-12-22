@@ -10,6 +10,7 @@
 #include "overlay.h"
 #include "behavior.h"
 #include "thermal.h"
+#include "mem.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <esp_system.h>
@@ -169,30 +170,48 @@ static const char *SYS_PROMPT =
   "Esti un robot mic de birou, prietenos. Raspunde in romana, in maximum doua propozitii scurte, "
   "fara emoji si fara liste. Incepe raspunsul cu una din etichetele [happy] [neutral] [think] [sad].";
 
-static std::vector<std::pair<std::string, std::string>> hist;
+/* conversation history lives in PSRAM: it grows with every turn and must not
+   fragment the internal heap that the TLS stack needs */
+static std::vector<std::pair<mem::PsString, mem::PsString>, mem::PsramAllocator<std::pair<mem::PsString, mem::PsString>>> hist;
+
+/* Response bodies can be tens of KB (model lists) and must not fragment the
+   internal heap, so the collector is type-erased and the caller decides where
+   the bytes land (std::string or a PSRAM-backed string). */
+struct BodySink {
+  virtual ~BodySink() = default;
+  virtual void put(const char *d, size_t n) = 0;
+};
+
+template <typename S>
+struct StringSink : BodySink {
+  explicit StringSink(S &s) : s_(s) {}
+  void put(const char *d, size_t n) override {
+    if (s_.size() + n <= 131072u) s_.append(d, n);   /* hard cap: never OOM on a rogue server */
+  }
+  S &s_;
+};
 
 static esp_err_t onHttp(esp_http_client_event_t *e) {
   if (e->event_id == HTTP_EVENT_ON_DATA && e->user_data && e->data_len > 0) {
-    std::string *s = (std::string *)e->user_data;
-    if (s->size() + (size_t)e->data_len <= 131072u) {
-      s->append((const char *)e->data, e->data_len);
-    }
+    static_cast<BodySink *>(e->user_data)->put((const char *)e->data, (size_t)e->data_len);
   }
   return ESP_OK;
 }
 
+template <typename S>
 static int httpReq(esp_http_client_method_t method, const char *url, const char *ctype,
                    const char *auth, const char *googKey,
-                   const uint8_t *body, size_t len, int timeoutMs, std::string &resp) {
+                   const uint8_t *body, size_t len, int timeoutMs, S &resp) {
   net_wait_time(5000);
   resp.clear();
+  StringSink<S> sink(resp);
   esp_http_client_config_t cfgH = {};
   cfgH.url = url;
   cfgH.method = method;
   cfgH.timeout_ms = timeoutMs;
   cfgH.crt_bundle_attach = esp_crt_bundle_attach;
   cfgH.event_handler = onHttp;
-  cfgH.user_data = &resp;
+  cfgH.user_data = &sink;
   cfgH.buffer_size = 4096;
   cfgH.buffer_size_tx = 2048;
 
@@ -212,12 +231,14 @@ static int httpReq(esp_http_client_method_t method, const char *url, const char 
   return code;
 }
 
+template <typename S>
 static int httpPost(const char *url, const char *ctype, const char *auth, const char *googKey,
-                    const uint8_t *body, size_t len, std::string &resp) {
+                    const uint8_t *body, size_t len, S &resp) {
   return httpReq(HTTP_METHOD_POST, url, ctype, auth, googKey, body, len, 30000, resp);
 }
 
-static int httpGet(const char *url, const char *auth, const char *googKey, std::string &resp) {
+template <typename S>
+static int httpGet(const char *url, const char *auth, const char *googKey, S &resp) {
   return httpReq(HTTP_METHOD_GET, url, nullptr, auth, googKey, nullptr, 0, 8000, resp);
 }
 
@@ -263,8 +284,7 @@ static bool sttGroq(const char *key, const int16_t *pcm, int n, std::string &tex
     "--" + bnd + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\n";
   std::string tail = "\r\n--" + bnd + "--\r\n";
   size_t dl = (size_t)n * 2, total = head.size() + 44 + dl + tail.size();
-  uint8_t *buf = (uint8_t *)heap_caps_malloc(total, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (!buf) buf = (uint8_t *)malloc(total);
+  uint8_t *buf = (uint8_t *)mem::alloc(total);
   if (!buf) { code = -2; return false; }
 
   memcpy(buf, head.data(), head.size());
@@ -276,7 +296,7 @@ static bool sttGroq(const char *key, const int16_t *pcm, int n, std::string &tex
   std::string ctype = "multipart/form-data; boundary=" + bnd;
   std::string resp;
   code = httpPost(GROQ_STT, ctype.c_str(), auth.c_str(), nullptr, buf, total, resp);
-  free(buf);
+  mem::release(buf);
   if (code != 200) { ESP_LOGW(TAG, "Groq STT HTTP %d: %.120s", code, resp.c_str()); return false; }
 
   cJSON *j = cJSON_Parse(resp.c_str());
@@ -290,17 +310,18 @@ static bool sttGroq(const char *key, const int16_t *pcm, int n, std::string &tex
 
 static bool sttGemini(const char *url, const char *key, const int16_t *pcm, int n, std::string &text, int &code) {
   size_t dl = (size_t)n * 2, wlen = 44 + dl;
-  uint8_t *wav = (uint8_t *)heap_caps_malloc(wlen, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (!wav) wav = (uint8_t *)malloc(wlen);
+  uint8_t *wav = (uint8_t *)mem::alloc(wlen);
   if (!wav) { code = -2; return false; }
   wavHeader(wav, (uint32_t)dl);
   memcpy(wav + 44, pcm, dl);
   std::string b64 = b64enc(wav, wlen);
-  free(wav);
+  mem::release(wav);
 
   cJSON *root = cJSON_CreateObject();
+  if (!root) { code = -2; return false; }
   cJSON *cands = cJSON_AddArrayToObject(root, "contents");
   cJSON *item = cJSON_CreateObject();
+  if (!item) { cJSON_Delete(root); code = -2; return false; }
   cJSON *parts = cJSON_AddArrayToObject(item, "parts");
   cJSON *p1 = cJSON_CreateObject();
   cJSON_AddStringToObject(p1, "text", "Transcrie exact ce se spune in romana sau engleza. Raspunde DOAR cu textul, fara comentarii.");
@@ -406,6 +427,7 @@ static std::string cleanModelId(const char *raw) {
 static bool openaiChatAttempt(const char *url, const char *key, const char *model,
                               cJSON *msgs, std::string &reply, int &code, bool isGroq, bool useReasoning) {
   cJSON *req = cJSON_CreateObject();
+  if (!req) { code = -2; return false; }
   cJSON_AddStringToObject(req, "model", model);
   cJSON_AddNumberToObject(req, "max_tokens", 768);
   cJSON_AddNumberToObject(req, "temperature", 0.6);
@@ -484,6 +506,7 @@ static bool runDefaultChain(const deskbot_cfg_t *c, cJSON *msgs, std::string &re
 bool ai_chat(const deskbot_cfg_t *c, const std::string &user, std::string &reply, std::string &err) {
   if (!c->groq_key[0] && !c->gemini_key[0]) { err = "Lipseste cheia API"; return false; }
   cJSON *msgs = cJSON_CreateArray();
+  if (!msgs) { err = "Memorie insuficienta"; return false; }
   auto addMsg = [&](const char *role, const char *txt) {
     cJSON *o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "role", role);
@@ -526,8 +549,8 @@ bool ai_chat(const deskbot_cfg_t *c, const std::string &user, std::string &reply
   cJSON_Delete(msgs);
   if (!ok) { err = codeMsg(code, src); return false; }
 
-  hist.push_back({"user", user});
-  hist.push_back({"assistant", reply});
+  hist.push_back(std::make_pair(mem::PsString("user"), mem::PsString(user.c_str())));
+  hist.push_back(std::make_pair(mem::PsString("assistant"), mem::PsString(reply.c_str())));
   if (hist.size() > 6) hist.erase(hist.begin(), hist.begin() + 2);
   {
     std::string parsed_text;
@@ -544,6 +567,7 @@ bool ai_vision(const deskbot_cfg_t *c, const uint8_t *jpg, size_t len, const std
   std::string dataUrl = "data:image/jpeg;base64," + b64enc(jpg, len);
 
   cJSON *msgs = cJSON_CreateArray();
+  if (!msgs) { err = "Memorie insuficienta"; return false; }
   cJSON *u = cJSON_CreateObject();
   cJSON_AddStringToObject(u, "role", "user");
   cJSON *content = cJSON_AddArrayToObject(u, "content");
@@ -611,6 +635,10 @@ static void addUnique(std::vector<std::string> &v, const std::string &id) {
   v.push_back(id);
 }
 
+void ai_mem_init(void) {
+  mem::cjson_use_psram();   /* every JSON tree we parse or print is transient + big */
+}
+
 bool ai_list_models(const deskbot_cfg_t *c, std::string &jsonOut) {
   std::vector<std::string> groqList;   /* live models + defaults, for the UI */
   std::vector<std::string> gemList;
@@ -619,7 +647,7 @@ bool ai_list_models(const deskbot_cfg_t *c, std::string &jsonOut) {
   bool fetchedGroq = false, fetchedGem = false;
 
   if (c->groq_key[0]) {
-    std::string resp;
+    mem::PsString resp;
     std::string auth = std::string("Bearer ") + c->groq_key;
     int code = httpGet(GROQ_MODELS, auth.c_str(), nullptr, resp);
     if (code == 200 && !resp.empty()) {
@@ -650,7 +678,7 @@ bool ai_list_models(const deskbot_cfg_t *c, std::string &jsonOut) {
   addUnique(groqList, "llama-3.1-8b-instant");
 
   if (c->gemini_key[0]) {
-    std::string resp;
+    mem::PsString resp;
     int code = httpGet(GEM_MODELS, nullptr, c->gemini_key, resp);
     if (code == 200 && !resp.empty()) {
       cJSON *j = cJSON_Parse(resp.c_str());
@@ -694,6 +722,7 @@ bool ai_list_models(const deskbot_cfg_t *c, std::string &jsonOut) {
   std::sort(gemList.begin(), gemList.end());
 
   cJSON *root = cJSON_CreateObject();
+  if (!root) return false;
   cJSON_AddBoolToObject(root, "ok", true);
   cJSON_AddBoolToObject(root, "has_groq", c->groq_key[0] != '\0');
   cJSON_AddBoolToObject(root, "has_gemini", c->gemini_key[0] != '\0');

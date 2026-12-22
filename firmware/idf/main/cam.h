@@ -8,6 +8,7 @@ extern "C" {
 #endif
 
 bool deskbot_cam_init(const char *pins);
+void *cam_task_handle(void);   /* presence task handle (stack watermark telemetry) */
 bool cam_ok(void);
 bool cam_photo(uint8_t **jpg, size_t *len);
 

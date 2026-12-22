@@ -34,6 +34,27 @@ run "test_thermal (SoC sensor + protection)" bash -c \
 run "test_thermal_nosensor (sensor missing)" bash -c \
   "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_thermal_nosensor test_thermal_nosensor.cpp $FW/thermal.cpp $OUT/host_rtos.o -lpthread && $OUT/test_thermal_nosensor"
 
+run "test_mem (PSRAM-first policy + allocator)" bash -c \
+  "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_mem test_mem.cpp $OUT/host_rtos.o -lpthread && $OUT/test_mem"
+
+run "test_ease (motion primitives)" bash -c \
+  "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_ease test_ease.cpp -lm && $OUT/test_ease"
+
+run "test_dsp (audio soft clip / AGC / DC blocker)" bash -c \
+  "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_dsp test_dsp.cpp -lm && $OUT/test_dsp"
+
+run "test_power (pacing, dimming, brightness ceiling)" bash -c \
+  "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_power test_power.cpp -lm && $OUT/test_power"
+
+run "test_hud (icons stay in the top band)" bash -c \
+  "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_hud test_hud.cpp -lm && $OUT/test_hud"
+
+run "test_motion (frame-rate independence, blink, speaking)" bash -c \
+  "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_motion test_motion.cpp -lm && $OUT/test_motion"
+
+run "test_telemetry (JSON payload + truncation)" bash -c \
+  "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_telemetry test_telemetry.cpp -lm && $OUT/test_telemetry"
+
 run "test_cam (capture/wake/validation)" bash -c \
   "$CC ${CFLAGS[*]} ${INC[*]} -c $FW/cam.c -o $OUT/cam_host.o && \
    $CXX ${CXXFLAGS[*]} ${INC[*]} -c test_cam.cpp -o $OUT/test_cam.o && \
@@ -70,6 +91,18 @@ if m.group(1) != html:
     print("FAIL: webserver.cpp embeds a different index.html (%d vs %d bytes)"
           % (len(m.group(1)), len(html))); sys.exit(1)
 print("OK: panel HTML identical (%d bytes)" % len(html))
+PY
+then :; else FAILED=1; fi
+
+step "panel: stays 100% offline (no external resources)"
+if python3 - "$FW" <<'PY'
+import re, sys
+html = open(sys.argv[1] + '/index.html', encoding='utf-8').read()
+bad = re.findall(r'(?:src|href)\s*=\s*["\'](https?://[^"\']+)', html)
+bad += re.findall(r'@import\s+url\(\s*["\']?(https?://[^"\')]+)', html)
+if bad:
+    print("FAIL: panel loads external resources:", bad[:5]); sys.exit(1)
+print("OK: panel is fully self-contained")
 PY
 then :; else FAILED=1; fi
 

@@ -80,13 +80,17 @@ Licență: **GNU GPL v3.0** (`LICENSE`).
 
 ## Partiții Flash (16 MB)
 
+Sursa de adevăr: `firmware/idf/partitions.csv` (offset-uri aliniate la 4 KB).
+
 | Partiție | Tip / SubTip | Offset | Dimensiune |
 | --- | --- | --- | --- |
 | `nvs` | `data / nvs` | `0x9000` | 24 KB |
-| `phy_init` | `data / phy` | `0xF000` | 4 KB |
-| `factory` | `app / factory` | `0x10000` | 4 MB |
-| `model` | `data / spiffs` | `0x410000` | 4 MB |
-| `storage` | `data / spiffs` | `0x810000` | 1 MB |
+| `otadata` | `data / ota` | `0xf000` | 8 KB |
+| `phy_init` | `data / phy` | `0x11000` | 4 KB |
+| `ota_0` | `app / ota_0` | `0x20000` | 3 MB |
+| `ota_1` | `app / ota_1` | `0x320000` | 3 MB |
+| `model` | `data / spiffs` | `0x620000` | 4 MB |
+| `storage` | `data / spiffs` | `0xA20000` | 1 MB |
 
 ---
 
@@ -95,29 +99,93 @@ Licență: **GNU GPL v3.0** (`LICENSE`).
 ### Local cu ESP-IDF (5.4.1+)
 
 ```bash
-cd deskbot/firmware/idf
+cd firmware/idf
 idf.py set-target esp32s3
 idf.py build
-idf.py -p PORT_COM flash monitor
+idf.py -p /dev/ttyACM0 flash monitor
 ```
 
-### Scriere binar combinat (`deskbot-merged.bin`)
+### Firmware gata compilat (fără ESP-IDF instalat)
+
+Fiecare build verde din CI lasă binarele ca **artifact**, iar un tag `v*` le publică
+automat în **GitHub Releases**.
+
+| Sursă | Cum ajungi la fișiere |
+|---|---|
+| **Artifact** (build pe `main` sau pe orice PR) | GitHub → *Actions* → run-ul dorit → secțiunea **Artifacts** → `deskbot-esp32s3-idf` |
+| **Release** (build pe tag) | GitHub → *Releases* → versiunea ta → descarci `deskbot-merged.bin`, `firmware.bin`, `bootloader.bin`, `partition-table.bin`, `SHA256SUMS` |
+
+Conținutul arhivei `deskbot-esp32s3-idf`:
+
+| Fișier | Rol |
+|---|---|
+| `deskbot-merged.bin` | imagine completă (bootloader + partiții + aplicație), se scrie la `0x0` |
+| `firmware.bin` (alias `deskbot.bin`) | aplicația, se scrie la `0x20000` (`ota_0`) |
+| `bootloader.bin` | bootloader-ul, la `0x0` |
+| `partition-table.bin` | tabela de partiții, la `0x8000` |
+| `srmodels.bin` | modelele ESP-SR (WakeNet), doar dacă build-ul le generează |
+| `flash_args` | argumentele exacte pentru `esptool` (pentru scrierea pe bucăți) |
+| `SHA256SUMS` | sume de control pentru verificare |
+
+#### Varianta 1 — un singur fișier (recomandat)
 
 ```bash
-esptool.py --chip esp32s3 --port PORT_COM write_flash 0x0 deskbot-merged.bin
+pip install esptool
+esptool.py --chip esp32s3 --port /dev/ttyACM0 write_flash 0x0 deskbot-merged.bin
 ```
+
+Windows: `--port COM5`. macOS: `--port /dev/tty.usbmodem1101`.
+
+#### Varianta 2 — imagini separate (utilă dacă vrei să păstrezi NVS-ul/partițiile)
+
+```bash
+esptool.py --chip esp32s3 --port /dev/ttyACM0 write_flash \
+  0x0 bootloader.bin 0x8000 partition-table.bin 0x20000 firmware.bin
+```
+
+Offset-urile corespund tabelei din `firmware/idf/partitions.csv`
+(`ota_0 = 0x20000`). Nu scrie `firmware.bin` peste `deskbot-merged.bin`.
+
+#### Varianta 3 — din browser, fără toolchain (ESP Web Flasher)
+
+1. Deschide <https://espressif.github.io/esptool-js/> (Chrome/Edge, WebSerial).
+2. **Connect** → alegi placa (`USB JTAG/serial`, 460800 baud).
+3. **Add file** → `deskbot-merged.bin`, offset `0x0`.
+4. **Program** și aștepți „Done”.
+
+Dacă placa nu apare: ține apăsat **BOOT**, apasă scurt **RESET**, apoi eliberează
+**BOOT** (intră în modul download). Verifică descărcarea cu:
+
+```bash
+sha256sum -c SHA256SUMS
+```
+
+### Publicarea unei versiuni (release automat)
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+Workflow-ul rulează structura + testele de host + build-ul ESP-IDF; dacă toate trec,
+jobul `release` creează automat release-ul `Deskbot v1.0.0` cu binarele atașate și
+notele generate din commit-uri.
 
 ### CI/CD automat
 
-- **GitLab CI** (`.gitlab-ci.yml`): după `git push`, descarcă `dist-bin/deskbot-merged.bin` din *Build → Pipelines → build-firmware*.
-- **GitHub Actions** (`.github/workflows/firmware.yml`): compilează automat firmware-ul ESP-IDF și sketch-ul `hwtest`.
+- **GitHub Actions** (`.github/workflows/firmware.yml`), pe fiecare PR și pe `main`:
+  `verify-structure` → `host-tests` (419 verificări) → `build-idf`
+  (`espressif/idf:v5.4.3`, cu ccache) → artifact cu binarele; pe tag `v*` apare și
+  release-ul.
+- Workflow-ul eșuează dacă reapare copia veche `deskbot/`, dacă o rută HTTP nu e
+  documentată în acest README sau dacă panoul nu mai e identic cu `webserver.cpp`.
 
 ---
 
 ## Notă pentru serverul Python opțional
 
-Dacă folosești și `deskbot/phone/deskbot_server.py`:
-- Păstrează fișierul existent `deskbot/phone/deskcam.py` în proiect.
+Dacă folosești și `phone/deskbot_server.py`:
+- Păstrează fișierul existent `phone/deskcam.py` în proiect.
 - Setează variabila de mediu `DESKBOT_TOKEN` cu o valoare unică (înlocuiește tokenul implicit `"schimba-ma"`).
 
 ---

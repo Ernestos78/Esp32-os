@@ -10,7 +10,7 @@
 ## Hardware
 ESP32-S3 CAM N16R8 (OV5640, PSRAM octal, flash 16 MB, doua USB-C), microfon INMP441 (I2S), OLED 0,96" 128x64 I2C (SSD1306 sau SH1106), fire de 10 cm. Pini: mic SCK 1, WS 2, SD 14; OLED SDA 41, SCL 42; camera XCLK 15, SDA 4, SCL 5, D0-D7 = 11,9,8,10,12,18,17,16, VSYNC 6, HREF 7, PCLK 13; GPIO47 si 21 = LOW, GPIO3 = HIGH (alimentare/L-R pentru mic). OLED pe I2C port 0, camera pe port 1 (nu amesteca driverele I2C vechi/noi).
 
-## Cod (ESP-IDF 5.4.x, C/C++): `deskbot/firmware/idf/main/`
+## Cod (ESP-IDF 5.4.x, C/C++): `firmware/idf/main/`
 | Fisier | Rol |
 |---|---|
 | `main.cpp` | app_main, bucla UI (25 ms), task microfon, worker AI, comenzi locale, timer, contor cereri, legarea animatiilor la evenimente |

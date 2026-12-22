@@ -79,7 +79,7 @@ Licență: **GNU GPL v3.0** (`LICENSE`).
 ### Local cu ESP-IDF (5.4.1+)
 
 ```bash
-cd deskbot/firmware/idf
+cd firmware/idf
 idf.py set-target esp32s3
 idf.py build
 idf.py -p PORT_COM flash monitor
@@ -100,8 +100,8 @@ esptool.py --chip esp32s3 --port PORT_COM write_flash 0x0 deskbot-merged.bin
 
 ## Notă pentru serverul Python opțional
 
-Dacă folosești și `deskbot/phone/deskbot_server.py`:
-- Păstrează fișierul existent `deskbot/phone/deskcam.py` în proiect.
+Dacă folosești și `phone/deskbot_server.py`:
+- Păstrează fișierul existent `phone/deskcam.py` în proiect.
 - Setează variabila de mediu `DESKBOT_TOKEN` cu o valoare unică (înlocuiește tokenul implicit `"schimba-ma"`).
 
 ---

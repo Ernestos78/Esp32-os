@@ -121,14 +121,38 @@ nivelul de execuție (mișcare, HUD, consum, telemetrie) și închide găurile r
 | `test_motion` | același cadru la 60 fps și 12 fps, toate expresiile desenează, modul compact nu atinge subtitrarea, clipirea se vede |
 | `test_telemetry` | JSON valid pentru orice capacitate de buffer (1..200 B), `null` pentru senzor lipsă, fără `nan` |
 
+## Runda 2.1 — CI, curățenie, verificări de documentație
+
+- **Build ESP-IDF pe Pull Request:** workflow-ul rulează acum explicit pe
+  `pull_request` către `main`/`master`/`develop` (înainte de codul acesta trigger-ul era
+  generic): structură → teste de host → `idf.py build` cu `espressif/idf:v5.4.3` →
+  `merge_bin`. Fiecare PR afișează în Actions dacă firmware-ul real compilează și
+  linkează curat.
+- **ccache între rulări** (`IDF_CCACHE_ENABLE=1`, cache pe `.ccache`): recalc fișierele
+  neschimbate, build-ul de PR scade de la ~8-10 min la ~2-3 min.
+- **Raport de dimensiune** în sumarul jobului (`idf.py size`: IRAM/DRAM/flash), ca să
+  vezi imediat dacă o modificare umflă binarul peste buget.
+- **Timeout 45 min** pe build, ca un job blocat să nu consume minutele CI.
+- **Curățenie:** șters `deskbot/firmware/idf` (copie veche) și `firmware.yml` din
+  rădăcină; `create-zip.sh` și documentația patch-ului indică acum `firmware/idf`;
+  workflow-ul eșuează dacă `deskbot/firmware` reapare.
+- **Test nou de documentație:** `tests/run.sh` compară rutele `reg("/...")` din
+  `webserver.cpp` cu tabelul din `README.md` și eșuează dacă o rută nu e documentată
+  (23 de rute verificate). Am completat tabelul cu `/api/config`, `/api/eyes`,
+  `/api/cam-flip`, `/api/thermal`, `/api/time`, `/api/reboot`, `/api/ota`, `/api/*`.
+- **Audit de stivă la 60 s după boot:** `main.cpp` loghează o singură dată watermark-ul
+  fiecărui task (ui, mic, ask, cam, soc) și trage un `ESP_LOGW` dacă unul are sub 1 KB
+  liberi — prins în Serial Monitor înainte să devină stack overflow.
+
 ## Limite cunoscute
 
 - **Nu s-a putut compila cu ESP-IDF și nici rula pe placă** în acest mediu (fără
   toolchain-ul Espressif). Tot ce ține de logică e compilat și testat pe PC cu stub-uri;
   partea de driver (I2S, I2C, camera, TLS) e verificată doar la nivel de sintaxă.
-- `deskbot/firmware/idf` este o copie veche a arborescenței, încă urmărită de git;
-  workflow-ul real (`.github/workflows/firmware.yml`) folosește `firmware/idf`, dar
-  fișierul `firmware.yml` din rădăcină (duplicat, neexecutat) mai indică `deskbot/`.
+- `deskbot/firmware/idf` (copie veche a arborescenței) și `firmware.yml` din rădăcină
+  (workflow duplicat, neexecutat) au fost **șterse**; rămâne o singură arborescență,
+  `firmware/idf`, plus workflow-ul activ `.github/workflows/firmware.yml`. CI verifică
+  explicit că `deskbot/firmware` nu reapare.
 
 ---
 

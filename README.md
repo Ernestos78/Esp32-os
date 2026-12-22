@@ -52,6 +52,14 @@ Licență: **GNU GPL v3.0** (`LICENSE`).
 | `/api/cam-mode` | `POST` | Schimbă modul de putere/răcire cameră (`0` Eco, `1` Doar poză 0°C, `2` Continuu 10MHz) |
 | `/api/telemetry` | `GET` | Instantaneu de sănătate în JSON: DRAM/PSRAM (liber, cel mai mare bloc, minim istoric), watermark-urile stivei pentru fiecare task, FPS, cadre sărite, temperatură SoC, pagini OLED scrise, uptime |
 | `/api/brightness` | `POST` | Plafon de luminozitate OLED `{"value":0..100}`, persistat în NVS; `100` = auto (dimming adaptiv) |
+| `/api/config` | `GET` | Configurarea curentă în JSON (fără secrete: cheile apar mascate) |
+| `/api/eyes` | `POST` | Parametrii opticii din panou (`gx`, `gy`, `scale`, `breath`, `blink`, `spark`, `compact`) |
+| `/api/cam-flip` | `GET` / `POST` | Citește / setează orientarea camerei (flip V, oglindă H) |
+| `/api/thermal` | `GET` | Starea termică: temperatură SoC, prag, dacă camera e permisă și de ce |
+| `/api/time` | `POST` | Setează ceasul (`{"epoch":...}`) când NTP nu e disponibil |
+| `/api/reboot` | `POST` | Repornește robotul (răspuns trimis înainte de reset) |
+| `/api/ota` | `POST` | Streaming firmware; cere header `X-OTA-Token` = parola reală a panoului |
+| `/api/*` | `OPTIONS` | Preflight CORS pentru apelurile din afara originii panoului |
 | `/license` | `GET` | Notă licență GNU GPL v3.0 |
 
 ---

@@ -1181,6 +1181,28 @@ extern "C" void app_main(void) {
       }
     }
 
+    /* One-shot stack audit once the system settled: a watermark under 1 KB on
+       any task is a stack overflow waiting for the worst-timed TLS packet. */
+    {
+      static bool stacksLogged = false;
+      if (!stacksLogged && now > 60000) {
+        stacksLogged = true;
+        struct { const char *name; TaskHandle_t h; } tasks[] = {
+          {"ui", hUi}, {"mic", hMic}, {"ask", hAsk},
+          {"cam", (TaskHandle_t)cam_task_handle()},
+          {"soc", (TaskHandle_t)thermal_task_handle()},
+        };
+        for (auto &t : tasks) {
+          if (!t.h) continue;
+          uint32_t wm = (uint32_t)uxTaskGetStackHighWaterMark(t.h);
+          if (wm < 1024)
+            ESP_LOGW(TAG, "stiva '%s': %lu B liberi la varf - risc de stack overflow", t.name, (unsigned long)wm);
+          else
+            ESP_LOGI(TAG, "stiva '%s': %lu B liberi la varf", t.name, (unsigned long)wm);
+        }
+      }
+    }
+
     if (now >= nextFrame) {
       static int64_t lastFrameAt = 0;
       static int64_t fpsWindowAt = 0;

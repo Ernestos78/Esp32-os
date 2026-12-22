@@ -4,22 +4,22 @@ set -euo pipefail
 echo "== Deskbot ZIP assembly =="
 
 REQUIRED=(
-  "deskbot/firmware/idf/CMakeLists.txt"
-  "deskbot/firmware/idf/partitions.csv"
-  "deskbot/firmware/idf/sdkconfig.defaults"
-  "deskbot/firmware/idf/main/CMakeLists.txt"
-  "deskbot/firmware/idf/main/thermal.h"
-  "deskbot/firmware/idf/main/thermal.cpp"
-  "deskbot/firmware/idf/main/behavior.h"
-  "deskbot/firmware/idf/main/behavior.cpp"
-  "deskbot/firmware/idf/main/overlay.h"
-  "deskbot/firmware/idf/main/overlay.cpp"
-  "deskbot/firmware/idf/main/ota.h"
-  "deskbot/firmware/idf/main/ota.cpp"
-  "deskbot/firmware/idf/main/main.cpp"
-  "deskbot/firmware/idf/main/cam.c"
-  "deskbot/firmware/idf/main/ai.cpp"
-  "deskbot/firmware/idf/main/webserver.cpp"
+  "firmware/idf/CMakeLists.txt"
+  "firmware/idf/partitions.csv"
+  "firmware/idf/sdkconfig.defaults"
+  "firmware/idf/main/CMakeLists.txt"
+  "firmware/idf/main/thermal.h"
+  "firmware/idf/main/thermal.cpp"
+  "firmware/idf/main/behavior.h"
+  "firmware/idf/main/behavior.cpp"
+  "firmware/idf/main/overlay.h"
+  "firmware/idf/main/overlay.cpp"
+  "firmware/idf/main/ota.h"
+  "firmware/idf/main/ota.cpp"
+  "firmware/idf/main/main.cpp"
+  "firmware/idf/main/cam.c"
+  "firmware/idf/main/ai.cpp"
+  "firmware/idf/main/webserver.cpp"
   ".github/workflows/firmware.yml"
 )
 
@@ -35,8 +35,9 @@ STAGE="deskbot-esp32s3-final"
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
 
-cp -a deskbot "$STAGE/"
-rm -rf "$STAGE/deskbot/firmware/idf/build" 2>/dev/null || true
+cp -a firmware "$STAGE/"
+if [ -d phone ]; then cp -a phone "$STAGE/"; fi
+rm -rf "$STAGE/firmware/idf/build" 2>/dev/null || true
 find "$STAGE" -name "*.o" -o -name "*.a" -o -name "*.elf" -o -name "*.map" 2>/dev/null | xargs -r rm -f
 
 cp -a partitions.csv sdkconfig.defaults LICENSE README.md "$STAGE/" 2>/dev/null || true

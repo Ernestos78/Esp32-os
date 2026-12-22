@@ -94,6 +94,20 @@ print("OK: panel HTML identical (%d bytes)" % len(html))
 PY
 then :; else FAILED=1; fi
 
+step "docs: every registered HTTP route is documented in README.md"
+if python3 - "$FW" <<'PY'
+import re, sys
+cpp = open(sys.argv[1] + '/webserver.cpp', encoding='utf-8').read()
+readme = open('../README.md', encoding='utf-8').read()
+routes = sorted(set(re.findall(r'reg\("([^"]+)"', cpp)))
+missing = [r for r in routes if r != '/api/*' and ('| `%s`' % r) not in readme]
+if missing:
+    print("FAIL: undocumented routes:", missing)
+    sys.exit(1)
+print("OK: %d routes documented" % (len(routes) - 1))
+PY
+then :; else FAILED=1; fi
+
 step "panel: stays 100% offline (no external resources)"
 if python3 - "$FW" <<'PY'
 import re, sys

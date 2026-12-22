@@ -37,3 +37,6 @@ models.json
 dist-bin/
 *.zip
 pkg/
+
+# CI ccache (ESP-IDF builds on pull requests)
+.ccache/

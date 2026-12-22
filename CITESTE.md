@@ -144,6 +144,23 @@ nivelul de execuție (mișcare, HUD, consum, telemetrie) și închide găurile r
   fiecărui task (ui, mic, ask, cam, soc) și trage un `ESP_LOGW` dacă unul are sub 1 KB
   liberi — prins în Serial Monitor înainte să devină stack overflow.
 
+### Ce a prins build-ul ESP-IDF din CI (imediat după activare)
+
+Build-ul real pe PR a fost activat și a găsit **două erori de compilare invizibile pe
+host**, exact genul de defect pe care un sweep cu stub-uri nu îl vede:
+
+1. **`mem.h:60` — `throw std::bad_alloc()` cu `-fno-exceptions`.** ESP-IDF compilează
+   cu excepții dezactivate (`-fno-exceptions`), deci orice `throw` oprește build-ul.
+   Acum: `throw` doar când compilatorul chiar are excepții, altfel `abort()` explicit
+   (o epuizare de memorie e o condiție fatală, nu una de ignorat în tăcere).
+2. **`main.cpp:559/560/614/615` — `void*` → `TaskHandle_t` implicit.** Identificatorii
+   de task cameră/thermal sunt `void*` (ca să nu depindă de FreeRTOS în header-e), iar
+   în C++ conversia spre `TaskHandle_t` trebuie făcută explicit. Pe host `TaskHandle_t`
+   e `void*`, deci trecea; pe Xtensa e `tskTaskControlBlock*` și e eroare.
+
+Ca să nu se mai repete: sweep-ul de sintaxă din `tests/run.sh` compilează acum cu
+`-fno-exceptions -fno-rtti`, ca aceleași flag-uri ca build-ul ESP-IDF.
+
 ## Limite cunoscute
 
 - **Nu s-a putut compila cu ESP-IDF și nici rula pe placă** în acest mediu (fără

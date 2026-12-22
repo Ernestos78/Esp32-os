@@ -556,8 +556,8 @@ static void webGetStatus(deskbot_web_status_t *out) {
   out->stack_mic = hMic ? (uint32_t)uxTaskGetStackHighWaterMark(hMic) : 0u;
   out->stack_ask = hAsk ? (uint32_t)uxTaskGetStackHighWaterMark(hAsk) : 0u;
   {
-    TaskHandle_t hc = cam_task_handle();
-    TaskHandle_t ht = thermal_task_handle();
+    TaskHandle_t hc = (TaskHandle_t)cam_task_handle();
+    TaskHandle_t ht = (TaskHandle_t)thermal_task_handle();
     out->stack_cam = hc ? (uint32_t)uxTaskGetStackHighWaterMark(hc) : 0u;
     out->stack_thermal = ht ? (uint32_t)uxTaskGetStackHighWaterMark(ht) : 0u;
   }
@@ -611,8 +611,8 @@ static void webGetTelemetry(telemetry_t *out) {
   out->stack_mic      = hMic ? (uint32_t)uxTaskGetStackHighWaterMark(hMic) : 0u;
   out->stack_ask      = hAsk ? (uint32_t)uxTaskGetStackHighWaterMark(hAsk) : 0u;
   {
-    TaskHandle_t hc = cam_task_handle();
-    TaskHandle_t ht = thermal_task_handle();
+    TaskHandle_t hc = (TaskHandle_t)cam_task_handle();
+    TaskHandle_t ht = (TaskHandle_t)thermal_task_handle();
     out->stack_cam = hc ? (uint32_t)uxTaskGetStackHighWaterMark(hc) : 0u;
     out->stack_thermal = ht ? (uint32_t)uxTaskGetStackHighWaterMark(ht) : 0u;
   }

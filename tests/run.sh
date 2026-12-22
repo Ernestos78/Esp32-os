@@ -71,7 +71,10 @@ for src in "$FW"/*.c; do
 done
 for src in "$FW"/*.cpp; do
   printf '  %-34s ' "$(basename "$src")"
-  if $CXX -std=gnu++17 -fsyntax-only -Wall -Wextra -Wno-unused-parameter "${INC[@]}" -I ../tools/idf_stubs "$src"; then
+  # -fno-exceptions / -fno-rtti mirror the ESP-IDF build flags (see log from
+  # build-idf in Actions); without them a `throw` only explodes on the device.
+  if $CXX -std=gnu++17 -fno-exceptions -fno-rtti -fsyntax-only -Wall -Wextra \
+     -Wno-unused-parameter "${INC[@]}" -I ../tools/idf_stubs "$src"; then
     echo OK
   else
     echo FAIL; FAILED=1

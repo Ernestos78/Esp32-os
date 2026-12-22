@@ -1,5 +1,7 @@
 #pragma once
 #include <stddef.h>
+typedef struct cJSON_Hooks { void *(*malloc_fn)(size_t sz); void (*free_fn)(void *ptr); } cJSON_Hooks;
+void cJSON_InitHooks(cJSON_Hooks *hooks);
 typedef struct cJSON { struct cJSON *next, *prev, *child; int type; char *valuestring; int valueint; double valuedouble; char *string; } cJSON;
 cJSON *cJSON_Parse(const char *); void cJSON_Delete(cJSON *); cJSON *cJSON_CreateObject(); cJSON *cJSON_CreateArray(); cJSON *cJSON_CreateString(const char *);
 cJSON *cJSON_GetObjectItem(const cJSON *, const char *); cJSON *cJSON_GetArrayItem(const cJSON *, int); int cJSON_GetArraySize(const cJSON *);

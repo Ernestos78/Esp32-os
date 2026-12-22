@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "config.h"
+#include "telemetry.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -50,6 +51,17 @@ typedef struct {
   char vis_model[64];
   int cam_mode;
   bool cam_sleeping;
+  /* render health + power (prize-grade telemetry) */
+  unsigned int fps;
+  unsigned int frames_skipped;
+  unsigned int stack_ui;
+  unsigned int stack_mic;
+  unsigned int stack_ask;
+  unsigned int stack_cam;
+  unsigned int stack_thermal;
+  unsigned int brightness;
+  int timer_left_s;
+  int mic_level;            /* smoothed microphone loudness (0..32767) */
 } deskbot_web_status_t;
 
 typedef struct {
@@ -74,6 +86,8 @@ typedef struct {
   void (*set_cam_mode)(int mode);
   void (*set_eyes)(const deskbot_eyes_cfg_t *cfg);
   bool (*exec_local)(const char *message, char *out_text, size_t out_cap, char *out_mood, size_t mood_cap);
+  void (*get_telemetry)(telemetry_t *out);
+  void (*set_brightness)(int percent);   /* 0..100 panel brightness ceiling */
 } deskbot_web_hooks_t;
 
 bool webserver_start(const deskbot_web_hooks_t *hooks);

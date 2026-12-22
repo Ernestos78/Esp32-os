@@ -38,3 +38,24 @@ CI (`.github/workflows/firmware.yml`) rulează `tests/run.sh` în jobul `host-te
   `subtitle[320]`) și copieri cu `snprintf` pe `sizeof`.
 - Secretele (chei API, parola panoului) stau doar în NVS, niciodată în cod;
   OTA cere parola reală a panoului în header-ul `X-OTA-Token`.
+
+## Module "prize-grade" (runda 2)
+- `mem.h` — **orice** buffer mare (istoric AI, WAV/base64, răspuns HTTP) se alocă prin
+  `mem::alloc()` (PSRAM first, fallback DRAM) și se eliberează cu `mem::release()`.
+  Nu amesteca `heap_caps_malloc` cu `free()`.
+- `ease.h` — mișcarea (ochi, clipit, arc) folosește `ease::smooth/chase/Spring`.
+  `dt` vine din timpul real; nu reveni la `lerp` cu factor fix pe cadru.
+- `power.h` — pacing-ul (60/30/15 fps) și contrastul OLED trec prin `power_tick()` +
+  `power_contrast()`; orice input nou apelează `power_touch()`.
+- `hud.h` — elementele din banda de sus (0..9 px) se desenează **după** față, ca să nu
+  fie acoperite; `test_hud` verifică să nu iasă din ecran.
+- `audiodsp.h` — semnalul microfonului trece prin `ads_dc_block` + `ads_soft_clip`;
+  poarta de voce e `ads_is_speech()`; `audio_reset()` înainte de fiecare captură.
+- `telemetry.h` — `/api/telemetry` se construiește cu `telemetry_json()` (fără alocări,
+  NUL-safe). Nu adăuga JSON scris de mână în handler.
+- Panoul: **fără resurse externe** (fără CDN de fonturi). `tests/run.sh` eșuează dacă
+  apare un `src=`/`href=`/`@import` către `http(s)://`. Previzualizarea trebuie să
+  reproducă `eyes.h` + `hud.h` (același `dt`, aceleași praguri).
+- Teste: `bash tests/run.sh` (g++/gcc + node + python3, fără ESP-IDF); ~420 de
+  verificări. Testele noi (`test_mem`, `test_ease`, `test_dsp`, `test_power`, `test_hud`,
+  `test_motion`, `test_telemetry`) rulează în același script.

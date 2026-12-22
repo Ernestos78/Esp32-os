@@ -64,13 +64,20 @@ const char *esp_err_to_name(esp_err_t e) {
   }
 }
 
-void *heap_caps_malloc(size_t size, uint32_t) { return malloc(size); }
+/* Test hook: pretend PSRAM is exhausted so the DRAM fallback path is covered. */
+int host_fail_spiram = 0;
+void *heap_caps_malloc(size_t size, uint32_t caps) {
+  if (host_fail_spiram && (caps & MALLOC_CAP_SPIRAM)) return nullptr;
+  return malloc(size);
+}
 void *heap_caps_aligned_alloc(size_t align, size_t size, uint32_t) {
   void *p = nullptr;
   if (posix_memalign(&p, align, size) != 0) return nullptr;
   return p;
 }
 void heap_caps_free(void *p) { free(p); }
+void *heap_caps_realloc(void *p, size_t size, uint32_t) { return realloc(p, size); }
+void *heap_caps_calloc(size_t n, size_t size, uint32_t) { return calloc(n, size); }
 size_t heap_caps_get_free_size(uint32_t) { return 300000; }
 size_t heap_caps_get_total_size(uint32_t) { return 512000; }
 size_t heap_caps_get_largest_free_block(uint32_t) { return 200000; }

@@ -2,6 +2,8 @@
 #include "thermal.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "driver/temperature_sensor.h"
 #include "esp_log.h"
@@ -94,6 +96,10 @@ static void sample_task(void *arg) {
     }
 }
 
+static TaskHandle_t s_task = NULL;
+
+void *thermal_task_handle(void) { return (void *)s_task; }
+
 void thermal_init(void) {
     if (!s_mux) s_mux = xSemaphoreCreateMutex();
     memset(s_active_hist, 0, sizeof(s_active_hist));
@@ -114,7 +120,7 @@ void thermal_init(void) {
             s_sensor = NULL;
         }
     }
-    if (xTaskCreatePinnedToCore(sample_task, "thermal", 3072, NULL, 3, NULL, 1) != pdPASS) {
+    if (xTaskCreatePinnedToCore(sample_task, "thermal", 3072, NULL, 3, &s_task, 1) != pdPASS) {
         ESP_LOGE(TAG, "thermal sample task could not be created");
     }
     if (s_sensor) ESP_LOGI(TAG, "SoC sensor on (warn %.0f / limit %.0f / critical %.0f C)",

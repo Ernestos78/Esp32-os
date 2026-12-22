@@ -1,4 +1,5 @@
 #include "audio.h"
+#include "audiodsp.h"
 #include "config.h"
 #include "driver/i2s_std.h"
 #include "driver/gpio.h"
@@ -18,7 +19,10 @@
 static const char *TAG = "audio";
 static i2s_chan_handle_t rx = NULL;
 static int32_t rawBuf[512];
-static float dcMic = 0.0f;
+static volatile float gLastLvl = 0;
+static int32_t dcState = 0;          /* one-pole DC blocker state (audiodsp.h)  */
+static float agcGain = 1.0f;         /* 1x..4x, fast attack / slow release      */
+static float peakEnv = 1.0f;
 
 #if DESKBOT_WAKEWORD
 static srmodel_list_t *srModels = NULL;
@@ -67,12 +71,23 @@ float audio_read(int16_t *out, int n) {
     if (e != ESP_OK || got == 0) { vTaskDelay(pdMS_TO_TICKS(5)); return -1.0f; }
     int cnt = (int)(got / 4);
     if (cnt > want) cnt = want;           /* never run past the caller's buffer */
+
+    /* one AGC update per block: keep the voice near -12 dBFS so STT hears the
+       same level whether the user whispers or leans into the board */
+    int32_t peak = 0;
+    for (int i = 0; i < cnt; i++) {
+      int32_t p = rawBuf[i] >> 14;
+      if (p < 0) p = -p;
+      if (p > peak) peak = p;
+    }
+    peakEnv = ads_ema(peakEnv, (float)peak, peak > peakEnv ? 0.55f : 0.03f);
+    agcGain = ads_agc_gain(agcGain, peakEnv, 9000.0f, 0.25f, 0.02f, 4.0f);
+
     for (int i = 0; i < cnt; i++) {
       int32_t v = rawBuf[i] >> 14;
-      dcMic += ((float)v - dcMic) * 0.002f;
-      v -= (int32_t)dcMic;
-      if (v > 32000) v = 32000;
-      if (v < -32000) v = -32000;
+      v = ads_dc_block(v, &dcState);
+      v = (int32_t)((float)v * agcGain);
+      v = ads_soft_clip(v, 30000);        /* smooth knee instead of a hard clamp */
       out[done + i] = (int16_t)v;
       sum += abs((int)v);
     }
@@ -80,6 +95,21 @@ float audio_read(int16_t *out, int n) {
   }
   return (float)sum / n;
 }
+
+void audio_reset(void) {
+  dcState = 0;
+  agcGain = 1.0f;
+  peakEnv = 1.0f;
+  gLastLvl = 0.0f;
+  if (!rx) return;
+  size_t got = 0;
+  /* drain the DMA ring: read with a zero timeout until it reports empty */
+  for (int i = 0; i < 16; i++) {
+    if (i2s_channel_read(rx, rawBuf, sizeof(rawBuf), &got, 0) != ESP_OK || got == 0) break;
+  }
+}
+
+float audio_gain(void) { return agcGain; }
 
 bool wake_init(void) {
 #if !DESKBOT_WAKEWORD
@@ -131,7 +161,6 @@ bool wake_detect(int16_t *chunk) {
   return false;
 }
 
-static volatile float gLastLvl = 0;
 float audio_last_level(void) { return gLastLvl; }
 
 int audio_record(int16_t *pcm, int maxSamples, int waitMs, float *noise) {
@@ -148,7 +177,7 @@ int audio_record(int16_t *pcm, int maxSamples, int waitMs, float *noise) {
       float lvl = audio_read(cur, BLK);
       if (lvl < 0) return 0;
       gLastLvl = lvl;
-      if (lvl > (*noise) * 2.8f + 220.0f) {
+      if (ads_is_speech(lvl, *noise, 2.8f, 220.0f)) {
         triggered = true;
         memcpy(pcm, prev, sizeof(prev));
         memcpy(pcm + BLK, cur, sizeof(cur));
@@ -169,9 +198,20 @@ int audio_record(int16_t *pcm, int maxSamples, int waitMs, float *noise) {
     gLastLvl = lvl;
     n += BLK;
     int64_t now = esp_timer_get_time() / 1000;
-    if (lvl > (*noise) * 2.3f + 200.0f) silentSince = now;
+    if (ads_is_speech(lvl, *noise, 2.3f, 200.0f)) silentSince = now;
     if (now - silentSince > 1500 && n > RATE / 2) break;   // stops after 1.5 s of silence (was 0.7 s)
     if (((n / BLK) & 3) == 0) vTaskDelay(1);
+  }
+
+  /* click-free edges: a 25 ms fade at both ends removes the DC step that the
+     encoder/STT would otherwise hear as a pop at the start of every utterance */
+  const int fi = RATE / 40;
+  if (n > fi * 2) {
+    for (int i = 0; i < fi; i++) {
+      float g = (float)i / (float)fi;
+      pcm[i]             = (int16_t)((float)pcm[i] * g);
+      pcm[n - 1 - i]     = (int16_t)((float)pcm[n - 1 - i] * g);
+    }
   }
   return n;
 }

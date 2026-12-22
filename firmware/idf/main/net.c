@@ -27,6 +27,7 @@ static volatile esp_ip4_addr_t ipAddr = {0};
 static volatile esp_ip4_addr_t netmaskAddr = {0};
 static bool inited = false;
 static volatile bool wantRetry = false;
+static volatile int retriesLeft = 0;   // extra attempts while net_connect() waits: one failed try must not open the setup portal
 static bool sntpStarted = false;
 static bool mdnsStarted = false;
 
@@ -45,6 +46,7 @@ static void onEvent(void *arg, esp_event_base_t base, int32_t id, void *data) {
     wifi_event_sta_disconnected_t *d = (wifi_event_sta_disconnected_t *)data;
     lastReason = d ? d->reason : 0;
     if (wantRetry) esp_wifi_connect();
+    else if (retriesLeft > 0) { retriesLeft--; esp_wifi_connect(); }
     else if (eg) xEventGroupSetBits(eg, FAILED);
   } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
     ip_event_got_ip_t *d = (ip_event_got_ip_t *)data;
@@ -103,6 +105,7 @@ static void reason_str(int r, char *out, size_t cap) {
 bool net_connect(const char *ssid, const char *pass, int timeoutMs, char *why, size_t whyCap) {
   net_init();
   wantRetry = false;
+  retriesLeft = 0;
   connected = false;
   lastReason = 0;
   xEventGroupClearBits(eg, GOT_IP | FAILED);
@@ -116,8 +119,10 @@ bool net_connect(const char *ssid, const char *pass, int timeoutMs, char *why, s
   esp_wifi_get_mode(&curMode);
   if (curMode == WIFI_MODE_AP) esp_wifi_set_mode(WIFI_MODE_APSTA);
   ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
+  retriesLeft = 6;
   esp_wifi_connect();
   EventBits_t b = xEventGroupWaitBits(eg, GOT_IP | FAILED, pdFALSE, pdFALSE, pdMS_TO_TICKS(timeoutMs));
+  retriesLeft = 0;
   if (b & GOT_IP) {
     if (why && whyCap) why[0] = '\0';
     char ipbuf[20];
@@ -130,7 +135,14 @@ bool net_connect(const char *ssid, const char *pass, int timeoutMs, char *why, s
     else copy_str(why, whyCap, "timeout la conectare (verifica 2.4 GHz)");
     ESP_LOGW(TAG, "WiFi esuat: %s", why);
   }
+  net_disconnect();   // stop a pending attempt, nothing may reconnect behind the caller's back
   return false;
+}
+
+void net_disconnect(void) {
+  wantRetry = false;
+  retriesLeft = 0;
+  esp_wifi_disconnect();
 }
 
 bool net_connected(void) { return connected; }

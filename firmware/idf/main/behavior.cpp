@@ -33,7 +33,6 @@ static int64_t          s_pause_until_ms    = 0;
 static int64_t          s_attention_until_ms = 0;
 static int64_t          s_listen_until_ms   = 0;
 static int64_t          s_think_until_ms    = 0;
-static bool             s_was_paused = false;
 
 static inline int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 
@@ -60,7 +59,6 @@ void behavior_init(void) {
     s_attention_until_ms = 0;
     s_listen_until_ms    = 0;
     s_think_until_ms     = 0;
-    s_was_paused         = false;
     xSemaphoreGive(s_mux);
 }
 
@@ -71,6 +69,11 @@ static void enter_state_locked(behavior_state_t ns) {
     s_state_enter_ms = now_ms();
 }
 
+// A temporary state (attention / listening / thinking) is over: go back into a pause that is still running.
+static void end_temporary_locked(void) {
+    enter_state_locked(now_ms() < s_pause_until_ms ? BEH_PAUSED : BEH_IDLE_WANDER);
+}
+
 void behavior_tick(behavior_frame_t *out) {
     int64_t now = now_ms();
     xSemaphoreTake(s_mux, portMAX_DELAY);
@@ -78,14 +81,14 @@ void behavior_tick(behavior_frame_t *out) {
     if (s_state == BEH_PAUSED && now >= s_pause_until_ms)
         enter_state_locked(BEH_IDLE_WANDER);
     if (s_state == BEH_ATTENTION_TURN && now >= s_attention_until_ms)
-        enter_state_locked(BEH_IDLE_WANDER);
+        end_temporary_locked();
     if (s_state == BEH_LISTENING && now >= s_listen_until_ms) {
         ESP_LOGW(TAG, "LISTENING timed out after 15 s");
-        enter_state_locked(BEH_IDLE_WANDER);
+        end_temporary_locked();
     }
     if (s_state == BEH_THINKING && now >= s_think_until_ms) {
         ESP_LOGW(TAG, "THINKING timed out after 30 s");
-        enter_state_locked(BEH_IDLE_WANDER);
+        end_temporary_locked();
     }
 
     switch (s_state) {
@@ -125,9 +128,12 @@ void behavior_trigger_attention(int8_t gx, int8_t gy) {
     if (gy < -1) gy = -1;
     if (gy > 1) gy = 1;
     xSemaphoreTake(s_mux, portMAX_DELAY);
-    s_gaze_x = gx; s_gaze_y = gy;
-    s_attention_until_ms = now_ms() + 2500;
-    enter_state_locked(BEH_ATTENTION_TURN);
+    // camera motion must not end a pause ("mod noapte") or interrupt listening / thinking
+    if (s_state == BEH_IDLE_WANDER || s_state == BEH_ATTENTION_TURN) {
+        s_gaze_x = gx; s_gaze_y = gy;
+        s_attention_until_ms = now_ms() + 2500;
+        enter_state_locked(BEH_ATTENTION_TURN);
+    }
     xSemaphoreGive(s_mux);
 }
 
@@ -140,7 +146,6 @@ void behavior_on_mic_trigger(void) {
 
 void behavior_on_ai_start(void) {
     xSemaphoreTake(s_mux, portMAX_DELAY);
-    s_was_paused = (s_state == BEH_PAUSED);
     s_think_until_ms = now_ms() + 30000;
     enter_state_locked(BEH_THINKING);
     xSemaphoreGive(s_mux);
@@ -148,20 +153,14 @@ void behavior_on_ai_start(void) {
 
 void behavior_on_ai_done(void) {
     xSemaphoreTake(s_mux, portMAX_DELAY);
-    if (s_was_paused && now_ms() < s_pause_until_ms) {
-        enter_state_locked(BEH_PAUSED);
-    } else if (s_state == BEH_THINKING || s_state == BEH_LISTENING) {
-        enter_state_locked(BEH_IDLE_WANDER);
-    }
-    s_was_paused = false;
+    if (now_ms() < s_pause_until_ms) enter_state_locked(BEH_PAUSED);
+    else if (s_state == BEH_THINKING || s_state == BEH_LISTENING) enter_state_locked(BEH_IDLE_WANDER);
     xSemaphoreGive(s_mux);
 }
 
 void behavior_on_mood(uint8_t mood_id) {
     xSemaphoreTake(s_mux, portMAX_DELAY);
-    bool in_ai_call = (s_state == BEH_THINKING || s_state == BEH_LISTENING);
-    bool suppress   = (s_state == BEH_PAUSED) || (in_ai_call && s_was_paused);
-    if (!suppress) {
+    if (now_ms() >= s_pause_until_ms) {          // a running pause stays a pause
         s_state          = BEH_IDLE_WANDER;
         s_state_enter_ms = now_ms();
         s_dwell_ms       = 9000;

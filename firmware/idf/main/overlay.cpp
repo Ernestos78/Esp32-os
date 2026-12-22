@@ -8,7 +8,8 @@
 static SemaphoreHandle_t s_mux = NULL;
 static overlay_t s_q[OVL_CAPACITY];
 static bool      s_used[OVL_CAPACITY];
-static uint32_t  s_seq[OVL_CAPACITY];
+static uint32_t  s_seq[OVL_CAPACITY];    // push order (one counter for all slots), so "newest / oldest" is right
+static uint32_t  s_next_seq = 0;
 
 static inline int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 
@@ -45,7 +46,7 @@ bool overlay_push(overlay_prio_t prio, uint32_t ttl_ms, const char *text, uint8_
     e->created_ms = now_ms();
     e->ttl_ms     = ttl_ms;
     s_used[slot]  = true;
-    s_seq[slot]  += 1;
+    s_seq[slot]   = ++s_next_seq;
     xSemaphoreGive(s_mux);
     return true;
 }

@@ -21,11 +21,14 @@ static int s_hist_idx = 0;
 static bool     s_cam_active = false;
 static bool     s_continuous = false;
 static int64_t  s_continuous_since_ms = 0;
+static int64_t  s_rest_until_ms = 0;          // continuous preview is resting until then
 static int64_t  s_throttle_until_ms = 0;
 
 static const uint32_t DUTY_BUDGET_OK_MS    = 12000;
 static const uint32_t DUTY_BUDGET_WARN_MS  = 6000;
 static const uint32_t CONTINUOUS_MAX_MS    = 5 * 60 * 1000;
+static const uint32_t CONTINUOUS_WARN_MS   = 2 * 60 * 1000;
+static const int64_t  CONTINUOUS_REST_MS   = 60000;
 static const int64_t  THROTTLE_LIMIT_MS    = 30000;
 static const int64_t  THROTTLE_CRITICAL_MS = 60000;
 
@@ -61,7 +64,9 @@ static void sample_task(void *arg) {
 void thermal_init(void) {
     if (!s_mux) s_mux = xSemaphoreCreateMutex();
     memset(s_active_hist, 0, sizeof(s_active_hist));
-    temperature_sensor_config_t cfg = TEMPERATURE_SENSOR_CONFIG_DEFAULT(-10, 85);
+    // Must fit inside ONE of the ESP32-S3 ranges (50..125, 20..100, -10..80, -30..50, -40..20);
+    // anything wider (e.g. -10..85) makes the install fail and the protection never sees a temperature.
+    temperature_sensor_config_t cfg = TEMPERATURE_SENSOR_CONFIG_DEFAULT(20, 100);
     if (temperature_sensor_install(&cfg, &s_sensor) != ESP_OK || !s_sensor) {
         ESP_LOGW(TAG, "SoC temp sensor unavailable; duty-cycle guard still active");
         s_sensor = NULL;
@@ -101,6 +106,7 @@ void thermal_cam_set_continuous(bool on) {
         s_continuous = on;
         memset(s_active_hist, 0, sizeof(s_active_hist));
         s_hist_idx = 0;
+        s_rest_until_ms = 0;
         if (on) s_continuous_since_ms = now_ms();
         ESP_LOGI(TAG, "continuous mode %s", on ? "ON" : "OFF");
     }
@@ -111,7 +117,6 @@ bool thermal_cam_allowed(const char **reason) {
     xSemaphoreTake(s_mux, portMAX_DELAY);
     thermal_state_t st = s_state;
     bool     cont            = s_continuous;
-    int64_t  cont_since      = s_continuous_since_ms;
     int64_t  throttle_until  = s_throttle_until_ms;
     uint32_t used_s = 0;
     for (int i = 0; i < WINDOW_S; i++) used_s += s_active_hist[i];
@@ -125,12 +130,7 @@ bool thermal_cam_allowed(const char **reason) {
         return false;
     }
 
-    if (cont) {
-        uint32_t cap = (st == THERMAL_WARN) ? (2U * 60U * 1000U) : CONTINUOUS_MAX_MS;
-        if (now_ms() - cont_since >= (int64_t)cap) {
-            if (reason) *reason = "continuous_max";
-            return false;
-        }
+    if (cont) {                     // the sensor already runs: a photo is fine (the preview has thermal_cam_stream_allowed)
         if (reason) *reason = "ok";
         return true;
     }
@@ -142,6 +142,26 @@ bool thermal_cam_allowed(const char **reason) {
     }
     if (reason) *reason = "ok";
     return true;
+}
+
+// The continuous preview: after a long run it rests for a while and then resumes by itself.
+bool thermal_cam_stream_allowed(const char **reason) {
+    if (!thermal_cam_allowed(reason)) return false;
+    bool ok = true;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    if (s_continuous) {
+        int64_t now = now_ms();
+        int64_t cap = (s_state == THERMAL_WARN) ? CONTINUOUS_WARN_MS : CONTINUOUS_MAX_MS;
+        if (now >= s_rest_until_ms && now - s_continuous_since_ms >= cap) {
+            s_rest_until_ms = now + CONTINUOUS_REST_MS;
+            s_continuous_since_ms = s_rest_until_ms;     // the next run is counted from the end of the rest
+            ESP_LOGI(TAG, "continuous preview rests %lld s", (long long)(CONTINUOUS_REST_MS / 1000));
+        }
+        ok = now >= s_rest_until_ms;
+    }
+    xSemaphoreGive(s_mux);
+    if (!ok && reason) *reason = "continuous_rest";
+    return ok;
 }
 
 bool thermal_cam_mark_active(void) {

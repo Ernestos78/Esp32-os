@@ -71,6 +71,13 @@ static const AnimInfo ANIM_INFO[AN_COUNT] = {
 };
 
 // Spoken phrase -> event. Pass text that is already lower case without diacritics (textutil.h: lowerAscii(asciiFold(x))).
+// whole-word match on a normalised utterance ("adormi" must not fire on "adormit", "canta" not on "cantar")
+inline bool animHasPhrase(const char *s, const char *p) {
+  size_t n = strlen(p);
+  for (const char *q = strstr(s, p); q; q = strstr(q + 1, p))
+    if ((q == s || q[-1] == ' ') && (q[n] == 0 || q[n] == ' ')) return true;
+  return false;
+}
 inline AnimEvent animEventFromText(const char *s) {
   static const struct { const char *p; AnimEvent e; } T[] = {
     {"te iubesc", EV_PRAISE}, {"bravo", EV_PRAISE}, {"esti super", EV_PRAISE}, {"esti cel mai bun", EV_PRAISE}, {"multumesc", EV_PRAISE}, {"mersi", EV_PRAISE},
@@ -82,7 +89,7 @@ inline AnimEvent animEventFromText(const char *s) {
     {"canta", EV_MUSIC}, {"muzica", EV_MUSIC}, {"danseaza", EV_MUSIC}, {"cantec", EV_MUSIC},
     {"la multi ani", EV_CONFETTI}, {"petrecere", EV_CONFETTI}, {"sarbatoare", EV_CONFETTI},
   };
-  for (unsigned i = 0; i < sizeof T / sizeof T[0]; i++) if (strstr(s, T[i].p)) return T[i].e;
+  for (unsigned i = 0; i < sizeof T / sizeof T[0]; i++) if (animHasPhrase(s, T[i].p)) return T[i].e;
   return EV_NONE;
 }
 inline AnimId animIdFromName(const char *n) {

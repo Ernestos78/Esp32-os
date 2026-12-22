@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <time.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
@@ -67,6 +68,7 @@ static volatile int pendEv = 0, pendA = 0, pendB = 0;
 static volatile bool visionBusy = false;
 static volatile bool silentWakeReq = false;   // "Hi ESP" heard, then silence: answered offline with time / IP
 static volatile int32_t timerAtSec = 0;      // uptime second when the timer ends, 0 = none (32-bit so reads/writes are atomic)
+static volatile uint32_t timerRestore = 0;   // wall-clock end saved in NVS, applied after a reboot once the clock is known
 static int64_t timerRingUntil = 0;
 static inline void postAnim(AnimEvent e, int a = 0, int b = 0) { pendA = a; pendB = b; pendEv = (int)e; }
 
@@ -266,8 +268,9 @@ static void micTask(void *) {
         setStage("AUDIO_REC");
         int n = audio_record(pcm, maxSamples, 5000, &noiseFloor);
         micListening = false;
-        cam_pause_presence(askBusy || n > RATE / 3);
-        if (n > RATE / 3 && utteranceWorthSending(pcm, n)) { utterN = n; utterReady = true; }
+        bool send = n > RATE / 3 && utteranceWorthSending(pcm, n);
+        cam_pause_presence(askBusy || send);     // noise that is not sent must not leave the camera paused
+        if (send) { utterN = n; utterReady = true; }
         else if (n <= RATE / 3) silentWakeReq = true;
         setStage("IDLE");
         resume = true;
@@ -298,9 +301,8 @@ static bool tryInstantLocalCmd(const std::string &heard, std::string &outText, s
   deskbot_cfg_t snapCfg;
   copyCfgSafe(&snapCfg);
 
-  if (n.find("trezeste pc") != std::string::npos || n.find("porneste pc") != std::string::npos ||
-      n.find("wake pc") != std::string::npos || n.find("wake on lan") != std::string::npos ||
-      n == "wol") {
+  if (has_word_prefix(n, "trezeste pc") || has_word_prefix(n, "porneste pc") ||
+      has_word_prefix(n, "wake pc") || has_phrase(n, "wake on lan") || n == "wol") {
     if (!snapCfg.mac[0]) {
       outText = "Nu am MAC-ul setat.";
       outMood = "sad";
@@ -314,9 +316,9 @@ static bool tryInstantLocalCmd(const std::string &heard, std::string &outText, s
     return true;
   }
 
-  if (n == "ip" || n.find("care e ip") != std::string::npos || n.find("adresa ip") != std::string::npos ||
-      n.find("ce ip") != std::string::npos || n.find("ce retea") != std::string::npos ||
-      n.find("show ip") != std::string::npos || n.find("arata ip") != std::string::npos) {
+  if (n == "ip" || has_phrase(n, "care e ip") || has_phrase(n, "care e ipul") || has_phrase(n, "adresa ip") ||
+      has_phrase(n, "adresa ipul") || has_phrase(n, "ce ip") || has_phrase(n, "ce retea") || has_phrase(n, "ce reteaua") ||
+      has_phrase(n, "show ip") || has_phrase(n, "arata ip") || has_phrase(n, "arata ipul")) {
     char ipbuf[24] = {0};
     net_ip(ipbuf, sizeof(ipbuf));
     outText = std::string("IP: ") + ipbuf + " (" DESKBOT_HOSTNAME ".local)";
@@ -324,8 +326,8 @@ static bool tryInstantLocalCmd(const std::string &heard, std::string &outText, s
     return true;
   }
 
-  if (n == "ceas" || n == "ora" || n.find("cat e ceasul") != std::string::npos ||
-      n.find("ce ora") != std::string::npos || n.find("cat este ora") != std::string::npos) {
+  if (n == "ceas" || n == "ora" || has_phrase(n, "cat e ceasul") || has_phrase(n, "cat e ora") ||
+      has_phrase(n, "cat este ora") || (has_phrase(n, "ce ora") && !has_phrase(n, "la ce ora"))) {
     int h = 0, m = 0;
     bool ok = net_time(&h, &m, nullptr, nullptr, nullptr);
     if (!ok && allowSntpWait) {
@@ -349,65 +351,55 @@ static bool tryInstantLocalCmd(const std::string &heard, std::string &outText, s
 }
 
 // ---- voice timer + animation events from what was heard ----
-static int spokenNumber(const std::string &n, int *unitSecs) {
-  *unitSecs = 60;
-  if (n.find("secund") != std::string::npos) *unitSecs = 1;
-  else if ((n.find(" ora") != std::string::npos || n.find(" ore") != std::string::npos) && n.find("minut") == std::string::npos) *unitSecs = 3600;
-  for (size_t i = 0; i < n.size(); i++) if (n[i] >= '0' && n[i] <= '9') { int v = 0; while (i < n.size() && n[i] >= '0' && n[i] <= '9') v = v * 10 + (n[i++] - '0'); return v; }
-  if (n.find("jumatate") != std::string::npos) { *unitSecs = 60; return 30; }
-  static const struct { const char *w; int v; } W[] = {{" cincisprezece ", 15}, {" douazeci ", 20}, {" treizeci ", 30}, {" patruzeci ", 40}, {" cincizeci ", 50}, {" saizeci ", 60},
-    {" zece ", 10}, {" noua ", 9}, {" opt ", 8}, {" sapte ", 7}, {" sase ", 6}, {" cinci ", 5}, {" patru ", 4}, {" trei ", 3}, {" doua ", 2}, {" doi ", 2},
-    {" un minut", 1}, {" o ora", 1}, {" o secunda", 1}};
-  std::string p = " " + n + " ";
-  for (unsigned i = 0; i < sizeof W / sizeof W[0]; i++) if (p.find(W[i].w) != std::string::npos) return W[i].v;
-  return 0;
+// sec = 0 cancels. The end is stored as wall-clock time, so a running timer survives a reboot.
+static void setTimer(long sec) {
+  timerRestore = 0;
+  timerAtSec = sec > 0 ? (int32_t)(nowMs() / 1000 + sec) : 0;
+  if (sec > 0 && net_time(nullptr, nullptr, nullptr, nullptr, nullptr)) config_set_int("timerend", (int)(uint32_t)(time(nullptr) + sec));
+  else config_erase_key("timerend");
 }
 
 static bool animTextHook(const std::string &heard, std::string &outText, std::string &outMood) {
   std::string n = norm_text(heard);
-  bool wantTimer = n.find("timer") != std::string::npos || n.find("cronometru") != std::string::npos || n.find("temporizator") != std::string::npos ||
-                   n.find("alarma") != std::string::npos;
+  bool wantTimer = has_word_prefix(n, "timer") || has_word_prefix(n, "cronometr") || has_word_prefix(n, "temporizator") ||
+                   has_phrase(n, "alarma") || has_phrase(n, "alarme") || has_phrase(n, "alarmele");
   if (wantTimer) {
     if (n.find("opreste") != std::string::npos || n.find("anuleaza") != std::string::npos || n.find("sterge") != std::string::npos) {
-      timerAtSec = 0;
-      config_begin_batch();
-      config_set_int_batch("timersec", 0);
-      config_commit_batch();
+      setTimer(0);
       outText = "Timer oprit."; outMood = "neutral"; return true;
     }
-    {   // "alarma la 7" / "la ora 7" = a clock time; only relative timers are supported
-      size_t la = n.find(" la ");
-      bool clockTime = n.find(" la ora ") != std::string::npos || (la != std::string::npos && la + 4 < n.size() && n[la + 4] >= '0' && n[la + 4] <= '9');
-      if (clockTime && n.find("peste") == std::string::npos) { outText = "Pot doar timer, ex: peste 10 minute."; outMood = "think"; return true; }
-    }
-    int unit = 60, v = spokenNumber(n, &unit);
-    bool verb = n.find("pune") != std::string::npos || n.find("seteaza") != std::string::npos || n.find("porneste") != std::string::npos ||
-                n.find("fa ") != std::string::npos || n.find("vreau") != std::string::npos;
-    if (v <= 0 && !verb) return false;                       // just talking about timers: normal AI answer
-    if (v <= 0 || (int64_t)v * unit > 24 * 3600) { outText = "Cate minute sa pun?"; outMood = "think"; return true; }
-    timerAtSec = (int32_t)(nowMs() / 1000 + (int64_t)v * unit);
-    config_begin_batch();
-    config_set_int_batch("timersec", timerAtSec);
-    config_commit_batch();
-    char b[40];
-    snprintf(b, sizeof b, "Timer: %d %s.", v, unit == 1 ? "sec" : (unit == 3600 ? "ore" : "min"));
-    outText = b; outMood = "happy";
+    if (is_clock_time(n)) { outText = "Pot doar timer, ex: peste 10 minute."; outMood = "think"; return true; }   // "alarma la 7"
+    long sec = parse_duration_s(n);
+    bool verb = has_word_prefix(n, "pune") || has_word_prefix(n, "seteaza") || has_word_prefix(n, "porneste") ||
+                has_phrase(n, "fa") || has_word_prefix(n, "vreau");
+    if (sec <= 0 && !verb) return false;                       // just talking about timers: normal AI answer
+    if (sec <= 0 || sec > 24 * 3600) { outText = "Cate minute sa pun?"; outMood = "think"; return true; }
+    setTimer(sec);
+    outText = "Timer: " + format_duration(sec) + "."; outMood = "happy";
     postAnim(EV_TIMER_SET);
     return true;
   }
-  if (n.find("cate cereri") != std::string::npos || n.find("cereri azi") != std::string::npos || n.find("cat mai pot") != std::string::npos ||
+  if (n.find("cate cereri") != std::string::npos || n.find("cereri azi") != std::string::npos ||
+      (has_phrase(n, "cat mai pot") && word_count(n) <= 5) ||
       n.find("limita api") != std::string::npos || n.find("limita de cereri") != std::string::npos) {
     int s = 0, ch = 0, v = 0, bk = 0;
     ai_stats(&s, &ch, &v, &bk);
-    char b[64];
-    snprintf(b, sizeof b, "Azi: %d cereri API (%d voce, %d chat).", quotaCount, s, ch);
+    int today = quotaToday();
+    int used = (today >= 0 && today != quotaDay) ? 0 : quotaCount;
+    char b[96];
+    snprintf(b, sizeof b, "Azi: %d cereri API. De la pornire: %d voce, %d chat.", used, s, ch);
     outText = b; outMood = "neutral";
     return true;
   }
   AnimEvent ev = animEventFromText(n.c_str());
-  if (ev == EV_SLEEP) { postAnim(EV_SLEEP); outText = "Noapte buna!"; outMood = "sleepy"; return true; }
-  if (ev != EV_NONE && ev != EV_TIME) postAnim(ev);     // praise / music / idea / confetti ...: it plays while the normal answer is prepared
+  // only a short "noapte buna" puts it to sleep; "cum se spune noapte buna in engleza" is a question
+  if (ev == EV_SLEEP && word_count(n) <= 5) { postAnim(EV_SLEEP); outText = "Noapte buna!"; outMood = "sleepy"; return true; }
+  if (ev != EV_NONE && ev != EV_TIME && ev != EV_SLEEP) postAnim(ev);     // praise / music / idea / confetti ...: it plays while the normal answer is prepared
   return false;
+}
+
+static const char *photoFailText() {
+  return thermal_state() >= THERMAL_LIMIT ? "Prea cald pentru camera." : "Poza a esuat.";
 }
 
 static bool handleLocalCmd(const std::string &heard, std::string &outText, std::string &outMood) {
@@ -432,7 +424,7 @@ static bool handleLocalCmd(const std::string &heard, std::string &outText, std::
     uint8_t *jpg = nullptr; size_t len = 0;
     setStage("CAM_PHOTO");
     visionBusy = true;
-    if (!cam_photo(&jpg, &len)) { visionBusy = false; outText = "Poza a esuat."; outMood = "sad"; return true; }
+    if (!cam_photo(&jpg, &len)) { visionBusy = false; outText = photoFailText(); outMood = "sad"; return true; }
     std::string raw, err;
     setStage("ASK_VISION");
     bool ok = ai_vision(&snapCfg, jpg, len, ai_vision_prompt(vMode), raw, err);
@@ -444,16 +436,15 @@ static bool handleLocalCmd(const std::string &heard, std::string &outText, std::
   }
 
   std::string n = norm_text(heard);
-  bool isVision = n.find("ce e asta") != std::string::npos || n.find("ce este asta") != std::string::npos ||
-                  n.find("ce i asta") != std::string::npos || n.find("what is this") != std::string::npos ||
-                  n.find("what do you see") != std::string::npos;
-  bool isRead   = n.find("read this") != std::string::npos;
+  bool isVision = has_phrase(n, "ce e asta") || has_phrase(n, "ce este asta") || has_phrase(n, "ce i asta") ||
+                  has_phrase(n, "what is this") || has_phrase(n, "what do you see");
+  bool isRead   = has_phrase(n, "read this");
   if (isVision || isRead) {
     if (!cam_ok()) { outText = "Nu am camera."; outMood = "sad"; return true; }
     uint8_t *jpg = nullptr; size_t len = 0;
     setStage("CAM_PHOTO");
     visionBusy = true;
-    if (!cam_photo(&jpg, &len)) { visionBusy = false; outText = "Poza a esuat."; outMood = "sad"; return true; }
+    if (!cam_photo(&jpg, &len)) { visionBusy = false; outText = photoFailText(); outMood = "sad"; return true; }
     std::string raw, err;
     setStage("ASK_VISION");
     bool ok = ai_vision(&snapCfg, jpg, len, ai_vision_prompt(isRead ? VISION_READ : VISION_SEE), raw, err);
@@ -692,11 +683,12 @@ static void ota_verify_task(void *arg) {
   (void)arg;
   const int64_t deadline_ms = 90000;
   int64_t start = esp_timer_get_time() / 1000;
+  static deskbot_cfg_t c;          // ~1.3 KB: keep it off the small stack
+  config_load(&c);
 
   while (true) {
     vTaskDelay(pdMS_TO_TICKS(2000));
     int64_t elapsed = esp_timer_get_time() / 1000 - start;
-    deskbot_cfg_t c; config_load(&c);
 
     if (!config_has_wifi(&c)) {
       ota_mark_healthy();
@@ -759,7 +751,7 @@ extern "C" void app_main(void) {
   ota_init();
 
   if (ota_pending_verify()) {
-    xTaskCreate(ota_verify_task, "ota_v", 3072, NULL, 3, NULL);
+    xTaskCreate(ota_verify_task, "ota_v", 6144, NULL, 3, NULL);   // a stack overflow here would roll every update back
   }
 
   gpio_reset_pin(BOOT_GPIO);
@@ -782,15 +774,15 @@ extern "C" void app_main(void) {
            askWorkerReady ? 1 : 0);
   config_load(&cfg);
   {
-    nvs_handle_t nh; int32_t qc = 0, qd = -1, ts = 0;
+    nvs_handle_t nh; int32_t qc = 0, qd = -1, te = 0;
     if (nvs_open("deskbot", NVS_READONLY, &nh) == ESP_OK) {
       nvs_get_i32(nh, "qcnt", &qc);
       nvs_get_i32(nh, "qday", &qd);
-      nvs_get_i32(nh, "timersec", &ts);
+      nvs_get_i32(nh, "timerend", &te);
       nvs_close(nh);
     }
     quotaCount = qc; quotaDay = qd;
-    timerAtSec = ts;
+    timerRestore = (uint32_t)te;
   }
   config_drive_pins(&cfg);
   vTaskDelay(pdMS_TO_TICKS(50));
@@ -1121,8 +1113,15 @@ extern "C" void app_main(void) {
         if (pr.arrived && (!anim.active() || anim.sleeping())) anim.trigger(EV_PERSON_ARRIVED);
         if (subtitleFresh) { subtitleFresh = false; if (anim.sleeping()) anim.trigger(EV_WAKE); }
         if (anim.sleeping() && (pr.moving || busy)) anim.trigger(EV_WAKE);
+        if (timerRestore && !timerAtSec && net_time(nullptr, nullptr, nullptr, nullptr, nullptr)) {   // set before a reboot
+          int32_t left = (int32_t)(timerRestore - (uint32_t)time(nullptr));
+          timerRestore = 0;
+          if (left > -120 && left <= 24 * 3600) timerAtSec = (int32_t)(now / 1000 + (left > 0 ? left : 1));
+          else config_erase_key("timerend");
+        }
         if (timerAtSec && now / 1000 >= timerAtSec) {                                   // timer finished: bell rings until you speak / press BOOT (max 30 s)
           timerAtSec = 0; timerRingUntil = now + 30000;
+          config_erase_key("timerend");
           anim.trigger(EV_TIMER, 1);
           setSubtitle("Timer gata!");
         }

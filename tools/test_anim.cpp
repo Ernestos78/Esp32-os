@@ -24,7 +24,9 @@ int main(int argc,char**argv){
   FB fb; Anim<FB> an(fb);
   // events
   CHECK(animEventFromText("te iubesc mult")==EV_PRAISE); CHECK(animEventFromText("cat e ceasul acum")==EV_TIME);
-  CHECK(animEventFromText("trezeste pc")==EV_NONE); CHECK(animIdFromName("stars")==AN_STARS);
+  CHECK(animEventFromText("trezeste pc")==EV_NONE);
+  CHECK(animEventFromText("adormi")==EV_SLEEP); CHECK(animEventFromText("am adormit aseara")==EV_NONE);
+  CHECK(animEventFromText("cantar de bucatarie")==EV_NONE); CHECK(animEventFromText("canta ceva")==EV_MUSIC); CHECK(animIdFromName("stars")==AN_STARS);
   for(int id=0;id<AN_COUNT;id++){
     int a=0,b=0; if(id==AN_CLOCK){a=9;b=41;} if(id==AN_MUSIC||id==AN_GLITCH||id==AN_ALARM)a=0;
     an.start((AnimId)id,a,b);

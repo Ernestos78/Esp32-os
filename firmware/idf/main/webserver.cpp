@@ -708,14 +708,14 @@ kbd{font:500 10px/1 var(--font-mono);padding:4px 6px;border-radius:var(--r-sm);b
 <div><label>Model vision</label><select id="selVis"></select></div>
 </div>
 <div class="grid2" style="margin-top:11px">
-<div><label>ID chat personalizat</label><input id="custChat" placeholder="ex: llama-3.3-70b-versatile" maxlength="63"></div>
+<div><label>ID chat personalizat</label><input id="custChat" placeholder="ex: openai/gpt-oss-20b" maxlength="63"></div>
 <div><label>ID vision personalizat</label><input id="custVis" placeholder="opțional" maxlength="63"></div>
 </div>
 <div class="compose" style="margin-top:13px">
 <button class="btn pri" style="flex:1" onclick="applyModel()">Aplică în NVS</button>
 <button class="btn" id="loadBtn" onclick="loadModels(true)">Încarcă catalogul</button>
 </div>
-<p class="meta" id="modelNote" style="margin:12px 0 0">Chat: openai/gpt-oss-120b → 20b. Vision: meta-llama/llama-4-scout-17b-16e-instruct. STT: Gemini 2.5 Flash (rezerva Whisper).</p>
+<p class="meta" id="modelNote" style="margin:12px 0 0">Chat: openai/gpt-oss-120b → 20b. Vision: qwen/qwen3.8-27b. STT: Gemini 3.5 Flash-Lite (rezerva Whisper).</p>
 </div>
 <div class="stage">
 <div class="card">
@@ -985,6 +985,7 @@ const S={live:false,base:"",st:null,cfg:null,cat:{groq:[],gemini:[]},fetched:fal
 prov:"auto",model:"",vis:"",mood:"neutral",manualMood:false};
 let events=[],lastSub="",wakeUntil=0,liveCam=false,liveTimer=0,camRot=0,camInv=false,camVf=false,camHm=false;
 let rssiHist=[],fps=0,frames=0,fpsT=0,visible=true,moodTimer=0,wasBusy=false;
+let lost=false,pollFails=0,cfgReal=false; // robot lost (keep retrying) / form holds the robot's own settings
 function holdMood(m,ms){clearTimeout(moodTimer);S.manualMood=true;S.mood=m;
 moodTimer=setTimeout(()=>{S.manualMood=false;},ms||9000);}
 function releaseMood(){clearTimeout(moodTimer);S.manualMood=false;}
@@ -1030,13 +1031,13 @@ ai_model:"",vis_model:"",cam_mode:0,mac:"a4:bb:6d:11:22:33",wake:0,sh1106:0,mirr
 sda:41,scl:42,sck:1,ws:2,sd:14,low_pins:"47,21",high_pins:"3",cam_pins:DEFCAM};
 
 /* ============================ transport ============================ */
-function api(path,init){
-const ctl=new AbortController();const to=setTimeout(()=>ctl.abort(),2600);
+function api(path,init,ms){
+const ctl=new AbortController();const to=setTimeout(()=>ctl.abort(),ms||4000);
 return fetch((S.base||"")+path,Object.assign({cache:"no-store",signal:ctl.signal},init||{}))
 .finally(()=>clearTimeout(to));
 }
 async function post(path,body){
-if(!S.live)return demoEffect(path,body);
+if(!S.live){if(lost){toast("Offline","Robotul nu răspunde încă.","err");return null;}return demoEffect(path,body);}
 try{
 const r=await api(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body||{})});
 if(!r.ok)throw new Error("HTTP "+r.status);
@@ -1091,18 +1092,20 @@ try{localStorage.setItem("deskbot.base",v);}catch(e){}
 try{
 const r=await api("/api/status");
 if(!r.ok)throw new Error("HTTP "+r.status);
-S.st=await r.json();S.live=true;setPill("live");
+S.st=await r.json();S.live=true;lost=false;pollFails=0;setPill("live");
 toast("Conectat","Telemetrie reală de la "+(S.st.ip||"robot"),"ok");
 log("net","Conectat la "+(S.base||"same-origin"));
 $("conn").classList.remove("on");
 syncClock();loadCfg();loadModels(false);poll();
 }catch(e){
 S.live=false;setPill("off");
-toast("Nu răspunde",(v||"same-origin")+" · "+e.message+". Rămân în DEMO.","err");
-setTimeout(()=>{if(!S.live)setPill("demo");},2600);
+// page served by the robot itself (and not a 404 from some other host): keep trying instead of faking data
+lost=!v&&location.protocol.startsWith("http")&&e.message!=="HTTP 404";
+toast("Nu răspunde",(v||"same-origin")+" · "+e.message+(lost?". Reîncerc.":". Rămân în DEMO."),"err");
+if(!lost)setTimeout(()=>{if(!S.live)setPill("demo");},2600);
 }
 }
-function useDemo(){S.live=false;S.base="";try{localStorage.removeItem("deskbot.base");}catch(e){}
+function useDemo(){S.live=false;lost=false;cfgReal=false;S.base="";try{localStorage.removeItem("deskbot.base");}catch(e){}
 setPill("demo");$("conn").classList.remove("on");S.cfg=Object.assign({},DEMO_CFG);fillPins(S.cfg);
 toast("Mod demo","Telemetrie simulată, toate comenzile răspund local.","warn");}
 function setPill(k){const p=$("pill");p.className="pill "+k;
@@ -1574,6 +1577,7 @@ return cv;
 }
 function capture(){
 $("camPh").style.display="none";
+if(!S.live&&lost){toast("Offline","Robotul nu răspunde încă.","err");return;}
 if(!S.live){const cv=demoFrame();cv.style.display="block";$("camImg").style.display="none";applyCamFx();
 $("camTime").textContent=new Date().toLocaleTimeString("ro-RO");$("camStamp").textContent="cadru simulat";return;}
 const im=$("camImg");
@@ -1598,8 +1602,8 @@ $("provSeg").innerHTML=PROVS.map(([v,l])=>'<button class="btn sm" data-p="'+v+'"
 $("provSeg").addEventListener("click",e=>{const b=e.target.closest("[data-p]");if(!b)return;
 S.prov=b.dataset.p;syncProv();fillSelects();});
 function syncProv(){document.querySelectorAll("#provSeg [data-p]").forEach(b=>b.classList.toggle("on",b.dataset.p===S.prov));}
-const DEFCAT={groq:["openai/gpt-oss-120b","openai/gpt-oss-20b","meta-llama/llama-4-scout-17b-16e-instruct","llama-3.1-8b-instant"],
-gemini:["gemini-2.5-flash","gemini-2.5-flash-lite","gemini-2.5-flash"]};
+const DEFCAT={groq:["openai/gpt-oss-120b","openai/gpt-oss-20b","qwen/qwen3.8-27b"],
+gemini:["gemini-3.5-flash-lite","gemini-3.8-flash"]};
 S.cat={groq:DEFCAT.groq.slice(),gemini:DEFCAT.gemini.slice()};
 function fillSelects(){
 [["selChat",S.model],["selVis",S.vis]].forEach(([id,cur])=>{
@@ -1616,7 +1620,7 @@ async function loadModels(user){
 const b=$("loadBtn");b.disabled=true;b.textContent="Se încarcă…";
 try{
 if(S.live){
-const r=await api("/api/models");if(!r.ok)throw new Error("HTTP "+r.status);
+const r=await api("/api/models",null,20000);if(!r.ok)throw new Error("HTTP "+r.status);
 const d=await r.json();
 if(Array.isArray(d.groq)&&d.groq.length)S.cat.groq=d.groq;
 if(Array.isArray(d.gemini)&&d.gemini.length)S.cat.gemini=d.gemini;
@@ -1675,8 +1679,8 @@ low_pins:"47,21",high_pins:"3",mac:"",ssid:"",ai_provider:"auto",ai_model:"",cam
 toast("Implicit","Valorile din config.c au fost restaurate în formular.","warn");}
 async function loadCfg(user){
 try{
-if(S.live){const r=await api("/api/config");if(!r.ok)throw new Error("HTTP "+r.status);S.cfg=await r.json();}
-else S.cfg=Object.assign({},DEMO_CFG);
+if(S.live){const r=await api("/api/config");if(!r.ok)throw new Error("HTTP "+r.status);S.cfg=await r.json();cfgReal=true;}
+else{S.cfg=Object.assign({},DEMO_CFG);cfgReal=false;}
 fillPins(S.cfg);
 S.prov=S.cfg.ai_provider||"auto";S.model=S.cfg.ai_model||"";S.vis=S.cfg.vis_model||"";
 syncProv();fillSelects();
@@ -1712,6 +1716,7 @@ $("pinForm").addEventListener("change",renderPins);
 $("pinForm").addEventListener("submit",e=>{
 if(!S.live){e.preventDefault();toast("Mod demo","Nu există robot conectat — setările nu au fost scrise în NVS.","warn");
 log("nvs","Salvare simulată (demo)","err");return;}
+if(!cfgReal){e.preventDefault();toast("Configurație necitită","Apasă „Recitește NVS” înainte de salvare.","err");return;}
 $("pinForm").action=(S.base||"")+"/save";
 log("nvs","Salvare NVS + repornire");
 toast("Se salvează","Robotul repornește în ~1 s pentru a aplica pinii.","warn");
@@ -1854,16 +1859,18 @@ let polling=false;
 async function poll(){
 if(polling)return;polling=true;
 try{
-if(S.live){
+if(S.live||lost){
 const r=await api("/api/status");
 if(!r.ok)throw new Error("HTTP "+r.status);
-S.st=await r.json();
+S.st=await r.json();pollFails=0;
+if(lost){lost=false;S.live=true;setPill("live");log("net","Reconectat la robot");toast("Reconectat","Telemetrie reală din nou.","ok");
+if(!cfgReal){loadCfg();loadModels(false);}}
 }else S.st=demoStatus();
 renderStatus(S.st);
 }catch(e){
-if(S.live){S.live=false;setPill("off");log("net","Conexiune pierdută — trec pe DEMO","err");
-toast("Offline",e.message+" · consolă în mod demo.","err");
-setTimeout(()=>{if(!S.live)setPill("demo");},2400);}
+// one slow answer (photo, model list: the robot's web server does one thing at a time) is not a lost connection
+if(S.live&&++pollFails>=3){S.live=false;lost=true;setPill("off");log("net","Conexiune pierdută — reîncerc","err");
+toast("Offline",e.message+" · reîncerc automat.","err");}
 }finally{polling=false;}
 }
 
@@ -1939,7 +1946,7 @@ otaCard.className="card";
 otaCard.style.gridColumn="1/-1";
 otaCard.innerHTML=
 '<div class="ch"><h3>OTA · actualizare firmware</h3><span class="meta" id="otaStatus">—</span></div>'+
-'<p class="meta" style="margin:0 0 12px">Upload fișier <code>.bin</code> (merged sau app image). Scris în slotul inactiv (<code>ota_0</code> / <code>ota_1</code>) cu rollback automat dacă noul firmware nu pornește.</p>'+
+'<p class="meta" style="margin:0 0 12px">Upload <code>deskbot.bin</code> (doar aplicația, din artefactul CI; nu <code>merged.bin</code>). Scris în slotul inactiv (<code>ota_0</code> / <code>ota_1</code>) cu rollback automat dacă noul firmware nu pornește.</p>'+
 '<div class="compose">'+
 '<input type="password" id="otaToken" placeholder="X-OTA-Token (cfg.token din NVS)" autocomplete="new-password" style="flex:1">'+
 '<input type="file" id="otaFile" accept=".bin,application/octet-stream" style="flex:2">'+
@@ -1957,7 +1964,7 @@ setInterval(()=>{if(!document.hidden&&!S.live&&S.st)drawHeat(S.st);},700);
 requestAnimationFrame(loop);
 spy();
 if(hosted||saved!==null)setTimeout(connect,350);
-setTimeout(()=>{if(!S.live)toast("Mod demo","Conectează robotul din pastila DEMO pentru telemetrie reală.","warn");},1200);
+setTimeout(()=>{if(!S.live&&!lost)toast("Mod demo","Conectează robotul din pastila DEMO pentru telemetrie reală.","warn");},1200);
 setTimeout(()=>loadModels(false),900);
 })();
 </script>

@@ -213,14 +213,14 @@ bool cam_photo(uint8_t **jpg, size_t *len) {
       overlay_push(OVL_HIGH, 4000, "Camera oprita: SoC prea cald!", 7);
     return false;
   }
+  /* The camera stays ours until the picture is taken: if the mutex were released while the sensor settles,
+     the presence task would put it back into standby and the photo would fail or be an old frame. */
+  xSemaphoreTake(camMtx, portMAX_DELAY);
   if (!thermal_cam_mark_active()) {
-    if (xSemaphoreTake(camMtx, pdMS_TO_TICKS(100)) == pdTRUE) {
-      cam_sensor_standby();
-      xSemaphoreGive(camMtx);
-    }
+    cam_sensor_standby();
+    xSemaphoreGive(camMtx);
     return false;
   }
-  xSemaphoreTake(camMtx, portMAX_DELAY);
   sensor_t *sn = esp_camera_sensor_get();
   if (sn) {
     if (camSleeping) sensor_sleep_locked(sn, false);
@@ -228,14 +228,12 @@ bool cam_photo(uint8_t **jpg, size_t *len) {
     if (sn->set_quality) sn->set_quality(sn, 6);
     apply_sensor_flip(sn);
   }
-  xSemaphoreGive(camMtx);
-  /* Așteaptă stabilizarea senzorului FARA mutexul ținut */
+  /* wait for the sensor to settle, then drop the frames captured meanwhile */
   vTaskDelay(pdMS_TO_TICKS(650));
   for (int i = 0; i < 4; i++) {
     camera_fb_t *d = esp_camera_fb_get();
     if (d) esp_camera_fb_return(d);
   }
-  xSemaphoreTake(camMtx, portMAX_DELAY);
   camera_fb_t *fb = esp_camera_fb_get();
   bool got = false;
   if (fb && fb->len > 0) {
@@ -328,27 +326,22 @@ static void presTask(void *arg) {
     }
 
     const char *why = NULL;
-    if (!thermal_cam_allowed(&why)) {
+    if (!thermal_cam_stream_allowed(&why)) {
       if (camMtx && xSemaphoreTake(camMtx, pdMS_TO_TICKS(80)) == pdTRUE) {
         cam_sensor_standby();
+        thermal_cam_mark_standby();
         xSemaphoreGive(camMtx);
       }
-      thermal_cam_mark_standby();
-      vTaskDelay(pdMS_TO_TICKS(1000));
-      continue;
-    }
-    if (!thermal_cam_mark_active()) {
-      if (camMtx && xSemaphoreTake(camMtx, pdMS_TO_TICKS(80)) == pdTRUE) {
-        cam_sensor_standby();
-        xSemaphoreGive(camMtx);
-      }
-      thermal_cam_mark_standby();
       vTaskDelay(pdMS_TO_TICKS(1000));
       continue;
     }
 
-    if (xSemaphoreTake(camMtx, pdMS_TO_TICKS(80)) != pdTRUE) {
-      if (camMode != 2) thermal_cam_mark_standby();
+    if (xSemaphoreTake(camMtx, pdMS_TO_TICKS(80)) != pdTRUE) continue;   // a photo is being taken
+    if (!thermal_cam_mark_active()) {
+      cam_sensor_standby();
+      thermal_cam_mark_standby();
+      xSemaphoreGive(camMtx);
+      vTaskDelay(pdMS_TO_TICKS(1000));
       continue;
     }
     sensor_t *sn = esp_camera_sensor_get();

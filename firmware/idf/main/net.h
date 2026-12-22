@@ -11,6 +11,7 @@ extern "C" {
 void net_init(void);
 bool net_connect(const char *ssid, const char *pass, int timeoutMs, char *why, size_t whyCap);
 bool net_connected(void);
+void net_disconnect(void);   // drop the station link and stop retrying
 void net_ip(char *out, size_t cap);
 int net_rssi(void);
 void net_start_mdns(const char *hostname);

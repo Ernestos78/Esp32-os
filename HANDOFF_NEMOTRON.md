@@ -30,10 +30,10 @@ Fluxul: wake word / BOOT -> `audio_record` -> poarta `utteranceWorthSending` (>=
 
 ## Cunoscute / de facut
 1. Primul build real: repara erorile de compilare (ai.cpp/webserver.cpp/audio.c nu au fost compilate dupa ultimele modificari).
-2. `spokenNumber`: "alarma la ora 7" se citeste gresit ca 7 ore (nu exista ceas absolut pentru alarma).
+2. Nu exista alarma la ora fixa ("alarma la ora 7" raspunde ca poate doar timer).
 3. Panoul cu parola nu merge din alta origine (index.html gazduit aiurea): browserul nu trimite credentialele cross-origin.
 4. Tailscale (MicroLink, ESP-IDF >= 5.3, beta, ~42 KB stack): dorit de utilizator, abia dupa ce baza e stabila.
-5. Alarma/timer nu supravietuieste repornirii (ține doar in RAM).
+5. Timerul supravietuieste repornirii doar daca ora era cunoscuta cand a fost pus (se salveaza ora reala in NVS).
 6. Scurtatura offline: "Hi ESP" + liniste = ora, apoi IP (alternativ gesturi BOOT). Comenzi vocale in romana fara cloud nu exista pe ESP (esp-sr MultiNet recunoaste doar engleza/chineza); deocamdata: gesturi BOOT (2 = ora, 3 = IP) si panoul. Contorul de cereri numara apeluri API din `ai_stats` (aproximativ), nu raspunsurile oficiale ale furnizorilor.
 
 - main.cpp: `subtitleFresh` (setSubtitle) trezeste animatia SLEEP; parser timer refuza "la ora N" (ora fixa) fara "peste".

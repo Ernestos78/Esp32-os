@@ -11,9 +11,9 @@
 - **Barele animatiei `mic`** reactioneaza acum la volumul vocii tale.
 - **`gears`** ruleaza in modul de setup (portalul afiseaza intai "WiFi: Deskbot-Setup / 192.168.4.1" 2,5 s, apoi rotitele).
 - **Ascultare mai lunga:** asteapta 5 s sa incepi sa vorbesti (era 2,5 s), se opreste dupa 1,5 s de liniste (era 0,7 s) si poate inregistra pana la 12 s (era 8 s). Daca vrei si mai mult: `audio.c` (1500), `main.cpp` (5000), `config.h` (MAX_SECONDS).
-- **Modele alese automat la pornire (nou):** dupa ce se conecteaza la WiFi, robotul citeste cheile salvate, intreaba Groq si Gemini ce modele exista (liste live) si le alege pe cele bune: Groq chat `gpt-oss-120b` -> `llama-3.3-70b-versatile` -> `gpt-oss-20b` -> `llama-3.1-8b-instant`, vision `llama-4-scout` (sau maverick / orice `vision`), Gemini cel mai nou `gemini-X-flash` stabil (preferat 2.5). Versiunile "preview" si "latest" sunt ignorate. Daca lista nu poate fi luata, ramane pe valorile sigure. Rezultatul apare in Serial Monitor ("Modele active: ..."). Alegerea ta manuala din panou (`/api/model`) are in continuare prioritate.
-- **STT (vocea -> text):** Gemini 2.5 Flash e acum primul (intelege romana mult mai bine decat Whisper); Whisper ramane rezerva. Daca nu ai cheie Gemini, merge ca inainte pe Groq.
-- **Nume de modele corectate** (cele vechi `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `qwen/qwen3.8-27b` nu cred ca exista): Gemini `gemini-2.5-flash` / `gemini-2.5-flash-lite`, vision Groq `meta-llama/llama-4-scout-17b-16e-instruct`. Chat ramane `openai/gpt-oss-120b`.
+- **Modele alese automat la pornire:** dupa ce se conecteaza la WiFi, robotul citeste cheile salvate, intreaba Groq si Gemini ce modele exista (liste live) si le alege: Groq chat `gpt-oss-120b` -> `gpt-oss-20b`, vision `qwen/qwen3.8-27b`; Gemini principal `gemini-3.5-flash-lite` (cea mai mare cota gratuita), rezerva `gemini-3.8-flash`. Daca lista nu poate fi luata, ramane pe aceste valori. Rezultatul apare in Serial Monitor ("Modele active: ..."). Alegerea ta manuala din panou are in continuare prioritate; daca modelul ales a fost retras, se trece singur pe lantul implicit.
+- **STT (vocea -> text):** Gemini 3.5 Flash-Lite e primul (intelege romana mult mai bine decat Whisper); Gemini 3.8 Flash si apoi Whisper raman rezerve.
+- **Modele retrase in 2026 (de ce s-au schimbat numele):** Groq a oprit `llama-4-scout`, `llama-3.3-70b`, `llama-3.1-8b`; Gemini 2.5 e disponibil doar celor care il foloseau deja. Verificat in documentatia Groq / Google, decembrie 2026.
 - **19 animatii** (`anim_pack.h`), legate in `main.cpp` de evenimentele robotului (vezi tabelul).
 - **Timer vocal:** "pune timer 5 minute", "alarma 30 secunde", "opreste timerul". La final suna clopotelul (max 30 s sau pana vorbesti / apesi BOOT).
 
@@ -46,3 +46,15 @@
 - Orice mesaj nou pe ecran (raspuns, alerta termica, mesaj din panou) trezeste robotul daca dormea, ca sa il poti citi.
 - Apasare lunga BOOT / setup cat doarme: arata animatia cu rotite, nu ecran negru.
 - "pune alarma la ora 7" nu mai seteaza un timer gresit; raspunde "Pot doar timer, ex: peste 10 minute."
+
+## Vanatoare de bug-uri (decembrie 2026)
+Reparate in `firmware/idf` (testate pe PC, **nu pe placa**):
+- **Senzorul de temperatura nu pornea niciodata** (interval invalid), deci protectia termica era moarta. Acum functioneaza; daca se incinge, camera se poate opri temporar ("Prea cald pentru camera.").
+- **"Ce vezi" si modul "doar la poza" esuau:** senzorul era pus inapoi in standby in timp ce se stabiliza.
+- **Modul continuu** se bloca definitiv dupa 5 minute; acum face o pauza de 1 minut si reporneste.
+- **Timer:** dupa repornire suna un timer fantoma; acum supravietuieste repornirii (ora reala). Durate corecte: "o ora si jumatate", "douazeci si cinci de minute".
+- **WiFi:** o singura incercare esuata la pornire deschidea portalul de setup.
+- **Comenzi:** potrivire pe cuvinte intregi ("ce oras" nu mai da ora, "ce temperatura e afara" merge la AI, "cum sterg wifi-ul" nu mai sterge reteaua).
+- **Raspunsurile lungi** nu mai sunt taiate la 95 de caractere. "mod noapte" nu mai e intrerupt de miscare sau de o intrebare.
+- **Panou:** un singur raspuns lent nu-l mai trece in DEMO; se reconecteaza singur; nu mai poate salva valorile demo peste setarile reale; OTA cere `deskbot.bin`, nu `merged.bin`.
+

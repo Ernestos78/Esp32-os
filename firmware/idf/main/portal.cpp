@@ -150,6 +150,8 @@ static esp_err_t onSave(httpd_req_t *r) {
   }
   body.resize(got);
   auto f = parseForm(body);
+  config_load(&pcfg);
+  int oldMirror = pcfg.mirror;
 
   /* Batch NVS: o singură transacție pentru toate setările portalului */
   config_begin_batch();
@@ -164,7 +166,11 @@ static esp_err_t onSave(httpd_req_t *r) {
   config_set_str_batch("mac", f["mac"].c_str());
   if (f.count("wake"))   config_set_int_batch("wake", atoi(f["wake"].c_str()));
   if (f.count("sh1106")) config_set_int_batch("sh1106", atoi(f["sh1106"].c_str()));
-  if (f.count("mirror")) config_set_int_batch("mirror", atoi(f["mirror"].c_str()));
+  if (f.count("mirror")) {
+    int nm = atoi(f["mirror"].c_str());
+    config_set_int_batch("mirror", nm);
+    if (nm != oldMirror) { config_erase_key("cam_vf"); config_erase_key("cam_hm"); }   // else the old flip would win
+  }
   const char *pinKeys[] = {"sda", "scl", "sck", "ws", "sd"};
   for (const char *k : pinKeys) {
     if (!f[k].empty()) config_set_int_batch(k, atoi(f[k].c_str()));
@@ -211,7 +217,7 @@ static esp_err_t on404(httpd_req_t *r, httpd_err_code_t) {
   gWhy = why;
   webserver_stop();
   net_init();
-  esp_wifi_disconnect();
+  net_disconnect();
   static bool apCreated = false;
   if (!apCreated) {
     esp_netif_create_default_wifi_ap();

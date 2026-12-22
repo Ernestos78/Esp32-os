@@ -159,7 +159,17 @@ host**, exact genul de defect pe care un sweep cu stub-uri nu îl vede:
    e `void*`, deci trecea; pe Xtensa e `tskTaskControlBlock*` și e eroare.
 
 Ca să nu se mai repete: sweep-ul de sintaxă din `tests/run.sh` compilează acum cu
-`-fno-exceptions -fno-rtti`, ca aceleași flag-uri ca build-ul ESP-IDF.
+`-fno-exceptions -fno-rtti`, aceleași flag-uri ca build-ul ESP-IDF.
+
+După reparații, build-ul de PR e **verde**: `idf.py build` + `merge_bin` pe
+`espressif/idf:v5.4.3` (4 min, cu ccache), plus `host-tests` și `package-source`.
+Dimensiuni raportate de `idf.py size`:
+
+| Secțiune | Bytes |
+|---|---|
+| Flash Code | 1 231 662 |
+| Flash Data | 411 072 |
+| **Total imagine** | **1 788 120** (~1,7 MiB, încape lejer în cele două sloturi OTA de 3 MiB) |
 
 ## Limite cunoscute
 

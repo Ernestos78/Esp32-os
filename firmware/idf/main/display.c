@@ -35,7 +35,11 @@ static bool bus_start(int sda, int scl, uint8_t *found_addr) {
   dcfg.dev_addr_length = I2C_ADDR_BIT_LEN_7;
   dcfg.device_address = addr;
   dcfg.scl_speed_hz = OLED_I2C_HZ;
-  if (i2c_master_bus_add_device(bus, &dcfg, &dev) != ESP_OK) return false;
+  if (i2c_master_bus_add_device(bus, &dcfg, &dev) != ESP_OK) {
+    i2c_del_master_bus(bus);
+    bus = NULL;
+    return false;
+  }
   *found_addr = addr;
   return true;
 }
@@ -109,7 +113,7 @@ bool display_init(int sda, int scl, bool sh1106) {
 bool display_ok(void) { return ok; }
 
 void display_flush(const uint8_t *fb, bool force) {
-  if (!ok) return;
+  if (!ok || !fb) return;
   uint8_t pkt[129];
   pkt[0] = 0x40;
   for (int p = 0; p < 8; p++) {

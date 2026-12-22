@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Host test suite: compiles the firmware modules that hold the security/runtime
+# logic against tiny ESP-IDF stubs (tests/stubs) and runs them on the PC.
+# Also verifies the embedded panel HTML is identical to index.html and that the
+# panel JavaScript parses.
+set -uo pipefail
+cd "$(dirname "$0")"
+FW=../firmware/idf/main
+CXX=${CXX:-g++}
+CC=${CC:-gcc}
+OUT=${OUT:-$(mktemp -d)}
+mkdir -p "$OUT"
+FAILED=0
+
+step() { printf '\n=== %s\n' "$*"; }
+run() { step "$1"; shift; if "$@"; then :; else FAILED=1; fi; }
+
+INC=(-I stubs -I "$FW")
+CXXFLAGS=(-std=c++17 -Wall -Wextra -Wno-unused-parameter -O1 -g)
+CFLAGS=(-std=c11 -Wall -Wextra -Wno-unused-parameter -O1 -g)
+
+step "building host stubs"
+$CXX "${CXXFLAGS[@]}" "${INC[@]}" -c stubs/host_rtos.cpp -o "$OUT/host_rtos.o" || exit 1
+
+run "test_logic (text, durations, intents, OTA auth)" bash -c \
+  "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_logic test_logic.cpp $FW/intent.cpp && $OUT/test_logic"
+
+run "test_overlay (long answers, priority, TTL)" bash -c \
+  "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_overlay test_overlay.cpp $FW/overlay.cpp $OUT/host_rtos.o -lpthread && $OUT/test_overlay"
+
+run "test_thermal (SoC sensor + protection)" bash -c \
+  "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_thermal test_thermal.cpp $FW/thermal.cpp $OUT/host_rtos.o -lpthread && $OUT/test_thermal"
+
+run "test_thermal_nosensor (sensor missing)" bash -c \
+  "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_thermal_nosensor test_thermal_nosensor.cpp $FW/thermal.cpp $OUT/host_rtos.o -lpthread && $OUT/test_thermal_nosensor"
+
+run "test_cam (capture/wake/validation)" bash -c \
+  "$CC ${CFLAGS[*]} ${INC[*]} -c $FW/cam.c -o $OUT/cam_host.o && \
+   $CXX ${CXXFLAGS[*]} ${INC[*]} -c test_cam.cpp -o $OUT/test_cam.o && \
+   $CXX -o $OUT/test_cam $OUT/test_cam.o $OUT/cam_host.o $OUT/host_rtos.o -lpthread && $OUT/test_cam"
+
+step "syntax: every firmware source compiles against the stubs"
+for src in "$FW"/*.c; do
+  printf '  %-34s ' "$(basename "$src")"
+  if $CC -std=gnu11 -fsyntax-only -Wall -Wextra -Wno-unused-parameter "${INC[@]}" -I ../tools/idf_stubs "$src"; then
+    echo OK
+  else
+    echo FAIL; FAILED=1
+  fi
+done
+for src in "$FW"/*.cpp; do
+  printf '  %-34s ' "$(basename "$src")"
+  if $CXX -std=gnu++17 -fsyntax-only -Wall -Wextra -Wno-unused-parameter "${INC[@]}" -I ../tools/idf_stubs "$src"; then
+    echo OK
+  else
+    echo FAIL; FAILED=1
+  fi
+done
+
+step "panel: embedded HTML matches index.html"
+if python3 - "$FW" <<'PY'
+import re, sys
+fw = sys.argv[1]
+cpp = open(fw + '/webserver.cpp', encoding='utf-8').read()
+html = open(fw + '/index.html', encoding='utf-8').read()
+m = re.search(r'R"DESKBOT_HTML\((.*)\)DESKBOT_HTML"', cpp, re.S)
+if not m:
+    print("FAIL: panel HTML raw string not found in webserver.cpp"); sys.exit(1)
+if m.group(1) != html:
+    print("FAIL: webserver.cpp embeds a different index.html (%d vs %d bytes)"
+          % (len(m.group(1)), len(html))); sys.exit(1)
+print("OK: panel HTML identical (%d bytes)" % len(html))
+PY
+then :; else FAILED=1; fi
+
+step "panel: JavaScript syntax"
+if command -v node >/dev/null 2>&1; then
+  python3 - "$FW" > "$OUT/panel.js" <<'PY'
+import re, sys
+html = open(sys.argv[1] + '/index.html', encoding='utf-8').read()
+print("\n;\n".join(re.findall(r'<script[^>]*>(.*?)</script>', html, re.S)))
+PY
+  if node --check "$OUT/panel.js"; then echo "OK: panel JS parses"; else FAILED=1; fi
+else
+  echo "SKIP: node not installed"
+fi
+
+printf '\n'
+if [ "$FAILED" -ne 0 ]; then echo "RESULT: FAILURES"; exit 1; fi
+echo "RESULT: all host tests passed"

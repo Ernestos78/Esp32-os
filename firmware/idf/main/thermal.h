@@ -16,8 +16,9 @@ typedef enum {
 } thermal_state_t;
 
 void            thermal_init(void);
+bool            thermal_sensor_ok(void);
 thermal_state_t thermal_state(void);
-float           thermal_soc_celsius(void);
+float           thermal_soc_celsius(void);   /* NAN when the sensor has no valid reading yet */
 const char     *thermal_state_name(thermal_state_t s);
 void            thermal_cam_set_continuous(bool on);
 bool            thermal_cam_allowed(const char **reason);

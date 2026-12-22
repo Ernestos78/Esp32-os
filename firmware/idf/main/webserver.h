@@ -13,7 +13,7 @@ typedef struct {
   char mdns[48];
   char ssid[CFG_STR_MAX];
   char mood[20];
-  char subtitle[160];
+  char subtitle[320];
   int rssi;
   int wake_mode;
   bool cam_ok;

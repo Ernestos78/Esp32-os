@@ -6,13 +6,14 @@
 #include "driver/temperature_sensor.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include <cmath>
 #include <string.h>
 
 static const char *TAG = "thermal";
 static temperature_sensor_handle_t s_sensor = NULL;
 static SemaphoreHandle_t s_mux = NULL;
 static thermal_state_t s_state = THERMAL_OK;
-static float s_last_c = 0.0f;
+static float s_last_c = NAN;   /* NAN = no reading yet, never pretend "cool" */
 
 static const int WINDOW_S = 60;
 static uint8_t s_active_hist[60];
@@ -31,47 +32,99 @@ static const int64_t  THROTTLE_CRITICAL_MS = 60000;
 
 static const float TEMP_WARN_C     = 65.0f;
 static const float TEMP_LIMIT_C    = 75.0f;
-static const float TEMP_CRITICAL_C = 82.0f;
+static const float TEMP_CRITICAL_C = 79.0f;   /* ESP32-S3 tsens saturates at 80 C (IDF valid range -10..80) */
+static const int   TEMP_SENSOR_MIN_C = -10;    /* driver range: -10..80 C (85 is rejected) */
+static const int   TEMP_SENSOR_MAX_C = 80;
+static const int   SAMPLE_PERIOD_MS  = 1000;
 
 static inline int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 
+static thermal_state_t state_from_celsius(float t) {
+    if (std::isnan(t)) return THERMAL_OK;
+    if (t >= TEMP_CRITICAL_C) return THERMAL_CRITICAL;
+    if (t >= TEMP_LIMIT_C)    return THERMAL_LIMIT;
+    if (t >= TEMP_WARN_C)     return THERMAL_WARN;
+    return THERMAL_OK;
+}
+
+/* Runs from a dedicated task: a missing/failed sensor must never take the
+   whole thermal guard down, so every failure keeps the last good sample. */
 static void sample_task(void *arg) {
     (void)arg;
+    int fail_streak = 0;
     while (true) {
-        float t = 0.0f;
-        if (s_sensor) temperature_sensor_get_celsius(s_sensor, &t);
-        xSemaphoreTake(s_mux, portMAX_DELAY);
-        s_last_c = t;
-        thermal_state_t ns = THERMAL_OK;
-        if      (t >= TEMP_CRITICAL_C) ns = THERMAL_CRITICAL;
-        else if (t >= TEMP_LIMIT_C)    ns = THERMAL_LIMIT;
-        else if (t >= TEMP_WARN_C)     ns = THERMAL_WARN;
-        if (ns != s_state) {
-            ESP_LOGW(TAG, "state %s -> %s (SoC %.1f C)",
-                     thermal_state_name(s_state), thermal_state_name(ns), t);
+        float t = NAN;
+        esp_err_t err = ESP_ERR_INVALID_STATE;
+        if (s_sensor) err = temperature_sensor_get_celsius(s_sensor, &t);
+        if (err != ESP_OK || std::isnan(t)) {
+            t = NAN;
+            if (s_sensor && ++fail_streak % 30 == 1) {
+                ESP_LOGW(TAG, "temperature_sensor_get_celsius: %s", esp_err_to_name(err));
+            }
+        } else {
+            fail_streak = 0;
+            /* keep the reading inside the calibrated range instead of trusting garbage */
+            if (t < (float)TEMP_SENSOR_MIN_C - 20.0f) t = NAN;
+            if (t > (float)TEMP_SENSOR_MAX_C) t = (float)TEMP_SENSOR_MAX_C;
         }
+
+        thermal_state_t old;
+        thermal_state_t ns;
+        xSemaphoreTake(s_mux, portMAX_DELAY);
+        old = s_state;
+        if (!std::isnan(t)) s_last_c = t;
+        ns = state_from_celsius(s_last_c);
         s_state = ns;
+        if (ns != old && ns != THERMAL_OK) {
+            /* hot: cancel continuous camera mode at once, the camera task polls
+               thermal_cam_allowed() and parks the sensor on its next cycle */
+            s_continuous = false;
+            s_throttle_until_ms = now_ms() +
+                (ns == THERMAL_CRITICAL ? THROTTLE_CRITICAL_MS : THROTTLE_LIMIT_MS);
+        }
         s_active_hist[s_hist_idx] = (s_cam_active && !s_continuous) ? 1 : 0;
         s_hist_idx = (s_hist_idx + 1) % WINDOW_S;
         xSemaphoreGive(s_mux);
-        vTaskDelay(pdMS_TO_TICKS(1000));
+
+        if (ns != old) {
+            if (std::isnan(t)) ESP_LOGW(TAG, "state %s -> %s", thermal_state_name(old), thermal_state_name(ns));
+            else ESP_LOGW(TAG, "state %s -> %s (SoC %.1f C)", thermal_state_name(old), thermal_state_name(ns), (double)t);
+        }
+        vTaskDelay(pdMS_TO_TICKS(SAMPLE_PERIOD_MS));
     }
 }
 
 void thermal_init(void) {
     if (!s_mux) s_mux = xSemaphoreCreateMutex();
     memset(s_active_hist, 0, sizeof(s_active_hist));
-    temperature_sensor_config_t cfg = TEMPERATURE_SENSOR_CONFIG_DEFAULT(-10, 85);
-    if (temperature_sensor_install(&cfg, &s_sensor) != ESP_OK || !s_sensor) {
-        ESP_LOGW(TAG, "SoC temp sensor unavailable; duty-cycle guard still active");
+    s_hist_idx = 0;
+    s_last_c = NAN;
+    s_state = THERMAL_OK;
+
+    temperature_sensor_config_t cfg = TEMPERATURE_SENSOR_CONFIG_DEFAULT(TEMP_SENSOR_MIN_C, TEMP_SENSOR_MAX_C);
+    esp_err_t err = temperature_sensor_install(&cfg, &s_sensor);
+    if (err != ESP_OK || !s_sensor) {
+        ESP_LOGE(TAG, "temperature_sensor_install: %s (guard stays active, no SoC reading)", esp_err_to_name(err));
         s_sensor = NULL;
     } else {
-        temperature_sensor_enable(s_sensor);
+        err = temperature_sensor_enable(s_sensor);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "temperature_sensor_enable: %s (guard stays active, no SoC reading)", esp_err_to_name(err));
+            temperature_sensor_uninstall(s_sensor);
+            s_sensor = NULL;
+        }
     }
-    xTaskCreatePinnedToCore(sample_task, "thermal", 3072, NULL, 3, NULL, 1);
+    if (xTaskCreatePinnedToCore(sample_task, "thermal", 3072, NULL, 3, NULL, 1) != pdPASS) {
+        ESP_LOGE(TAG, "thermal sample task could not be created");
+    }
+    if (s_sensor) ESP_LOGI(TAG, "SoC sensor on (warn %.0f / limit %.0f / critical %.0f C)",
+                           (double)TEMP_WARN_C, (double)TEMP_LIMIT_C, (double)TEMP_CRITICAL_C);
 }
 
+bool thermal_sensor_ok(void) { return s_sensor != NULL; }
+
 thermal_state_t thermal_state(void) {
+    if (!s_mux) return THERMAL_OK;
     xSemaphoreTake(s_mux, portMAX_DELAY);
     thermal_state_t s = s_state;
     xSemaphoreGive(s_mux);
@@ -79,6 +132,7 @@ thermal_state_t thermal_state(void) {
 }
 
 float thermal_soc_celsius(void) {
+    if (!s_mux) return NAN;
     xSemaphoreTake(s_mux, portMAX_DELAY);
     float t = s_last_c;
     xSemaphoreGive(s_mux);
@@ -96,6 +150,7 @@ const char *thermal_state_name(thermal_state_t s) {
 }
 
 void thermal_cam_set_continuous(bool on) {
+    if (!s_mux) return;
     xSemaphoreTake(s_mux, portMAX_DELAY);
     if (on != s_continuous) {
         s_continuous = on;
@@ -108,6 +163,7 @@ void thermal_cam_set_continuous(bool on) {
 }
 
 bool thermal_cam_allowed(const char **reason) {
+    if (!s_mux) { if (reason) *reason = "thermal_uninit"; return false; }
     xSemaphoreTake(s_mux, portMAX_DELAY);
     thermal_state_t st = s_state;
     bool     cont            = s_continuous;
@@ -145,6 +201,7 @@ bool thermal_cam_allowed(const char **reason) {
 }
 
 bool thermal_cam_mark_active(void) {
+    if (!s_mux) return false;
     xSemaphoreTake(s_mux, portMAX_DELAY);
     bool hot = (s_state == THERMAL_LIMIT || s_state == THERMAL_CRITICAL);
     if (!hot) {
@@ -160,6 +217,7 @@ bool thermal_cam_mark_active(void) {
 }
 
 void thermal_cam_mark_standby(void) {
+    if (!s_mux) return;
     xSemaphoreTake(s_mux, portMAX_DELAY);
     s_cam_active = false;
     if (s_state == THERMAL_LIMIT) {
@@ -171,6 +229,7 @@ void thermal_cam_mark_standby(void) {
 }
 
 uint32_t thermal_cam_active_ms_recent(void) {
+    if (!s_mux) return 0;
     xSemaphoreTake(s_mux, portMAX_DELAY);
     uint32_t result;
     if (s_continuous) {

@@ -1,0 +1,40 @@
+# AGENTS.md — context pentru agentul care lucrează pe acest repo
+
+## Ce este proiectul
+Robot de birou „Deskbot” pe **ESP32-S3**: firmware **ESP-IDF 5.x** în `firmware/idf`
+(C și C++17), panou web embedded (`firmware/idf/main/index.html`), plus un front-end
+Vite/TS separat în `src/` (nu face parte din firmware).
+
+## Build & test
+```bash
+# firmware (necesită ESP-IDF 5.4 exportat în shell)
+cd firmware/idf && idf.py set-target esp32s3 && idf.py build
+
+# teste pe PC, fără placă și fără ESP-IDF (gcc/g++/node/python3)
+bash tests/run.sh
+```
+`tests/run.sh` compilează modulele reale (`thermal.cpp`, `cam.c`, `overlay.cpp`,
+`intent.cpp`, `textutil.h`, `ota_auth.h`) împotriva stub-urilor din `tests/stubs/`,
+rulează testele, apoi face un sweep de sintaxă pe toate fișierele din
+`firmware/idf/main` și verifică panoul (HTML identic + `node --check`).
+Stub-urile mai vechi pentru verificări ad-hoc sunt în `tools/idf_stubs/`.
+CI (`.github/workflows/firmware.yml`) rulează `tests/run.sh` în jobul `host-tests`
+înainte de build-ul ESP-IDF.
+
+## Reguli de lucru
+- **Nu modifica pinout-ul GPIO** și nu schimba harta hardware; schimbările trebuie să
+  fie chirurgicale.
+- `firmware/idf/main/index.html` este **oglindit octet cu octet** în `webserver.cpp`
+  (raw string `R"DESKBOT_HTML(...)DESKBOT_HTML"`). După orice editare a panoului,
+  copiază conținutul în `webserver.cpp`; `tests/run.sh` eșuează dacă diferă.
+- Tabela de partiții (`firmware/idf/partitions.csv`): offset-uri aliniate la 4 KB,
+  fără suprapuneri; `nvs` 0x9000, `otadata` 0xf000, `phy_init` 0x11000, `ota_0`
+  0x20000, `ota_1` 0x320000, `model` 0x620000, `storage` 0xA20000.
+- Logica pură (parsare text, intenții, auth) stă în headere/module separate
+  (`textutil.h`, `intent.cpp`, `ota_auth.h`) ca să poată fi testată pe host.
+- Erorile `esp_err_t` se tratează explicit (`esp_err_to_name`) și se loghează; nu
+  introduce `ESP_ERROR_CHECK` în calea de boot (un reset e mai rău decât un log).
+- Orice text afișat/rostit are buffer dimensionat explicit (`OVL_TEXT_MAX` = 256,
+  `subtitle[320]`) și copieri cu `snprintf` pe `sizeof`.
+- Secretele (chei API, parola panoului) stau doar în NVS, niciodată în cod;
+  OTA cere parola reală a panoului în header-ul `X-OTA-Token`.

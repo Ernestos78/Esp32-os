@@ -3,7 +3,9 @@
 #include <vector>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <stdio.h>
+#include <math.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
@@ -349,18 +351,21 @@ static bool tryInstantLocalCmd(const std::string &heard, std::string &outText, s
 }
 
 // ---- voice timer + animation events from what was heard ----
-static int spokenNumber(const std::string &n, int *unitSecs) {
-  *unitSecs = 60;
-  if (n.find("secund") != std::string::npos) *unitSecs = 1;
-  else if ((n.find(" ora") != std::string::npos || n.find(" ore") != std::string::npos) && n.find("minut") == std::string::npos) *unitSecs = 3600;
-  for (size_t i = 0; i < n.size(); i++) if (n[i] >= '0' && n[i] <= '9') { int v = 0; while (i < n.size() && n[i] >= '0' && n[i] <= '9') v = v * 10 + (n[i++] - '0'); return v; }
-  if (n.find("jumatate") != std::string::npos) { *unitSecs = 60; return 30; }
-  static const struct { const char *w; int v; } W[] = {{" cincisprezece ", 15}, {" douazeci ", 20}, {" treizeci ", 30}, {" patruzeci ", 40}, {" cincizeci ", 50}, {" saizeci ", 60},
-    {" zece ", 10}, {" noua ", 9}, {" opt ", 8}, {" sapte ", 7}, {" sase ", 6}, {" cinci ", 5}, {" patru ", 4}, {" trei ", 3}, {" doua ", 2}, {" doi ", 2},
-    {" un minut", 1}, {" o ora", 1}, {" o secunda", 1}};
-  std::string p = " " + n + " ";
-  for (unsigned i = 0; i < sizeof W / sizeof W[0]; i++) if (p.find(W[i].w) != std::string::npos) return W[i].v;
-  return 0;
+static void timerPersist(int32_t remainingSec) {
+  config_begin_batch();
+  config_set_int_batch("timersec", (int)remainingSec);
+  config_commit_batch();
+}
+
+static void timerArm(int totalSec) {
+  int32_t nowSec = (int32_t)(nowMs() / 1000);
+  timerAtSec = nowSec + totalSec;
+  timerPersist(totalSec);        // NVS keeps the REMAINING time, not an uptime stamp
+}
+
+static void timerCancel(void) {
+  timerAtSec = 0;
+  timerPersist(0);
 }
 
 static bool animTextHook(const std::string &heard, std::string &outText, std::string &outMood) {
@@ -369,10 +374,7 @@ static bool animTextHook(const std::string &heard, std::string &outText, std::st
                    n.find("alarma") != std::string::npos;
   if (wantTimer) {
     if (n.find("opreste") != std::string::npos || n.find("anuleaza") != std::string::npos || n.find("sterge") != std::string::npos) {
-      timerAtSec = 0;
-      config_begin_batch();
-      config_set_int_batch("timersec", 0);
-      config_commit_batch();
+      timerCancel();
       outText = "Timer oprit."; outMood = "neutral"; return true;
     }
     {   // "alarma la 7" / "la ora 7" = a clock time; only relative timers are supported
@@ -380,17 +382,18 @@ static bool animTextHook(const std::string &heard, std::string &outText, std::st
       bool clockTime = n.find(" la ora ") != std::string::npos || (la != std::string::npos && la + 4 < n.size() && n[la + 4] >= '0' && n[la + 4] <= '9');
       if (clockTime && n.find("peste") == std::string::npos) { outText = "Pot doar timer, ex: peste 10 minute."; outMood = "think"; return true; }
     }
-    int unit = 60, v = spokenNumber(n, &unit);
     bool verb = n.find("pune") != std::string::npos || n.find("seteaza") != std::string::npos || n.find("porneste") != std::string::npos ||
                 n.find("fa ") != std::string::npos || n.find("vreau") != std::string::npos;
-    if (v <= 0 && !verb) return false;                       // just talking about timers: normal AI answer
-    if (v <= 0 || (int64_t)v * unit > 24 * 3600) { outText = "Cate minute sa pun?"; outMood = "think"; return true; }
-    timerAtSec = (int32_t)(nowMs() / 1000 + (int64_t)v * unit);
-    config_begin_batch();
-    config_set_int_batch("timersec", timerAtSec);
-    config_commit_batch();
-    char b[40];
-    snprintf(b, sizeof b, "Timer: %d %s.", v, unit == 1 ? "sec" : (unit == 3600 ? "ore" : "min"));
+    int unit = 60, v = 0;
+    int total = spoken_duration_sec(n, &unit, &v);
+    if (total == 0 && !verb) return false;                   // just talking about timers: normal AI answer
+    if (total <= 0) { outText = "Cate minute sa pun?"; outMood = "think"; return true; }
+    timerArm(total);
+    char b[48];
+    if (total % 3600 == 0)      snprintf(b, sizeof b, "Timer: %d %s.", total / 3600, total == 3600 ? "ora" : "ore");
+    else if (total % 60 == 0)   snprintf(b, sizeof b, "Timer: %d min.", total / 60);
+    else                        snprintf(b, sizeof b, "Timer: %d sec.", total);
+    (void)unit; (void)v;
     outText = b; outMood = "happy";
     postAnim(EV_TIMER_SET);
     return true;
@@ -420,7 +423,7 @@ static bool handleLocalCmd(const std::string &heard, std::string &outText, std::
 
   bool needVision = false;
   vision_mode_t vMode = VISION_SEE;
-  char localBuf[96] = {0};
+  char localBuf[192] = {0};
   uint8_t localMood = 0;
   if (ai_dispatch_local(heard.c_str(), localBuf, sizeof(localBuf), &localMood, &needVision, &vMode)) {
     if (!needVision) {
@@ -511,7 +514,6 @@ static void webGetStatus(deskbot_web_status_t *out) {
     snprintf(out->ai_provider, sizeof(out->ai_provider), "%s", cfg.ai_provider[0] ? cfg.ai_provider : "auto");
     snprintf(out->ai_model, sizeof(out->ai_model), "%s", cfg.ai_model);
     snprintf(out->vis_model, sizeof(out->vis_model), "%s", cfg.vis_model);
-    out->cam_mode = cfg.cam_mode;
     xSemaphoreGive(stateMux);
   }
   out->rssi = net_rssi();
@@ -690,15 +692,17 @@ static void askWorker(void *) {
 
 static void ota_verify_task(void *arg) {
   (void)arg;
-  const int64_t deadline_ms = 90000;
+  const int64_t deadline_ms = 240000;   /* WiFi retry with backoff can take ~90 s at boot */
   int64_t start = esp_timer_get_time() / 1000;
+  deskbot_cfg_t c;
+  copyCfgSafe(&c);
+  const bool hasWifi = config_has_wifi(&c);
 
   while (true) {
     vTaskDelay(pdMS_TO_TICKS(2000));
     int64_t elapsed = esp_timer_get_time() / 1000 - start;
-    deskbot_cfg_t c; config_load(&c);
 
-    if (!config_has_wifi(&c)) {
+    if (!hasWifi) {
       ota_mark_healthy();
       ESP_LOGI("ota", "AP-only boot verified healthy");
       vTaskDelete(NULL);
@@ -749,9 +753,11 @@ extern "C" void app_main(void) {
   ESP_LOGW(TAG, "Reset reason=%d | ultima etapa=%s", (int)rr, lastCrashStage[0] ? lastCrashStage : "-");
   esp_err_t ret = nvs_flash_init();
   if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+    ESP_LOGW(TAG, "NVS needs a format (%s)", esp_err_to_name(ret));
     ESP_ERROR_CHECK(nvs_flash_erase());
-    ESP_ERROR_CHECK(nvs_flash_init());
+    ret = nvs_flash_init();
   }
+  if (ret != ESP_OK) ESP_LOGE(TAG, "nvs_flash_init: %s (settings will not persist)", esp_err_to_name(ret));
 
   thermal_init();
   overlay_init();
@@ -790,7 +796,15 @@ extern "C" void app_main(void) {
       nvs_close(nh);
     }
     quotaCount = qc; quotaDay = qd;
-    timerAtSec = ts;
+    /* "timersec" holds the REMAINING seconds: an absolute uptime stamp would
+       look already expired after a reboot and ring immediately */
+    if (ts > 0 && ts <= 24 * 3600) {
+      timerAtSec = (int32_t)(nowMs() / 1000) + ts;
+      ESP_LOGI(TAG, "Timer reluat: %ld s ramase", (long)ts);
+    } else {
+      timerAtSec = 0;
+      if (ts != 0) timerPersist(0);
+    }
   }
   config_drive_pins(&cfg);
   vTaskDelay(pdMS_TO_TICKS(50));
@@ -846,7 +860,28 @@ extern "C" void app_main(void) {
   if (!bootAnimOk) showStatus("Conectare WiFi...", cfg.ssid);
 
   char why[128] = {0};
-  bool wifiOk = net_connect(cfg.ssid, cfg.pass, 15000, why, sizeof(why));
+  bool wifiOk = false;
+  if (config_has_wifi(&cfg)) {
+    /* a router that boots slower than the robot must not send us to the AP portal
+       on the first miss: 3 attempts with growing timeouts and a short backoff */
+    static const int tryTimeoutMs[] = {15000, 20000, 25000};
+    const int tries = (int)(sizeof(tryTimeoutMs) / sizeof(tryTimeoutMs[0]));
+    for (int i = 0; i < tries && !wifiOk; i++) {
+      if (i > 0) {
+        ESP_LOGW(TAG, "WiFi retry %d/%d after %d s (%s)", i + 1, tries, 4 * i, why[0] ? why : "?");
+        /* the boot animation and showStatus share gfx/display: never run both */
+        if (bootAnimOk) {
+          bootAnimRun = false;
+          while (!bootAnimDone) vTaskDelay(pdMS_TO_TICKS(10));
+          bootAnimOk = false;
+        }
+        if (display_ok()) showStatus("Reincerc WiFi...", cfg.ssid, why[0] ? why : "");
+        vTaskDelay(pdMS_TO_TICKS(4000 * i));
+      }
+      setStage("WIFI_CONNECT");
+      wifiOk = net_connect(cfg.ssid, cfg.pass, tryTimeoutMs[i], why, sizeof(why));
+    }
+  }
   if (bootAnimOk) {
     if (wifiOk) { anim.trigger(EV_WIFI_OK); int64_t t0 = nowMs(); while (anim.active() && nowMs() - t0 < 2200) vTaskDelay(pdMS_TO_TICKS(20)); }
     else anim.stop();
@@ -1122,7 +1157,7 @@ extern "C" void app_main(void) {
         if (subtitleFresh) { subtitleFresh = false; if (anim.sleeping()) anim.trigger(EV_WAKE); }
         if (anim.sleeping() && (pr.moving || busy)) anim.trigger(EV_WAKE);
         if (timerAtSec && now / 1000 >= timerAtSec) {                                   // timer finished: bell rings until you speak / press BOOT (max 30 s)
-          timerAtSec = 0; timerRingUntil = now + 30000;
+          timerCancel(); timerRingUntil = now + 30000;
           anim.trigger(EV_TIMER, 1);
           setSubtitle("Timer gata!");
         }

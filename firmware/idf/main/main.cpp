@@ -556,8 +556,8 @@ static void webGetStatus(deskbot_web_status_t *out) {
   out->stack_mic = hMic ? (uint32_t)uxTaskGetStackHighWaterMark(hMic) : 0u;
   out->stack_ask = hAsk ? (uint32_t)uxTaskGetStackHighWaterMark(hAsk) : 0u;
   {
-    TaskHandle_t hc = cam_task_handle();
-    TaskHandle_t ht = thermal_task_handle();
+    TaskHandle_t hc = (TaskHandle_t)cam_task_handle();
+    TaskHandle_t ht = (TaskHandle_t)thermal_task_handle();
     out->stack_cam = hc ? (uint32_t)uxTaskGetStackHighWaterMark(hc) : 0u;
     out->stack_thermal = ht ? (uint32_t)uxTaskGetStackHighWaterMark(ht) : 0u;
   }
@@ -611,8 +611,8 @@ static void webGetTelemetry(telemetry_t *out) {
   out->stack_mic      = hMic ? (uint32_t)uxTaskGetStackHighWaterMark(hMic) : 0u;
   out->stack_ask      = hAsk ? (uint32_t)uxTaskGetStackHighWaterMark(hAsk) : 0u;
   {
-    TaskHandle_t hc = cam_task_handle();
-    TaskHandle_t ht = thermal_task_handle();
+    TaskHandle_t hc = (TaskHandle_t)cam_task_handle();
+    TaskHandle_t ht = (TaskHandle_t)thermal_task_handle();
     out->stack_cam = hc ? (uint32_t)uxTaskGetStackHighWaterMark(hc) : 0u;
     out->stack_thermal = ht ? (uint32_t)uxTaskGetStackHighWaterMark(ht) : 0u;
   }
@@ -1178,6 +1178,28 @@ extern "C" void app_main(void) {
         xSemaphoreGive(askSem);
       } else {
         setSubtitle("Memorie insuficienta");
+      }
+    }
+
+    /* One-shot stack audit once the system settled: a watermark under 1 KB on
+       any task is a stack overflow waiting for the worst-timed TLS packet. */
+    {
+      static bool stacksLogged = false;
+      if (!stacksLogged && now > 60000) {
+        stacksLogged = true;
+        struct { const char *name; TaskHandle_t h; } tasks[] = {
+          {"ui", hUi}, {"mic", hMic}, {"ask", hAsk},
+          {"cam", (TaskHandle_t)cam_task_handle()},
+          {"soc", (TaskHandle_t)thermal_task_handle()},
+        };
+        for (auto &t : tasks) {
+          if (!t.h) continue;
+          uint32_t wm = (uint32_t)uxTaskGetStackHighWaterMark(t.h);
+          if (wm < 1024)
+            ESP_LOGW(TAG, "stiva '%s': %lu B liberi la varf - risc de stack overflow", t.name, (unsigned long)wm);
+          else
+            ESP_LOGI(TAG, "stiva '%s': %lu B liberi la varf", t.name, (unsigned long)wm);
+        }
       }
     }
 

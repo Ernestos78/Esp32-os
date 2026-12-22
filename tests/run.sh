@@ -71,7 +71,10 @@ for src in "$FW"/*.c; do
 done
 for src in "$FW"/*.cpp; do
   printf '  %-34s ' "$(basename "$src")"
-  if $CXX -std=gnu++17 -fsyntax-only -Wall -Wextra -Wno-unused-parameter "${INC[@]}" -I ../tools/idf_stubs "$src"; then
+  # -fno-exceptions / -fno-rtti mirror the ESP-IDF build flags (see log from
+  # build-idf in Actions); without them a `throw` only explodes on the device.
+  if $CXX -std=gnu++17 -fno-exceptions -fno-rtti -fsyntax-only -Wall -Wextra \
+     -Wno-unused-parameter "${INC[@]}" -I ../tools/idf_stubs "$src"; then
     echo OK
   else
     echo FAIL; FAILED=1
@@ -91,6 +94,20 @@ if m.group(1) != html:
     print("FAIL: webserver.cpp embeds a different index.html (%d vs %d bytes)"
           % (len(m.group(1)), len(html))); sys.exit(1)
 print("OK: panel HTML identical (%d bytes)" % len(html))
+PY
+then :; else FAILED=1; fi
+
+step "docs: every registered HTTP route is documented in README.md"
+if python3 - "$FW" <<'PY'
+import re, sys
+cpp = open(sys.argv[1] + '/webserver.cpp', encoding='utf-8').read()
+readme = open('../README.md', encoding='utf-8').read()
+routes = sorted(set(re.findall(r'reg\("([^"]+)"', cpp)))
+missing = [r for r in routes if r != '/api/*' and ('| `%s`' % r) not in readme]
+if missing:
+    print("FAIL: undocumented routes:", missing)
+    sys.exit(1)
+print("OK: %d routes documented" % (len(routes) - 1))
 PY
 then :; else FAILED=1; fi
 

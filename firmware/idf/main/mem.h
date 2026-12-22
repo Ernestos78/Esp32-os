@@ -9,7 +9,9 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
+#include <new>
 #include <string>
 #include <new>
 #include "esp_heap_caps.h"
@@ -57,7 +59,13 @@ struct PsramAllocator {
 
   T *allocate(size_t n) {
     void *p = alloc(n * sizeof(T));
-    if (!p) throw std::bad_alloc();
+    if (!p) {
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
+      throw std::bad_alloc();
+#else
+      abort();   /* ESP-IDF builds with -fno-exceptions: fail loudly, never silently */
+#endif
+    }
     return static_cast<T *>(p);
   }
   void deallocate(T *p, size_t) noexcept { release(p); }

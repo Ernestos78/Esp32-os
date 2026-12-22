@@ -3,7 +3,10 @@ name: firmware
 on:
   push:
     branches: [main, master, develop]
+  # PR-urile rulează tot: structura, testele de host și build-ul ESP-IDF real,
+  # ca să vedem în Actions dacă firmware-ul încă compilează și linkează curat.
   pull_request:
+    branches: [main, master, develop]
   workflow_dispatch:
 
 permissions:
@@ -67,6 +70,16 @@ jobs:
           fi
           echo "All required files present"
 
+      - name: Ensure there is no legacy duplicate firmware tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -d deskbot/firmware ]; then
+            echo "::error::deskbot/firmware is a legacy duplicate - keep firmware/idf only"
+            exit 1
+          fi
+          echo "Single firmware tree: firmware/idf"
+
       - name: Verify partition table
         shell: bash
         run: |
@@ -121,10 +134,22 @@ jobs:
   build-idf:
     needs: verify-structure
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     container:
       image: espressif/idf:v5.4.3
+    env:
+      IDF_CCACHE_ENABLE: "1"
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
     steps:
       - uses: actions/checkout@v4
+
+      - name: ccache (ESP-IDF objects)
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: idf-ccache-${{ hashFiles('firmware/idf/main/**', 'firmware/idf/CMakeLists.txt', 'firmware/idf/sdkconfig.defaults') }}
+          restore-keys: |
+            idf-ccache-
 
       - name: Copy ESP-IDF project to clean path
         id: locate
@@ -145,6 +170,14 @@ jobs:
           idf.py set-target esp32s3
           idf.py reconfigure
           idf.py build
+          idf.py size | tee /tmp/size.txt || true
+          {
+            echo '### Firmware size (ESP32-S3, idf.py size)'
+            echo ''
+            echo '```'
+            grep -E "Total image size|DRAM|IRAM|Flash Code|Used stat|DROM|IROM|DIRAM" /tmp/size.txt | head -20 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
           mkdir -p "$GITHUB_WORKSPACE/dist-bin"
           cd build
           esptool.py --chip esp32s3 merge_bin \

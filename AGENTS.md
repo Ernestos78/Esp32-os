@@ -56,6 +56,10 @@ CI (`.github/workflows/firmware.yml`) rulează `tests/run.sh` în jobul `host-te
 - Panoul: **fără resurse externe** (fără CDN de fonturi). `tests/run.sh` eșuează dacă
   apare un `src=`/`href=`/`@import` către `http(s)://`. Previzualizarea trebuie să
   reproducă `eyes.h` + `hud.h` (același `dt`, aceleași praguri).
+- O singură arborescență de firmware: `firmware/idf`. Nu recrea `deskbot/firmware`
+  (CI eșuează) și nu adăuga un al doilea workflow; cel activ e `.github/workflows/firmware.yml`.
+- CI rulează pe `pull_request` **și** build-ul ESP-IDF (`espressif/idf:v5.4.3`, ccache);
+  dacă schimbi `main/`, verifică și că `idf.py build` trece în PR.
 - Teste: `bash tests/run.sh` (g++/gcc + node + python3, fără ESP-IDF); ~420 de
   verificări. Testele noi (`test_mem`, `test_ease`, `test_dsp`, `test_power`, `test_hud`,
   `test_motion`, `test_telemetry`) rulează în același script.

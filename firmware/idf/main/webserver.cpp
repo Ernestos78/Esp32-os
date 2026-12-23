@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include "esp_timer.h"
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -24,6 +25,7 @@
 #include "behavior.h"
 #include "ota.h"
 #include "ota_auth.h"
+#include "webguard.h"
 #include "nvs.h"
 
 static const char *TAG = "web";
@@ -208,9 +210,10 @@ static int64_t getInt64Param(const std::string &body, const char *key, int64_t f
 }
 
 static void addCors(httpd_req_t *r) {
-  httpd_resp_set_hdr(r, "Access-Control-Allow-Origin", "*");
-  httpd_resp_set_hdr(r, "Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  httpd_resp_set_hdr(r, "Access-Control-Allow-Headers", "Content-Type, X-OTA-Token");
+  /* No wildcard: the panel is served from this device, so it never needs CORS,
+     and `Access-Control-Allow-Origin: *` would let any visited website read
+     /api/status (SSID, IP) or post commands with a plain fetch(). */
+  httpd_resp_set_hdr(r, "Cache-Control", "no-store");
 }
 
 static esp_err_t onOptions(httpd_req_t *r) {
@@ -2108,7 +2111,6 @@ setTimeout(()=>loadModels(false),900);
 static esp_err_t onRoot(httpd_req_t *r) {
   httpd_resp_set_type(r, "text/html; charset=utf-8");
   httpd_resp_set_hdr(r, "Cache-Control", "no-store");
-  httpd_resp_set_hdr(r, "Access-Control-Allow-Origin", "*");
   return sendChunkedFlash(r, INDEX_HTML, sizeof(INDEX_HTML) - 1);
 }
 
@@ -2641,8 +2643,17 @@ static esp_err_t thermal_handler(httpd_req_t *req) {
              (unsigned long)thermal_cam_active_ms_recent());
   }
   httpd_resp_set_type(req, "application/json");
-  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
   return httpd_resp_sendstr(req, buf);
+}
+
+/* Rejects state-changing requests that a browser sent from another origin
+   (CSRF). The panel itself is same-origin, so its Origin always matches Host. */
+static bool crossSiteBlocked(httpd_req_t *req) {
+  char origin[128] = {0};
+  if (httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof origin) != ESP_OK) return false;
+  char host[128] = {0};
+  httpd_req_get_hdr_value_str(req, "Host", host, sizeof host);
+  return !origin_host_ok(origin, host);
 }
 
 static std::atomic<bool> s_ota_in_progress{false};
@@ -2664,7 +2675,6 @@ static bool load_panel_pin(char *out, size_t cap) {
 static esp_err_t send_status(httpd_req_t *req, const char *code, const char *msg) {
   httpd_resp_set_status(req, code);
   httpd_resp_set_type(req, "text/plain");
-  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
   httpd_resp_send(req, msg, HTTPD_RESP_USE_STRLEN);
   return ESP_OK;
 }
@@ -2684,7 +2694,15 @@ static esp_err_t ota_handler(httpd_req_t *req) {
   char         pin[CFG_STR_MAX] = {0};
   size_t       clen     = 0;
   size_t       received = 0;
+  int64_t      otaDeadline = 0;
+  int64_t      lastProgressAt = 0;
+  size_t       lastProgress = 0;
 
+  if (crossSiteBlocked(req)) {
+    err_msg  = "cross-origin upload refused";
+    err_code = "403 Forbidden";
+    goto cleanup;
+  }
   if (httpd_req_get_hdr_value_str(req, "X-OTA-Token", tok, sizeof(tok)) != ESP_OK || !tok[0]) {
     err_msg  = "missing token (X-OTA-Token = panel password)";
     err_code = "401 Unauthorized";
@@ -2722,11 +2740,24 @@ static esp_err_t ota_handler(httpd_req_t *req) {
     err_msg = "no memory for OTA buffer";
     goto cleanup;
   }
+  /* A client that stalls mid-upload used to keep this handler (and the OTA
+     lock) busy forever: after 4 minutes without progress the slot is released. */
+  otaDeadline    = esp_timer_get_time() / 1000 + 240000;
+  lastProgressAt = esp_timer_get_time() / 1000;
   while (received < clen) {
     vTaskDelay(1);
     size_t to_read = (clen - received) < CHUNK ? (clen - received) : CHUNK;
     int r = httpd_req_recv(req, (char *)buf, to_read);
-    if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;    /* slow client: keep the connection */
+    if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+      int64_t nowUs = esp_timer_get_time() / 1000;
+      if (received != lastProgress) { lastProgress = received; lastProgressAt = nowUs; }
+      if (nowUs > otaDeadline || nowUs - lastProgressAt > 20000) {
+        err_msg  = "upload stalled";
+        err_code = "408 Request Timeout";
+        goto cleanup;
+      }
+      continue;                                   /* slow client: keep the connection */
+    }
     if (r <= 0) { err_msg = "recv failed"; goto cleanup; }
     if (ota_write(handle, buf, (size_t)r) != ESP_OK) {
       err_msg = "write failed";
@@ -2752,7 +2783,6 @@ cleanup:
   s_ota_in_progress.store(false);
   if (result == ESP_OK) {
     httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     httpd_resp_sendstr(req, "{\"ok\":true,\"rebooting\":true}");
     vTaskDelay(pdMS_TO_TICKS(500));
     esp_restart();
@@ -2783,9 +2813,16 @@ static void loadWebPin() {
   }
 }
 static esp_err_t authTrampoline(httpd_req_t *req) {
+  if (req->method != HTTP_GET && crossSiteBlocked(req)) {
+    httpd_resp_set_status(req, "403 Forbidden");
+    httpd_resp_set_type(req, "text/plain");
+    httpd_resp_sendstr(req, "Cerere din alta origine (CSRF) refuzata.");
+    return ESP_OK;
+  }
   if (!gWebAuthB64.empty()) {
     char hdr[200] = {0};
-    bool ok = httpd_req_get_hdr_value_str(req, "Authorization", hdr, sizeof hdr) == ESP_OK && strncmp(hdr, "Basic ", 6) == 0 && gWebAuthB64 == (hdr + 6);
+    bool ok = httpd_req_get_hdr_value_str(req, "Authorization", hdr, sizeof hdr) == ESP_OK &&
+              strncmp(hdr, "Basic ", 6) == 0 && secure_equals(hdr + 6, gWebAuthB64.c_str());
     if (!ok) {
       httpd_resp_set_status(req, "401 Unauthorized");
       httpd_resp_set_hdr(req, "WWW-Authenticate", "Basic realm=\"Deskbot\"");

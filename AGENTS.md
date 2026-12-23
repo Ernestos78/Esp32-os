@@ -62,4 +62,5 @@ CI (`.github/workflows/firmware.yml`) rulează `tests/run.sh` în jobul `host-te
   dacă schimbi `main/`, verifică și că `idf.py build` trece în PR.
 - Teste: `bash tests/run.sh` (g++/gcc + node + python3, fără ESP-IDF); ~420 de
   verificări. Testele noi (`test_mem`, `test_ease`, `test_dsp`, `test_power`, `test_hud`,
-  `test_motion`, `test_telemetry`) rulează în același script.
+  `test_motion`, `test_telemetry`, `test_anim`, `test_webguard`) rulează în același
+  script.

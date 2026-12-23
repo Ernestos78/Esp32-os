@@ -2,6 +2,7 @@
 #include "portal.h"
 #include "webserver.h"
 #include "config.h"
+#include "webguard.h"
 #include "net.h"
 #include "esp_wifi.h"
 #include "esp_netif.h"
@@ -137,6 +138,20 @@ static esp_err_t onRoot(httpd_req_t *r) {
 }
 
 static esp_err_t onSave(httpd_req_t *r) {
+  /* the portal lives on an open AP: refuse a POST that a browser sent from
+     another origin (a visited website could otherwise rewrite our WiFi) */
+  {
+    char origin[128] = {0}, host[128] = {0};
+    if (httpd_req_get_hdr_value_str(r, "Origin", origin, sizeof origin) == ESP_OK) {
+      httpd_req_get_hdr_value_str(r, "Host", host, sizeof host);
+      if (!origin_host_ok(origin, host)) {
+        httpd_resp_set_status(r, "403 Forbidden");
+        httpd_resp_set_type(r, "text/plain");
+        httpd_resp_sendstr(r, "Cerere din alta origine refuzata.");
+        return ESP_OK;
+      }
+    }
+  }
   if (r->content_len <= 0 || r->content_len > 8192) {
     httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "invalid body");
     return ESP_FAIL;
@@ -162,7 +177,7 @@ static esp_err_t onSave(httpd_req_t *r) {
   if (!f["pass"].empty()) config_set_str_batch("pass", f["pass"].c_str());
   saveKeyBatch("groqkey", f["groq"]);
   saveKeyBatch("geminikey", f["gemini"]);
-  config_set_str_batch("mac", f["mac"].c_str());
+  if (f.count("mac") && !f["mac"].empty()) config_set_str_batch("mac", f["mac"].c_str());
   if (f.count("wake"))   config_set_int_batch("wake", atoi(f["wake"].c_str()));
   if (f.count("sh1106")) config_set_int_batch("sh1106", atoi(f["sh1106"].c_str()));
   if (f.count("mirror")) config_set_int_batch("mirror", atoi(f["mirror"].c_str()));
@@ -170,8 +185,8 @@ static esp_err_t onSave(httpd_req_t *r) {
   for (const char *k : pinKeys) {
     if (!f[k].empty()) config_set_int_batch(k, atoi(f[k].c_str()));
   }
-  config_set_str_batch("lowpins", f["lowpins"].c_str());
-  config_set_str_batch("highpins", f["highpins"].c_str());
+  if (f.count("lowpins") && !f["lowpins"].empty()) config_set_str_batch("lowpins", f["lowpins"].c_str());
+  if (f.count("highpins") && !f["highpins"].empty()) config_set_str_batch("highpins", f["highpins"].c_str());
   if (!f["campins"].empty()) config_set_str_batch("campins", f["campins"].c_str());
   config_commit_batch();
   config_load(&pcfg);

@@ -27,6 +27,8 @@ din `tests/stubs/`, apoi verifică:
 | `test_hud` | HUD-ul rămâne în banda de 10 px pentru orice valori |
 | `test_motion` | ochii arată la fel la 60 fps și la 12 fps; clipirea și vorbirea se văd |
 | `test_telemetry` | `/api/telemetry` e JSON valid pentru orice buffer, `null` când lipsește senzorul |
+| `test_anim` | fiecare animație (inclusiv `rain`, `wave`, `countdown`) se desenează complet în 128×64, triggerele de text, reluarea unui loop nu resetează ceasul, animațiile fixe se sting cu clipire |
+| `test_webguard` | garda CSRF: o cerere din altă origine (`Origin` ≠ `Host`) e refuzată, `curl` fără `Origin` trece |
 | syntax sweep | fiecare `*.c` / `*.cpp` din `firmware/idf/main` compilează cu `-Wall -Wextra` |
 | panel checks | `webserver.cpp` conține exact `index.html`, JavaScript-ul trece `node --check` și panoul nu încarcă **nimic** din exterior |
 
@@ -34,6 +36,49 @@ CI: job nou `host-tests` în `.github/workflows/firmware.yml` rulează exact
 `tests/run.sh`, deci regresiile se prind înainte de build-ul ESP-IDF.
 
 ---
+
+# Runda 4 — securitate, robustețe și animații noi (2026-12-22)
+
+A patra trecere: vânătoare de bug-uri în tot `firmware/idf`, harden pe partea de
+web/OTA și 3 animații noi pe OLED. Nimic din pinout-ul hardware nu s-a schimbat.
+
+## Critic / ridicat
+
+| # | Fișier | Ce era greșit | Fix |
+|---|---|---|---|
+| 1 | `main.cpp` (`if (utterReady && !askBusy)`) | `utterReady` era coborât **înainte** de `askBusy = true`; `micTask` putea vedea ambele steaguri jos și începea să scrie în bufferul `pcm` exact cât timp worker-ul îl citea pentru STT → transcriere coruptă / „nu am înțeles” aleator | `askBusy` se ridică primul, apoi `utterReady = false`; pe ramura de eroare `utterReady` e curățat explicit |
+| 2 | `main.cpp` (`postAnim`) | `pendEv/pendA/pendB` erau scrise din 3 task-uri (mic, worker AI, httpd) fără protecție → eveniment + argumente amestecate (ex. `EV_TIME` cu ora altui eveniment) | secțiune critică `portMUX_TYPE` la scriere și la consum (`takeAnimEvent`) |
+| 3 | `main.cpp` (`bootListenUntil`) | `int64_t` scris de bucla UI și citit de `micTask`: pe Xtensa (32 biți) load-ul nu e atomic → citire ruptă, microfonul pornea sau ignora comanda aleator | acces doar prin `bootListenSet/Active/Consume`, sub `portMUX_TYPE` |
+| 4 | `webserver.cpp` (`addCors`, `authTrampoline`) | `Access-Control-Allow-Origin: *` pe toate rutele + nici o verificare de origine → **CSRF**: orice site vizitat putea face `fetch('http://deskbot.local/api/...')` (reboot, ștergere WiFi, chat) și putea citi `/api/status` (SSID, IP) | fără wildcard; POST-urile cu `Origin` ≠ `Host` primesc `403` (`webguard.h`, testat pe host) |
+| 5 | `webserver.cpp` (`ota_handler`) | client care se bloca la mijlocul upload-ului ținea handler-ul și lock-ul OTA la infinit; comparația tokenului nu era constant-time | deadline 4 min + 20 s fără progres → `408`, apoi slotul e eliberat; comparație cu `secure_equals()` |
+
+## Mediu
+
+| # | Fișier | Ce era greșit | Fix |
+|---|---|---|---|
+| 6 | `intent.cpp` | „nu vreau să ștergi wifi” / „fără să ștergi wifi” declanșau **ștergerea reală** a credențialelor; verbul `uita` singur era considerat ștergere | gardă de negație + `uita` contează doar cu obiectul lui („uita wifi/parola/datele/rețeaua”) |
+| 7 | `portal.cpp` (`onSave`) | portalul de setup (AP deschis) accepta POST din orice origine și **ștergea** `mac`, `lowpins`, `highpins` dacă formularul nu le trimitea | aceeași gardă `Origin`/`Host`; câmpurile se scriu doar dacă sunt prezente și nevide |
+| 8 | `anim_pack.h` (`arc`, `thick`) | cercurile de „ping” ieșeau din ecran (până la `y = -37`), razele becului (`idea`) ieșeau pe deasupra, notele muzicale erau tăiate sus: mii de pixeli desenați în afara panoului | clipare Liang-Barsky în `lineC/thick`; razele și notele încap în 128×64 |
+| 9 | `main.cpp` (quota) | primul `askDone` după boot încărca la quota apelurile de autodetectare a modelelor făcute la pornire | primul eșantion doar inițializează contorul |
+| 10 | `main.cpp` (`webGetStatus`) | `cfg.ssid` era citit în afara mutex-ului care protejează restul câmpurilor | citit sub același `stateMux` |
+
+## Animații (2–3 noi + îmbunătățiri)
+
+| Animație | Eveniment | Când apare |
+|---|---|---|
+| `rain` (3,6 s) | `EV_RAIN` | „plouă”, „ploaie”, „ninsoare”, „burniță” — picături, stropi pe „pardoseală”, ochii se strâmbă |
+| `wave` (1,8 s) | `EV_WAVE` | „salut”, „bună seara”, „hello” — clipire alternativă + mână care flutură |
+| `countdown` (1,1 s) | `EV_COUNTDOWN` | ultimele 3 secunde din timer: cifră mare din 7 segmente + bară de progres |
+
+Îmbunătățiri la cele 19 existente:
+
+* animația cu durată fixă **nu mai e tăiată** la final: intră în același outro de
+  130 ms ca `stop()` (o clipire), deci nu mai apare „cadru sărit”;
+* re-trigger-ul unui loop deja activ (`EV_LISTEN`, `EV_THINKING`, `EV_SETUP`) **nu
+  mai resetează ceasul** — imaginea nu mai sare înapoi la primul cadru;
+* varianta cu parametri diferiți (ex. `EV_WIFI_OK` peste `EV_WIFI_CONNECTING`)
+  repornește corect animația;
+* `arc/thick` clipate → nici un pixel desenat în afara panoului.
 
 # Runda 2 — „Perfecționare absolută” (2026-12-22)
 

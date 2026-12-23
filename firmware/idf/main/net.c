@@ -242,13 +242,21 @@ void net_start_mdns(const char *hostname) {
     ESP_LOGW(TAG, "mDNS init esuat: %s", esp_err_to_name(err));
     return;
   }
-  mdns_hostname_set(hn);
+  esp_err_t he = mdns_hostname_set(hn);
+  if (he != ESP_OK) {
+    ESP_LOGW(TAG, "mDNS hostname esuat: %s", esp_err_to_name(he));
+    return;
+  }
   mdns_instance_name_set("Deskbot ESP32-S3");
   mdns_txt_item_t txt[2] = {
     {"path", "/"},
     {"license", DESKBOT_LICENSE},
   };
-  mdns_service_add("Deskbot Web", "_http", "_tcp", 80, txt, 2);
+  esp_err_t se = mdns_service_add("Deskbot Web", "_http", "_tcp", 80, txt, 2);
+  if (se != ESP_OK) {
+    ESP_LOGW(TAG, "mDNS service esuat: %s", esp_err_to_name(se));
+    return;
+  }
   mdnsStarted = true;
   ESP_LOGI(TAG, "mDNS activ: http://%s.local", hn);
 }

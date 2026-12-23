@@ -671,12 +671,13 @@ bool ai_vision(const deskbot_cfg_t *c, const uint8_t *jpg, size_t len, const std
 
 static bool hasPrefix(const char *s, const char *p) { return s && strncmp(s, p, strlen(p)) == 0; }
 
-static void addUnique(std::vector<std::string> &v, const std::string &id) {
-  if (id.empty() || id.size() >= 64) return;
+template <class Vec>
+static void addUnique(Vec &v, const char *id) {
+  if (!id || !id[0] || strlen(id) >= 64) return;
   for (const auto &x : v) {
     if (x == id) return;
   }
-  v.push_back(id);
+  v.emplace_back(id);
 }
 
 void ai_mem_init(void) {
@@ -684,14 +685,15 @@ void ai_mem_init(void) {
   mem::cjson_use_psram();   /* every JSON tree we parse or print is transient + big */
 }
 
-bool ai_list_models(const deskbot_cfg_t *c, std::string &jsonOut) {
+bool ai_list_models(const deskbot_cfg_t *c, mem::PsString &jsonOut) {
   if (!c) return false;
   ModelSnap m;
   modelSnapshot(m);
-  std::vector<std::string> groqList;   /* live models + defaults, for the UI */
-  std::vector<std::string> gemList;
-  std::vector<std::string> groqLive;   /* strictly what the API reported */
-  std::vector<std::string> gemLive;
+  using ModelVec = std::vector<mem::PsString, mem::PsramAllocator<mem::PsString>>;
+  ModelVec groqList;   /* live models + defaults, for the UI */
+  ModelVec gemList;
+  ModelVec groqLive;   /* strictly what the API reported */
+  ModelVec gemLive;
   bool fetchedGroq = false, fetchedGem = false;
 
   if (c->groq_key[0]) {
@@ -752,7 +754,7 @@ bool ai_list_models(const deskbot_cfg_t *c, std::string &jsonOut) {
               if (cJSON_IsString(m) && strcmp(m->valuestring, "generateContent") == 0) { canGen = true; break; }
             }
           }
-          if (canGen) addUnique(gemList, id);
+          if (canGen) addUnique(gemList, id.c_str());
         }
         cJSON_Delete(j);
         fetchedGem = !gemList.empty();
@@ -798,12 +800,13 @@ bool ai_list_models(const deskbot_cfg_t *c, std::string &jsonOut) {
 }
 
 // ---- boot: read the keys, ask both APIs which models they offer, pick the best free-tier-friendly ones ----
-static bool inList(const std::vector<std::string> &v, const std::string &id) { for (const auto &x : v) if (x == id) return true; return false; }
+template <class Vec>
+static bool inList(const Vec &v, const char *id) { for (const auto &x : v) if (x == id) return true; return false; }
 
 // highest "gemini-<ver><suffix>"; preferExact wins, a stable model beats "-preview-*"/"-exp"
-static std::string bestGeminiFlash(const std::vector<std::string> &v, const char *suffix, const char *preferExact) {
-  if (preferExact && inList(v, preferExact)) return preferExact;
-  std::string bestStable, bestPreview;
+static mem::PsString bestGeminiFlash(const std::vector<mem::PsString, mem::PsramAllocator<mem::PsString>> &v, const char *suffix, const char *preferExact) {
+  if (preferExact && inList(v, preferExact)) return mem::PsString(preferExact);
+  mem::PsString bestStable, bestPreview;
   float bestStableV = -1.0f, bestPreviewV = -1.0f;
   for (const auto &id : v) {
     if (id.compare(0, 7, "gemini-") != 0) continue;
@@ -827,14 +830,15 @@ static std::string bestGeminiFlash(const std::vector<std::string> &v, const char
 void ai_autodetect(const deskbot_cfg_t *c) {
   if (!c) return;
   if (!c->groq_key[0] && !c->gemini_key[0]) return;
-  std::string js;
+  mem::PsString js;
   if (!ai_list_models(c, js)) { ESP_LOGW(TAG, "autodetect: nu pot lista modelele"); return; }
   cJSON *r = cJSON_Parse(js.c_str());
   js.clear();
   if (!r) return;
 
+  using ModelVec = std::vector<mem::PsString, mem::PsramAllocator<mem::PsString>>;
   auto vec = [&](const char *key) {
-    std::vector<std::string> v;
+    ModelVec v;
     cJSON *a = cJSON_GetObjectItem(r, key);
     for (int i = 0, n = cJSON_GetArraySize(a); i < n; i++) {
       cJSON *it = cJSON_GetArrayItem(a, i);
@@ -842,7 +846,7 @@ void ai_autodetect(const deskbot_cfg_t *c) {
     }
     return v;
   };
-  std::vector<std::string> groqLive = vec("groq_live"), gemLive = vec("gemini_live");
+  ModelVec groqLive = vec("groq_live"), gemLive = vec("gemini_live");
   bool fg = cJSON_IsTrue(cJSON_GetObjectItem(r, "fetched_groq"));
   bool fm = cJSON_IsTrue(cJSON_GetObjectItem(r, "fetched_gemini"));
   cJSON_Delete(r);
@@ -852,7 +856,7 @@ void ai_autodetect(const deskbot_cfg_t *c) {
   if (fg && !groqLive.empty()) {
     static const char *chatPref[] = {"openai/gpt-oss-120b", "llama-3.3-70b-versatile",
                                      "openai/gpt-oss-20b", "llama-3.1-8b-instant"};
-    std::string chat, fast;
+    mem::PsString chat, fast;
     for (const char *p : chatPref) {
       if (!inList(groqLive, p)) continue;
       if (chat.empty()) chat = p;
@@ -872,7 +876,7 @@ void ai_autodetect(const deskbot_cfg_t *c) {
     /* Groq retires vision models often: scan the live list instead of a fixed name */
     static const char *visPref[] = {"llama-4-scout", "llama-4-maverick", "qwen3-vl", "qwen2.5-vl",
                                     "gemma-3", "pixtral", "llava", "-vl", "vision"};
-    std::string vis;
+    mem::PsString vis;
     for (const char *p : visPref) {
       for (const auto &id : groqLive) if (id.find(p) != std::string::npos) { vis = id; break; }
       if (!vis.empty()) break;
@@ -882,8 +886,8 @@ void ai_autodetect(const deskbot_cfg_t *c) {
   }
 
   if (fm && !gemLive.empty()) {
-    std::string mainM = bestGeminiFlash(gemLive, "-flash", "gemini-2.5-flash");
-    std::string lite  = bestGeminiFlash(gemLive, "-flash-lite", "gemini-2.5-flash-lite");
+    mem::PsString mainM = bestGeminiFlash(gemLive, "-flash", "gemini-2.5-flash");
+    mem::PsString lite  = bestGeminiFlash(gemLive, "-flash-lite", "gemini-2.5-flash-lite");
     if (!mainM.empty()) modelSet(gGemMain, sizeof gGemMain, mainM.c_str());
     else ESP_LOGW(TAG, "Niciun model Gemini Flash in lista; ramane %s", gGemMain);
     modelSet(gGemLite, sizeof gGemLite, !lite.empty() ? lite.c_str() : gGemMain);

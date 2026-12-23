@@ -2579,7 +2579,7 @@ static esp_err_t onModelsGet(httpd_req_t *r) {
   deskbot_cfg_t c;
   if (gHooks.get_cfg) gHooks.get_cfg(&c);
   else config_load(&c);
-  std::string out;
+  mem::PsString out;
   if (!ai_list_models(&c, out)) {
     httpd_resp_set_status(r, "500 Internal Server Error");
     httpd_resp_set_type(r, "application/json");
@@ -2999,6 +2999,10 @@ bool webserver_start(const deskbot_web_hooks_t *hooks) {
   /* TLS for /api/models runs inside this task: 10 KB was too tight for the
      mbedTLS handshake on top of the HTTP parser. */
   hc.stack_size = 16384;
+  /* Each open HTTP keep-alive socket holds internal LWIP buffers. The panel
+     needs one or two; four leaves room for OTA plus a second browser tab
+     without starving the internal heap. */
+  hc.max_open_sockets = 4;
   hc.lru_purge_enable = true;
   hc.uri_match_fn = httpd_uri_match_wildcard;
   if (httpd_start(&gSrv, &hc) != ESP_OK) {

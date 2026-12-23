@@ -211,7 +211,8 @@ jobs:
   # Publicare automată: doar pe tag `v*`, după ce build-ul și testele au trecut.
   release:
     needs: [verify-structure, host-tests, build-idf]
-    if: startsWith(github.ref, 'refs/tags/v')
+    # tag v* = release numerotat; fiecare push pe main actualizeaza release-ul "latest"
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -225,12 +226,14 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          name: Deskbot ${{ github.ref_name }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest' }}
+          target_commitish: ${{ github.sha }}
+          name: Deskbot ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest (main)' }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: dist-bin/*
           body: |
-            Firmware ESP32-S3 (N16R8) pentru ${{ github.ref_name }}.
+            Firmware ESP32-S3 (N16R8) pentru ${{ github.ref_name }} (commit ${{ github.sha }}).
 
             ### Scriere rapidă (binar combinat, adresa 0x0)
             ```bash

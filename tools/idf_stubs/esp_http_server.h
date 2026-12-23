@@ -22,6 +22,7 @@ esp_err_t httpd_start(httpd_handle_t *, const httpd_config_t *); esp_err_t httpd
 esp_err_t httpd_register_uri_handler(httpd_handle_t, const httpd_uri_t *);
 esp_err_t httpd_resp_send(httpd_req_t *, const char *, ssize_t); esp_err_t httpd_resp_sendstr(httpd_req_t *, const char *); esp_err_t httpd_resp_send_chunk(httpd_req_t *, const char *, ssize_t);
 esp_err_t httpd_resp_send_err(httpd_req_t *, httpd_err_code_t, const char *); esp_err_t httpd_resp_set_type(httpd_req_t *, const char *); esp_err_t httpd_resp_set_status(httpd_req_t *, const char *); esp_err_t httpd_resp_set_hdr(httpd_req_t *, const char *, const char *);
+#define ESP_ERR_HTTPD_RESULT_TRUNC 0xb004
 esp_err_t httpd_req_get_hdr_value_str(httpd_req_t *, const char *, char *, size_t); int httpd_req_recv(httpd_req_t *, char *, size_t);
 typedef esp_err_t (*httpd_err_handler_func_t)(httpd_req_t *req, httpd_err_code_t err);
 esp_err_t httpd_register_err_handler(httpd_handle_t, httpd_err_code_t, httpd_err_handler_func_t);

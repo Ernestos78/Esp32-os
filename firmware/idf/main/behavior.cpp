@@ -135,6 +135,11 @@ void behavior_trigger_attention(int8_t gx, int8_t gy) {
     if (gy > 1) gy = 1;
     if (!s_mux) return;
     xSemaphoreTake(s_mux, portMAX_DELAY);
+    /* presence must not cancel an explicit "mod noapte"/pause */
+    if (s_state == BEH_PAUSED && now_ms() < s_pause_until_ms) {
+        xSemaphoreGive(s_mux);
+        return;
+    }
     s_gaze_x = gx; s_gaze_y = gy;
     s_attention_until_ms = now_ms() + 2500;
     enter_state_locked(BEH_ATTENTION_TURN);

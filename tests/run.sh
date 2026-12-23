@@ -28,6 +28,9 @@ run "test_logic (text, durations, intents, OTA auth)" bash -c \
 run "test_webguard (CSRF origin/host check)" bash -c \
   "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_webguard test_webguard.cpp && $OUT/test_webguard"
 
+run "test_b64 (RFC 4648, 512 KB body, round-trip)" bash -c \
+  "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_b64 test_b64.cpp && $OUT/test_b64"
+
 run "test_overlay (long answers, priority, TTL)" bash -c \
   "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_overlay test_overlay.cpp $FW/overlay.cpp $OUT/host_rtos.o -lpthread && $OUT/test_overlay"
 
@@ -60,6 +63,9 @@ run "test_telemetry (JSON payload + truncation)" bash -c \
 
 run "test_anim (every animation fits 128x64, triggers, smoothness)" bash -c \
   "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_anim test_anim.cpp -lm && $OUT/test_anim"
+
+run "test_behavior (pause/night mode, AI round-trip)" bash -c \
+  "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_behavior test_behavior.cpp $FW/behavior.cpp $OUT/host_rtos.o -lpthread && $OUT/test_behavior"
 
 run "test_cam (capture/wake/validation)" bash -c \
   "$CC ${CFLAGS[*]} ${INC[*]} -c $FW/cam.c -o $OUT/cam_host.o && \

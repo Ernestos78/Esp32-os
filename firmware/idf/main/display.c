@@ -22,6 +22,7 @@ static i2c_master_bus_handle_t bus = NULL;
 static i2c_master_dev_handle_t dev = NULL;
 
 static bool bus_start(int sda, int scl, uint8_t *found_addr) {
+  dev = NULL;                    /* never keep a handle from a deleted bus */
   i2c_master_bus_config_t bcfg;
   memset(&bcfg, 0, sizeof(bcfg));
   bcfg.i2c_port = I2C_NUM_0;
@@ -34,13 +35,18 @@ static bool bus_start(int sda, int scl, uint8_t *found_addr) {
   uint8_t addr = 0;
   if (i2c_master_probe(bus, 0x3C, 50) == ESP_OK) addr = 0x3C;
   else if (i2c_master_probe(bus, 0x3D, 50) == ESP_OK) addr = 0x3D;
-  if (!addr) return false;
+  if (!addr) {
+    i2c_del_master_bus(bus);      /* no panel: release the bus instead of leaking it */
+    bus = NULL;
+    return false;
+  }
   i2c_device_config_t dcfg;
   memset(&dcfg, 0, sizeof(dcfg));
   dcfg.dev_addr_length = I2C_ADDR_BIT_LEN_7;
   dcfg.device_address = addr;
   dcfg.scl_speed_hz = OLED_I2C_HZ;
   if (i2c_master_bus_add_device(bus, &dcfg, &dev) != ESP_OK) {
+    dev = NULL;
     i2c_del_master_bus(bus);
     bus = NULL;
     return false;
@@ -49,8 +55,8 @@ static bool bus_start(int sda, int scl, uint8_t *found_addr) {
   return true;
 }
 
-static void i2c_write_bytes(const uint8_t *pkt, size_t len) {
-  if (dev) i2c_master_transmit(dev, pkt, len, 50);
+static bool i2c_write_bytes(const uint8_t *pkt, size_t len) {
+  return dev && i2c_master_transmit(dev, pkt, len, 50) == ESP_OK;
 }
 #else
 #include "driver/i2c.h"
@@ -67,6 +73,7 @@ static bool probe_addr(uint8_t addr) {
 }
 
 static bool bus_start(int sda, int scl, uint8_t *found_addr) {
+  oledAddr = 0;
   i2c_config_t conf;
   memset(&conf, 0, sizeof(conf));
   conf.mode = I2C_MODE_MASTER;
@@ -80,37 +87,43 @@ static bool bus_start(int sda, int scl, uint8_t *found_addr) {
   uint8_t addr = 0;
   if (probe_addr(0x3C)) addr = 0x3C;
   else if (probe_addr(0x3D)) addr = 0x3D;
-  if (!addr) return false;
+  if (!addr) { i2c_driver_delete(I2C_NUM_0); return false; }
   oledAddr = addr;
   *found_addr = addr;
   return true;
 }
 
-static void i2c_write_bytes(const uint8_t *pkt, size_t len) {
-  if (oledAddr) i2c_master_write_to_device(I2C_NUM_0, oledAddr, pkt, len, pdMS_TO_TICKS(50));
+static bool i2c_write_bytes(const uint8_t *pkt, size_t len) {
+  return oledAddr && i2c_master_write_to_device(I2C_NUM_0, oledAddr, pkt, len, pdMS_TO_TICKS(50)) == ESP_OK;
 }
 #endif
 
-static void cmd(uint8_t c) {
+static bool cmd(uint8_t c) {
   uint8_t pkt[2] = {0x00, c};
-  i2c_write_bytes(pkt, sizeof(pkt));
+  return i2c_write_bytes(pkt, sizeof(pkt));
 }
 
 /* One control transaction instead of three: page address + column address.
    Halves the I2C overhead per dirty page and removes the visible page tearing
    that happened when a data burst slipped between two separate commands. */
-static void page_window(int page) {
+static bool page_window(int page) {
   uint8_t pkt[4];
   pkt[0] = 0x00;
   pkt[1] = (uint8_t)(0xB0 | (page & 0x07));
   pkt[2] = isSh1106 ? 0x02 : 0x00;
   pkt[3] = 0x10;
-  i2c_write_bytes(pkt, sizeof(pkt));
+  return i2c_write_bytes(pkt, sizeof(pkt));
 }
 
 bool display_init(int sda, int scl, bool sh1106) {
   isSh1106 = sh1106;
+  ok = false;   /* a failed re-init must not leave the old "ready" state behind */
+  if (sda < 0 || scl < 0 || !config_pin_valid(sda) || !config_pin_valid(scl) || sda == scl) {
+    ESP_LOGW(TAG, "invalid OLED pins (SDA=%d SCL=%d)", sda, scl);
+    return false;
+  }
   if (!busMux) busMux = xSemaphoreCreateMutex();
+  if (!busMux) { ESP_LOGE(TAG, "fara mutex I2C: OLED dezactivat"); return false; }
   uint8_t addr = 0;
   if (!bus_start(sda, scl, &addr)) {
     ESP_LOGW(TAG, "OLED nu raspunde la 0x3C/0x3D (SDA=%d SCL=%d)", sda, scl);
@@ -122,7 +135,7 @@ bool display_init(int sda, int scl, bool sh1106) {
     0x81, 0xCF, 0xD9, 0xF1, 0xDB, 0x40, 0xA4, 0xA6, 0xAF
   };
   if (busMux) xSemaphoreTake(busMux, portMAX_DELAY);
-  for (size_t i = 0; i < sizeof(initSeq); i++) cmd(initSeq[i]);
+  for (size_t i = 0; i < sizeof(initSeq); i++) (void)cmd(initSeq[i]);
   if (busMux) xSemaphoreGive(busMux);
   ok = true;
   shadowOk = false;
@@ -141,16 +154,19 @@ void display_flush(const uint8_t *fb, bool force) {
   uint8_t pkt[129];
   pkt[0] = 0x40;
   int sent = 0;
+  bool allOk = true;
   for (int p = 0; p < 8; p++) {
     const uint8_t *row = fb + p * 128;
     if (!force && shadowOk && memcmp(row, shadow + p * 128, 128) == 0) continue;
-    page_window(p);
     memcpy(pkt + 1, row, 128);
-    i2c_write_bytes(pkt, sizeof(pkt));
-    memcpy(shadow + p * 128, row, 128);
-    sent++;
+    if (page_window(p) && i2c_write_bytes(pkt, sizeof(pkt))) {
+      memcpy(shadow + p * 128, row, 128);
+      sent++;
+    } else {
+      allOk = false;   /* keep the page dirty so the next flush retries it */
+    }
   }
-  shadowOk = true;
+  shadowOk = allOk;
   statFrames++;
   statPages += (uint32_t)sent;
   if (busMux) xSemaphoreGive(busMux);
@@ -159,9 +175,8 @@ void display_flush(const uint8_t *fb, bool force) {
 void display_set_contrast(uint8_t value) {
   if (!ok || value == contrastNow) return;
   if (busMux && xSemaphoreTake(busMux, pdMS_TO_TICKS(50)) != pdTRUE) return;
-  cmd(0x81);
-  cmd(value);
-  contrastNow = value;
+  uint8_t pkt[3] = {0x00, 0x81, value};
+  if (i2c_write_bytes(pkt, sizeof(pkt))) contrastNow = value;
   if (busMux) xSemaphoreGive(busMux);
 }
 
@@ -170,7 +185,7 @@ uint8_t display_contrast(void) { return contrastNow; }
 void display_power(bool on) {
   if (!ok || on == panelOn) return;
   if (busMux && xSemaphoreTake(busMux, pdMS_TO_TICKS(50)) != pdTRUE) return;
-  cmd(on ? 0xAF : 0xAE);
+  if (!cmd(on ? 0xAF : 0xAE)) { if (busMux) xSemaphoreGive(busMux); return; }
   panelOn = on;
   if (!on) shadowOk = false;      /* the panel lost its RAM: force a full redraw */
   if (busMux) xSemaphoreGive(busMux);

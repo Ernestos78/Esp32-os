@@ -42,7 +42,7 @@ static inline void power_init(power_state_t *p, int64_t now_ms) {
 
 /* User brightness ceiling: 0..100 % from the panel becomes 0.08..1.0. */
 static inline void power_set_ceiling(power_state_t *p, float c) {
-    if (!p) return;
+    if (!p || !isfinite(c)) return;
     p->ceiling = power_clampf(c, 0.08f, 1.0f);
     if (p->dim > p->ceiling) p->dim = p->ceiling;
 }
@@ -52,7 +52,7 @@ static inline void power_set_ceiling(power_state_t *p, float c) {
 static inline void power_touch(power_state_t *p, int64_t now_ms) {
     if (!p) return;
     p->last_touch_ms     = now_ms;
-    p->dim               = 1.0f;
+    p->dim               = (p->ceiling > 0.0f) ? p->ceiling : 1.0f;
     p->sleepy            = false;
     p->frame_interval_ms = 1000u / POWER_FPS_ACTIVE;
 }
@@ -76,8 +76,9 @@ static inline void power_tick(power_state_t *p, int64_t now_ms, bool sleepy, flo
     else if (idle > POWER_DIM_AFTER_MS)          target = ceil * 0.25f;
     if (target > ceil) target = ceil;
 
-    if (dt_s < 0.0f)  dt_s = 0.0f;
+    if (!isfinite(dt_s) || dt_s < 0.0f) dt_s = 0.0f;
     if (dt_s > 0.25f) dt_s = 0.25f;
+    if (!isfinite(p->dim)) p->dim = ceil;
 
     /* ~0.6 s to fade down, ~0.25 s to come back (never a visible step) */
     float rate = (target < p->dim) ? 2.5f : 6.0f;
@@ -89,7 +90,7 @@ static inline void power_tick(power_state_t *p, int64_t now_ms, bool sleepy, flo
 /* SSD1306/SH1106 contrast for the current dim level. Never fully off: the face
    fades in from a dark panel instead of popping. */
 static inline uint8_t power_contrast(const power_state_t *p) {
-    float d = p ? power_clampf(p->dim, 0.0f, 1.0f) : 1.0f;
+    float d = (p && isfinite(p->dim)) ? power_clampf(p->dim, 0.0f, 1.0f) : 1.0f;
     int v = (int)(20.0f + d * 235.0f);
     if (v < 0) v = 0;
     if (v > 255) v = 255;

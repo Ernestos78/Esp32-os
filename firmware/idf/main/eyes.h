@@ -66,14 +66,26 @@ public:
   void setUserCompact(bool compact) { userCompact_ = compact; }
   void setListening(bool listen) { listening_ = listen; }
   void setSparkles(bool on) { spark_ = on; }
-  void setScale(float s) { scale_ = std::max(0.6f, std::min(1.4f, s)); }
-  void setBreathMul(float m) { breathMul_ = std::max(0.0f, std::min(2.5f, m)); }
+  void setScale(float s) {
+    if (!isfinite(s)) return;
+    scale_ = std::max(0.6f, std::min(1.4f, s));
+  }
+  void setBreathMul(float m) {
+    if (!isfinite(m)) return;
+    breathMul_ = std::max(0.0f, std::min(2.5f, m));
+  }
   /* Speaking state: a gentle procedural nod so the face looks alive while the
      subtitle pages advance (there is no speaker on this board). */
   void setSpeaking(bool on) { if (on && !speaking_) talkPhase_ = 0.0f; speaking_ = on; }
-  void setTalkLevel(float l) { talkLevel_ = ease::clampf(l, 0.0f, 1.0f); }
-  void setBlinkMul(float m) { blinkMul_ = std::max(0.3f, std::min(2.5f, m)); }
+  void setTalkLevel(float l) {
+    if (isfinite(l)) talkLevel_ = ease::clampf(l, 0.0f, 1.0f);
+  }
+  void setBlinkMul(float m) {
+    if (!isfinite(m)) return;
+    blinkMul_ = std::max(0.3f, std::min(2.5f, m));
+  }
   void setBaseGaze(float x, float y) {
+    if (!isfinite(x) || !isfinite(y)) return;
     baseGX_ = std::max(-1.0f, std::min(1.0f, x));
     baseGY_ = std::max(-1.0f, std::min(1.0f, y));
   }
@@ -81,6 +93,7 @@ public:
   void confused() { confusedUntil_ = lastNow_ + 900u; }
 
   void lookAt(float x, float y) {
+    if (!isfinite(x) || !isfinite(y)) return;
     gazeReqX_ = std::max(-1.0f, std::min(1.0f, x));
     gazeReqY_ = std::max(-1.0f, std::min(1.0f, y));
     gazeReqUntil_ = lastNow_ + 4000u;

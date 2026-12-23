@@ -65,6 +65,7 @@ typedef struct {
 } camera_fb_t;
 
 esp_err_t esp_camera_init(const camera_config_t *config);
+esp_err_t esp_camera_deinit(void);
 sensor_t *esp_camera_sensor_get(void);
 camera_fb_t *esp_camera_fb_get(void);
 void esp_camera_fb_return(camera_fb_t *fb);

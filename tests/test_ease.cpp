@@ -49,6 +49,10 @@ int main() {
   ease::Spring huge;
   for (int i = 0; i < 100; i++) huge.step(1.0f, 5.0f);   // absurd dt must not explode
   CHECK(std::isfinite(huge.x) && fabsf(huge.x) < 10.0f, "spring clamps long dt");
+  ease::Spring nan;
+  nan.reset(0.5f);
+  CHECK(nan.step(NAN, 0.016f) == 0.5f && std::isfinite(nan.x), "spring ignores NaN target");
+  CHECK(std::isfinite(ease::cubic_in_out(NAN)), "cubic handles NaN");
 
   // blink envelope: closed at the hold, open at both ends
   NEAR(ease::blink_envelope(0, 90, 40, 150), 0.0f, 1e-6, "blink starts open");
@@ -61,6 +65,13 @@ int main() {
   NEAR(ease::chase(0.0f, 1.0f, 2.0f, 0.05f), 0.1f, 1e-6, "chase moves at vmax");
   NEAR(ease::chase(0.0f, -1.0f, 2.0f, 0.05f), -0.1f, 1e-6, "chase neg direction");
   NEAR(ease::chase(0.95f, 1.0f, 2.0f, 0.05f), 1.0f, 1e-6, "chase clamps at goal");
+  NEAR(ease::chase(0.4f, NAN, 2.0f, 0.05f), 0.4f, 1e-6, "chase ignores NaN target");
+  NEAR(ease::chase(NAN, 0.4f, 2.0f, 0.05f), 0.4f, 1e-6, "chase recovers NaN state");
+
+  ease::Spring spring;
+  spring.x = NAN;
+  spring.step(1.0f, 0.016f);
+  CHECK(std::isfinite(spring.x) && std::isfinite(spring.v), "spring recovers NaN state");
 
   CHECK(ease::clampi(5, 0, 3) == 3 && ease::clampi(-5, 0, 3) == 0, "clampi");
   NEAR(ease::clampf(2.0f, 0.0f, 1.0f), 1.0f, 1e-6, "clampf");

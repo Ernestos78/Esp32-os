@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <string>
 #include <vector>
+#include <atomic>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -14,6 +15,7 @@
 #include "esp_heap_caps.h"
 #include "esp_psram.h"
 #include "esp_system.h"
+#include "esp_ota_ops.h"
 #include "esp_attr.h"
 #include "esp_log.h"
 
@@ -70,7 +72,7 @@ static Eyes<Gfx> eyes(gfx, 7);
 /* ---- power / pacing / render health ------------------------------------- */
 static power_state_t s_power;
 static TaskHandle_t hUi = nullptr, hMic = nullptr, hAsk = nullptr;
-static volatile bool webActivity = false;      /* panel touched: wake the panel  */
+static std::atomic<bool> webActivity{false};   /* panel touched: wake the panel  */
 static volatile uint32_t fpsNow = 0;           /* measured render rate (httpd reads it) */
 static volatile uint32_t framesTotal = 0, framesSkipped = 0;
 static volatile int32_t  timerLeftS = -1;      /* exposed to HUD + telemetry     */               /* exposed to HUD + telemetry     */
@@ -83,7 +85,7 @@ static Anim<Gfx> anim(gfx);
 static portMUX_TYPE animMux = portMUX_INITIALIZER_UNLOCKED;
 static volatile int pendEv = 0, pendA = 0, pendB = 0;
 static volatile bool visionBusy = false;
-static volatile bool silentWakeReq = false;   // "Hi ESP" heard, then silence: answered offline with time / IP
+static std::atomic<bool> silentWakeReq{false}; // "Hi ESP" heard, then silence: answered offline with time / IP
 static volatile int32_t timerAtSec = 0;      // uptime second when the timer ends, 0 = none (32-bit so reads/writes are atomic)
 static int64_t timerRingUntil = 0;
 static inline void postAnim(AnimEvent e, int a = 0, int b = 0) {
@@ -153,7 +155,7 @@ static volatile bool askIsVoice = false;
 static volatile int askVoiceSamples = 0;
 static std::string askTextReq;
 static std::string webMoodReq, webSubReq, webSubMood, webChatReq;
-static volatile bool webWakeReq = false, webShowIpReq = false;
+static std::atomic<bool> webWakeReq{false}, webShowIpReq{false};
 static volatile bool webEyesDirty = false;
 static deskbot_eyes_cfg_t webEyesReq = {0.0f, 0.0f, 1.0f, 1.0f, 1.0f, true, false};
 
@@ -161,11 +163,16 @@ static deskbot_eyes_cfg_t webEyesReq = {0.0f, 0.0f, 1.0f, 1.0f, 1.0f, true, fals
 RTC_NOINIT_ATTR static uint32_t rtcStageMagic;
 RTC_NOINIT_ATTR static char rtcStage[32];
 static char lastCrashStage[32] = "";
+static portMUX_TYPE stageMux = portMUX_INITIALIZER_UNLOCKED;
 static inline void setStage(const char *s) {
   if (!s) return;
+  /* UI, mic and ask tasks all update this crash breadcrumb; an interleaved
+     strncpy could leave the next boot with a splicing of two stage names. */
+  taskENTER_CRITICAL(&stageMux);
   rtcStageMagic = RTC_STAGE_MAGIC;
   strncpy(rtcStage, s, sizeof(rtcStage) - 1);
   rtcStage[sizeof(rtcStage) - 1] = '\0';
+  taskEXIT_CRITICAL(&stageMux);
 }
 
 static int64_t nowMs() { return esp_timer_get_time() / 1000; }
@@ -236,7 +243,8 @@ static void quotaAdd(int delta) {
   int today = quotaToday();
   bool dayChanged = (today >= 0 && today != quotaDay);
   if (dayChanged) { quotaDay = today; quotaCount = 0; }
-  quotaCount += delta;
+  if (quotaCount > 1000000 - delta) quotaCount = 1000000;
+  else quotaCount += delta;
   /* NVS writes wear the flash, and the counter changes on every answer: persist
      at most once a minute (and always when the day rolls over). A power cut can
      only lose the last minute of an informational counter. */
@@ -244,10 +252,16 @@ static void quotaAdd(int delta) {
   int64_t now = esp_timer_get_time() / 1000;
   if (dayChanged || now - lastFlushMs > 60000) {
     lastFlushMs = now;
-    config_begin_batch();
-    config_set_int_batch("qday", quotaDay);
-    config_set_int_batch("qcnt", quotaCount);
-    config_commit_batch();
+    if (config_begin_batch()) {
+      config_set_int_batch("qday", quotaDay);
+      config_set_int_batch("qcnt", quotaCount);
+      config_commit_batch();
+    } else {
+      /* the panel owns the batch: persist with our own committed handle
+         instead of silently losing the counter update */
+      config_set_int("qday", quotaDay);
+      config_set_int("qcnt", quotaCount);
+    }
   }
 }
 
@@ -281,9 +295,34 @@ static void micTask(void *) {
   if (!wbuf) wbuf = (int16_t *)heap_caps_aligned_alloc(16, alignBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!wbuf) wbuf = (int16_t *)malloc(wbytes);
   bool resume = true;
+  bool wbufLogged = false;
+  bool pcmLogged = false;
 
   for (;;) {
-    if (!wbuf || !pcm) { vTaskDelay(pdMS_TO_TICKS(100)); continue; }
+    if (!pcm) {
+      pcm = (int16_t *)mem::alloc((size_t)maxSamples * sizeof(int16_t));
+      if (!pcm && maxSamples > RATE * 2) {
+        maxSamples = RATE * 2;
+        pcm = (int16_t *)mem::alloc((size_t)maxSamples * sizeof(int16_t));
+      }
+      if (!pcm) {
+        if (!pcmLogged) { pcmLogged = true; ESP_LOGE(TAG, "fara buffer PCM (%d B)", (int)((size_t)maxSamples * sizeof(int16_t))); }
+        vTaskDelay(pdMS_TO_TICKS(100));
+        continue;
+      }
+    }
+    if (!wbuf) {
+      /* Allocation can fail transiently during boot (TLS/JPEG pressure):
+         retry instead of leaving the microphone dead for the whole session. */
+      wbuf = (int16_t *)heap_caps_aligned_alloc(16, alignBytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+      if (!wbuf) wbuf = (int16_t *)heap_caps_aligned_alloc(16, alignBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+      if (!wbuf) wbuf = (int16_t *)malloc(wbytes);
+      if (!wbuf) {
+        if (!wbufLogged) { wbufLogged = true; ESP_LOGE(TAG, "fara buffer wake word (%u B)", (unsigned)wbytes); }
+        vTaskDelay(pdMS_TO_TICKS(100));
+        continue;
+      }
+    }
     if (askBusy || utterReady) { vTaskDelay(pdMS_TO_TICKS(20)); resume = true; continue; }
 
     int64_t now = nowMs();
@@ -297,9 +336,12 @@ static void micTask(void *) {
       audio_reset();                       /* drain stale DMA, reset DC/AGC */
       int n = audio_record(pcm, maxSamples, 5000, &noiseFloor);
       micListening = false;
-      cam_pause_presence(askBusy);
+      bool worth = (n > RATE / 3 && utteranceWorthSending(pcm, n));
+      /* Keep the camera parked while the ask worker uploads the utterance,
+         exactly like the wake-word path. */
+      cam_pause_presence(worth);
+      if (worth) { utterN = n; utterReady = true; }
       setStage("IDLE");
-      if (n > RATE / 3 && utteranceWorthSending(pcm, n)) { utterN = n; utterReady = true; }
       resume = true;
       continue;
     }
@@ -327,8 +369,13 @@ static void micTask(void *) {
         audio_reset();
         int n = audio_record(pcm, maxSamples, 5000, &noiseFloor);
         micListening = false;
-        cam_pause_presence(askBusy || n > RATE / 3);
-        if (n > RATE / 3 && utteranceWorthSending(pcm, n)) { utterN = n; utterReady = true; }
+        bool worth = (n > RATE / 3 && utteranceWorthSending(pcm, n));
+        /* only a real utterance keeps presence paused; a cough/loud noise used
+           to leave the camera paused until the next successful AI round-trip */
+        cam_pause_presence(worth);
+        /* publish the sample count BEFORE the ready flag: the UI must never
+           hand the worker an old/zero utterance length */
+        if (worth) { utterN = n; utterReady = true; }
         else if (n <= RATE / 3) silentWakeReq = true;
         setStage("IDLE");
         resume = true;
@@ -339,20 +386,26 @@ static void micTask(void *) {
       continue;
     }
 
+    /* always-listening mode: expose the same UI/behavior state as the wake path */
+    micListening = true;
+    behavior_on_mic_trigger();
+    cam_pause_presence(true);
+    setStage("AUDIO_REC");
     audio_reset();
     int n = audio_record(pcm, maxSamples, 4000, &noiseFloor);
-    if (n > RATE / 3 && utteranceWorthSending(pcm, n)) { utterN = n; utterReady = true; }
+    micListening = false;
+    bool worth = (n > RATE / 3 && utteranceWorthSending(pcm, n));
+    cam_pause_presence(worth);
+    if (worth) { utterN = n; utterReady = true; }
+    setStage("IDLE");
   }
 }
 
 static void copyCfgSafe(deskbot_cfg_t *out) {
   if (!out) return;
-  if (stateMux && xSemaphoreTake(stateMux, pdMS_TO_TICKS(50)) == pdTRUE) {
-    *out = cfg;
-    xSemaphoreGive(stateMux);
-  } else {
-    *out = cfg;
-  }
+  if (stateMux) xSemaphoreTake(stateMux, portMAX_DELAY);
+  *out = cfg;
+  if (stateMux) xSemaphoreGive(stateMux);
 }
 
 static bool tryInstantLocalCmd(const std::string &heard, std::string &outText, std::string &outMood, bool allowSntpWait) {
@@ -412,15 +465,20 @@ static bool tryInstantLocalCmd(const std::string &heard, std::string &outText, s
 
 // ---- voice timer + animation events from what was heard ----
 static void timerPersist(int32_t remainingSec) {
-  config_begin_batch();
-  config_set_int_batch("timersec", (int)remainingSec);
-  config_commit_batch();
+  if (config_begin_batch()) {
+    config_set_int_batch("timersec", (int)remainingSec);
+    config_commit_batch();
+  } else {
+    /* a concurrent /save owns the batch: never leave the old "timersec" in NVS
+       (it would resurrect a cancelled timer after the next reboot) */
+    config_set_int("timersec", (int)remainingSec);
+  }
 }
 
 static void timerArm(int totalSec) {
   int32_t nowSec = (int32_t)(nowMs() / 1000);
   timerAtSec = nowSec + totalSec;
-  timerPersist(totalSec);        // NVS keeps the REMAINING time, not an uptime stamp
+  timerPersist(totalSec);        // NVS keeps the REMAINING time, refreshed at most once a minute while it runs
 }
 
 static void timerCancel(void) {
@@ -437,9 +495,22 @@ static bool animTextHook(const std::string &heard, std::string &outText, std::st
       timerCancel();
       outText = "Timer oprit."; outMood = "neutral"; return true;
     }
-    {   // "alarma la 7" / "la ora 7" = a clock time; only relative timers are supported
+    {   // "alarma la 7" / "la ora 7" = a clock time; only relative timers are supported.
+        // "pune timer la 5 minute" is relative, even though it also starts with "la".
       size_t la = n.find(" la ");
-      bool clockTime = n.find(" la ora ") != std::string::npos || (la != std::string::npos && la + 4 < n.size() && n[la + 4] >= '0' && n[la + 4] <= '9');
+      bool clockTime = n.find(" la ora ") != std::string::npos;
+      if (!clockTime && la != std::string::npos && la + 4 < n.size() &&
+          n[la + 4] >= '0' && n[la + 4] <= '9') {
+        bool hasUnit = n.find(" minut", la) != std::string::npos ||
+                       n.find(" secund", la) != std::string::npos ||
+                       n.find(" ora", la) != std::string::npos ||
+                       n.find(" ore", la) != std::string::npos ||
+                       n.find(" ceas", la) != std::string::npos;
+        bool explicitTimer = n.find("timer") != std::string::npos ||
+                             n.find("cronometru") != std::string::npos ||
+                             n.find("temporizator") != std::string::npos;
+        clockTime = !hasUnit && !explicitTimer;
+      }
       if (clockTime && n.find("peste") == std::string::npos) { outText = "Pot doar timer, ex: peste 10 minute."; outMood = "think"; return true; }
     }
     bool verb = n.find("pune") != std::string::npos || n.find("seteaza") != std::string::npos || n.find("porneste") != std::string::npos ||
@@ -447,7 +518,8 @@ static bool animTextHook(const std::string &heard, std::string &outText, std::st
     int unit = 60, v = 0;
     int total = spoken_duration_sec(n, &unit, &v);
     if (total == 0 && !verb) return false;                   // just talking about timers: normal AI answer
-    if (total <= 0) { outText = "Cate minute sa pun?"; outMood = "think"; return true; }
+    if (total < 0) { outText = "Maxim 24 de ore."; outMood = "think"; return true; }
+    if (total == 0) { outText = "Cate minute sa pun?"; outMood = "think"; return true; }
     timerArm(total);
     char b[48];
     if (total % 3600 == 0)      snprintf(b, sizeof b, "Timer: %d %s.", total / 3600, total == 3600 ? "ora" : "ore");
@@ -499,7 +571,7 @@ static bool handleLocalCmd(const std::string &heard, std::string &outText, std::
     std::string raw, err;
     setStage("ASK_VISION");
     bool ok = ai_vision(&snapCfg, jpg, len, ai_vision_prompt(vMode), raw, err);
-    free(jpg);
+    mem::release(jpg);
     visionBusy = false;
     if (!ok) { outText = err; outMood = "sad"; askFailed = true; }
     else     { parse_mood_reply(raw, outMood, outText); }
@@ -520,7 +592,7 @@ static bool handleLocalCmd(const std::string &heard, std::string &outText, std::
     std::string raw, err;
     setStage("ASK_VISION");
     bool ok = ai_vision(&snapCfg, jpg, len, ai_vision_prompt(isRead ? VISION_READ : VISION_SEE), raw, err);
-    free(jpg);
+    mem::release(jpg);
     visionBusy = false;
     if (!ok) { outText = err; outMood = "sad"; askFailed = true; }
     else     { parse_mood_reply(raw, outMood, outText); }
@@ -530,14 +602,15 @@ static bool handleLocalCmd(const std::string &heard, std::string &outText, std::
 }
 
 static void setMoodAndText(const std::string &newText, const std::string &newMood) {
-  if (stateMux && xSemaphoreTake(stateMux, pdMS_TO_TICKS(50)) == pdTRUE) {
-    shownText = newText;
-    mood = newMood;
-    xSemaphoreGive(stateMux);
-  } else {
-    shownText = newText;
-    mood = newMood;
-  }
+  /* Drop a stale low-priority overlay (e.g. the "Ma uit..." posted before a
+     failed capture) so it cannot hide the real error/reply. */
+  overlay_clear_low();
+  /* never touch shownText/mood outside the lock: the UI task reads them while
+     rendering, and a concurrent std::string assignment is a data race */
+  if (stateMux) xSemaphoreTake(stateMux, portMAX_DELAY);
+  shownText = newText;
+  mood = newMood;
+  if (stateMux) xSemaphoreGive(stateMux);
   behavior_on_mood(moodIdFromName(newMood.c_str()));
 }
 
@@ -567,17 +640,19 @@ static void webGetStatus(deskbot_web_status_t *out) {
   memset(out, 0, sizeof(*out));
   net_ip(out->ip, sizeof(out->ip));
   snprintf(out->mdns, sizeof(out->mdns), "%s.local", DESKBOT_HOSTNAME);
-  if (stateMux && xSemaphoreTake(stateMux, pdMS_TO_TICKS(20)) == pdTRUE) {
-    snprintf(out->ssid, sizeof(out->ssid), "%s", cfg.ssid);
+  deskbot_cfg_t c = {};
+  if (stateMux && xSemaphoreTake(stateMux, portMAX_DELAY) == pdTRUE) {
+    c = cfg;   /* one coherent snapshot: webSetModel mutates cfg under this lock */
+    snprintf(out->ssid, sizeof(out->ssid), "%s", c.ssid);
     snprintf(out->mood, sizeof(out->mood), "%s", activeFace.c_str());
     snprintf(out->subtitle, sizeof(out->subtitle), "%s", shownText.c_str());
-    snprintf(out->ai_provider, sizeof(out->ai_provider), "%s", cfg.ai_provider[0] ? cfg.ai_provider : "auto");
-    snprintf(out->ai_model, sizeof(out->ai_model), "%s", cfg.ai_model);
-    snprintf(out->vis_model, sizeof(out->vis_model), "%s", cfg.vis_model);
+    snprintf(out->ai_provider, sizeof(out->ai_provider), "%s", c.ai_provider[0] ? c.ai_provider : "auto");
+    snprintf(out->ai_model, sizeof(out->ai_model), "%s", c.ai_model);
+    snprintf(out->vis_model, sizeof(out->vis_model), "%s", c.vis_model);
     xSemaphoreGive(stateMux);
   }
   out->rssi = net_rssi();
-  out->wake_mode = cfg.wake;
+  out->wake_mode = c.wake;
   out->cam_ok = gCamReady;
   out->mic_ok = gMicReady;
   out->listening = micListening;
@@ -617,16 +692,16 @@ static void webGetStatus(deskbot_web_status_t *out) {
   out->uptime_s = (unsigned int)(nowMs() / 1000);
   out->reset_reason = (int)esp_reset_reason();
   snprintf(out->last_stage, sizeof(out->last_stage), "%s", lastCrashStage);
-  out->sh1106 = (cfg.sh1106 != 0);
-  out->mirror = (cfg.mirror != 0);
+  out->sh1106 = (c.sh1106 != 0);
+  out->mirror = (c.mirror != 0);
   out->sub_on = subOn;
   out->ask_worker_ok = askWorkerReady;
-  out->has_groq = (cfg.groq_key[0] != '\0');
-  out->has_gemini = (cfg.gemini_key[0] != '\0');
-  out->has_mac = (cfg.mac[0] != '\0');
+  out->has_groq = (c.groq_key[0] != '\0');
+  out->has_gemini = (c.gemini_key[0] != '\0');
+  out->has_mac = (c.mac[0] != '\0');
 }
 
-static volatile int brightReq = -1;    /* panel slider: 0..100 %, -1 = keep */
+static std::atomic<int> brightReq{-1}; /* panel slider: 0..100 %, -1 = keep */
 
 static void webSetBrightness(int pct) {
   if (pct < 0) pct = 0;
@@ -661,7 +736,7 @@ static void webGetTelemetry(telemetry_t *out) {
     out->stack_cam = hc ? (uint32_t)uxTaskGetStackHighWaterMark(hc) : 0u;
     out->stack_thermal = ht ? (uint32_t)uxTaskGetStackHighWaterMark(ht) : 0u;
   }
-  out->cam_mode     = (uint8_t)cfg.cam_mode;
+  out->cam_mode     = (uint8_t)cam_get_mode();
   out->behavior     = (uint8_t)behavior_state();
   out->timer_left_s = timerLeftS;
   out->brightness   = display_contrast();
@@ -675,20 +750,18 @@ static void webGetTelemetry(telemetry_t *out) {
 static void webSetMood(const char *m) {
   if (!m || !stateMux) return;
   webActivity = true;
-  if (xSemaphoreTake(stateMux, pdMS_TO_TICKS(50)) == pdTRUE) {
-    webMoodReq = m;
-    xSemaphoreGive(stateMux);
-  }
+  xSemaphoreTake(stateMux, portMAX_DELAY);
+  webMoodReq = m;
+  xSemaphoreGive(stateMux);
 }
 
 static void webSetSubtitle(const char *text, const char *m) {
   if (!stateMux) return;
   webActivity = true;
-  if (xSemaphoreTake(stateMux, pdMS_TO_TICKS(50)) == pdTRUE) {
-    webSubReq = text ? text : "";
-    webSubMood = (m && m[0]) ? m : "happy";
-    xSemaphoreGive(stateMux);
-  }
+  xSemaphoreTake(stateMux, portMAX_DELAY);
+  webSubReq = text ? text : "";
+  webSubMood = (m && m[0]) ? m : "happy";
+  xSemaphoreGive(stateMux);
 }
 
 static void webTriggerWake(void) { webWakeReq = true; webActivity = true; }
@@ -697,10 +770,9 @@ static void webTriggerShowIp(void) { webShowIpReq = true; webActivity = true; }
 static void webQueueChat(const char *message) {
   if (!message || !stateMux) return;
   webActivity = true;
-  if (xSemaphoreTake(stateMux, pdMS_TO_TICKS(50)) == pdTRUE) {
-    webChatReq = message;
-    xSemaphoreGive(stateMux);
-  }
+  xSemaphoreTake(stateMux, portMAX_DELAY);
+  webChatReq = message;
+  xSemaphoreGive(stateMux);
 }
 
 static void webGetCfg(deskbot_cfg_t *out) { copyCfgSafe(out); }
@@ -710,23 +782,24 @@ static void webSetModel(const char *provider, const char *model, const char *vis
   if (pv != "groq" && pv != "gemini") pv = "auto";
   std::string md = (model && strcmp(model, "auto") != 0) ? model : "";
   std::string vm = (visModel && strcmp(visModel, "auto") != 0) ? visModel : "";
-  if (stateMux && xSemaphoreTake(stateMux, pdMS_TO_TICKS(50)) == pdTRUE) {
-    snprintf(cfg.ai_provider, sizeof(cfg.ai_provider), "%s", pv.c_str());
-    snprintf(cfg.ai_model, sizeof(cfg.ai_model), "%s", md.c_str());
-    snprintf(cfg.vis_model, sizeof(cfg.vis_model), "%s", vm.c_str());
-    xSemaphoreGive(stateMux);
-  }
-  config_set_str("aiprov", pv.c_str());
-  config_set_str("aimodel", md.c_str());
-  config_set_str("vismodel", vm.c_str());
+  if (md.size() > sizeof(cfg.ai_model) - 1) md.resize(sizeof(cfg.ai_model) - 1);
+  if (vm.size() > sizeof(cfg.vis_model) - 1) vm.resize(sizeof(cfg.vis_model) - 1);
+  if (stateMux) xSemaphoreTake(stateMux, portMAX_DELAY);
+  snprintf(cfg.ai_provider, sizeof(cfg.ai_provider), "%s", pv.c_str());
+  snprintf(cfg.ai_model, sizeof(cfg.ai_model), "%s", md.c_str());
+  snprintf(cfg.vis_model, sizeof(cfg.vis_model), "%s", vm.c_str());
+  if (stateMux) xSemaphoreGive(stateMux);
+  bool saved = config_set_str("aiprov", pv.c_str());
+  saved = config_set_str("aimodel", md.c_str()) && saved;
+  saved = config_set_str("vismodel", vm.c_str()) && saved;
+  if (!saved) ESP_LOGW(TAG, "model settings changed in RAM but NVS write failed");
 }
 
 static void webSetCamMode(int mode) {
   if (mode < 0 || mode > 2) mode = 0;
-  if (stateMux && xSemaphoreTake(stateMux, pdMS_TO_TICKS(50)) == pdTRUE) {
-    cfg.cam_mode = mode;
-    xSemaphoreGive(stateMux);
-  }
+  if (stateMux) xSemaphoreTake(stateMux, portMAX_DELAY);
+  cfg.cam_mode = mode;
+  if (stateMux) xSemaphoreGive(stateMux);
   config_set_int("cammode", mode);
   cam_set_mode(mode);
 }
@@ -734,14 +807,10 @@ static void webSetCamMode(int mode) {
 static void webSetEyes(const deskbot_eyes_cfg_t *ec) {
   if (!ec) return;
   webActivity = true;
-  if (stateMux && xSemaphoreTake(stateMux, pdMS_TO_TICKS(50)) == pdTRUE) {
-    webEyesReq = *ec;
-    webEyesDirty = true;
-    xSemaphoreGive(stateMux);
-  } else {
-    webEyesReq = *ec;
-    webEyesDirty = true;
-  }
+  if (stateMux) xSemaphoreTake(stateMux, portMAX_DELAY);
+  webEyesReq = *ec;
+  webEyesDirty = true;
+  if (stateMux) xSemaphoreGive(stateMux);
 }
 
 static bool webExecLocal(const char *message, char *outText, size_t outCap, char *outMood, size_t moodCap) {
@@ -770,7 +839,13 @@ static void processAskVoice(int n) {
   ESP_LOGI(TAG, "Auzit: %s", heard.c_str());
 
   std::string low = norm_text(heard);
-  if (low.size() < 2 || low.find("vizionare") != std::string::npos || low.find("subtitr") != std::string::npos) {
+  if (low.size() < 2) {
+    /* STT returned no words: tell the user instead of silently blanking the
+       face (a real logical command like "vizionare" is handled below). */
+    setMoodAndText("Nu am inteles.", "think");
+    return;
+  }
+  if (low.find("vizionare") != std::string::npos || low.find("subtitr") != std::string::npos) {
     setMoodAndText("", "neutral");
     return;
   }
@@ -800,7 +875,8 @@ static void askWorker(void *) {
       processAskVoice(n);
     } else {
       std::string msg;
-      if (stateMux && xSemaphoreTake(stateMux, pdMS_TO_TICKS(50)) == pdTRUE) {
+      if (stateMux) {
+        xSemaphoreTake(stateMux, portMAX_DELAY);
         msg = askTextReq;
         askTextReq.clear();
         xSemaphoreGive(stateMux);
@@ -810,6 +886,7 @@ static void askWorker(void *) {
     behavior_on_ai_done();
     setStage("IDLE");
     cam_pause_presence(false);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
     askDone = true;
   }
 }
@@ -841,7 +918,9 @@ static void ota_verify_task(void *arg) {
     if (elapsed >= deadline_ms) {
       ESP_LOGE("ota", "WiFi down after %lld ms — rolling back", (long long)elapsed);
       vTaskDelay(pdMS_TO_TICKS(1000));
-      esp_restart();
+      /* Mark the pending image invalid so the bootloader returns to the old
+         slot; a plain restart can boot the same unverified app again. */
+      if (esp_ota_mark_app_invalid_rollback_and_reboot() != ESP_OK) esp_restart();
     }
   }
 }
@@ -849,7 +928,7 @@ static void ota_verify_task(void *arg) {
 // shows a local (offline) answer exactly like the web "show IP" does: subtitle + mood, no API call
 static void showLocalReply(const std::string &txt, const char *md, int64_t now) {
   overlay_clear_low();
-  if (stateMux && xSemaphoreTake(stateMux, pdMS_TO_TICKS(20)) == pdTRUE) {
+  if (stateMux && xSemaphoreTake(stateMux, portMAX_DELAY) == pdTRUE) {
     shownText = txt;
     mood = md;
     xSemaphoreGive(stateMux);
@@ -878,8 +957,11 @@ extern "C" void app_main(void) {
   esp_err_t ret = nvs_flash_init();
   if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
     ESP_LOGW(TAG, "NVS needs a format (%s)", esp_err_to_name(ret));
-    ESP_ERROR_CHECK(nvs_flash_erase());
-    ret = nvs_flash_init();
+    /* Never ESP_ERROR_CHECK here: a failed erase must not reboot the robot
+       (it only means the settings will not persist this boot). */
+    esp_err_t er = nvs_flash_erase();
+    if (er != ESP_OK) ESP_LOGE(TAG, "nvs_flash_erase: %s", esp_err_to_name(er));
+    else ret = nvs_flash_init();
   }
   if (ret != ESP_OK) ESP_LOGE(TAG, "nvs_flash_init: %s (settings will not persist)", esp_err_to_name(ret));
 
@@ -887,10 +969,6 @@ extern "C" void app_main(void) {
   overlay_init();
   behavior_init();
   ota_init();
-
-  if (ota_pending_verify()) {
-    xTaskCreate(ota_verify_task, "ota_v", 3072, NULL, 3, NULL);
-  }
 
   gpio_reset_pin(BOOT_GPIO);
   gpio_set_direction(BOOT_GPIO, GPIO_MODE_INPUT);
@@ -924,6 +1002,8 @@ extern "C" void app_main(void) {
       nvs_get_i32(nh, "bright", &br);
       nvs_close(nh);
     }
+    if (qc < 0 || qc > 1000000) qc = 0;
+    if (qd < -1 || qd > 100000) qd = -1;
     quotaCount = qc; quotaDay = qd;
     if (br >= 0 && br <= 100)
       power_set_ceiling(&s_power, 0.08f + (float)br / 100.0f * 0.92f);
@@ -939,6 +1019,13 @@ extern "C" void app_main(void) {
   }
   config_drive_pins(&cfg);
   vTaskDelay(pdMS_TO_TICKS(50));
+
+  /* Start the verifier only after cfg is loaded: it decides from
+     config_has_wifi() whether an AP-only boot is acceptable. */
+  if (ota_pending_verify()) {
+    if (xTaskCreate(ota_verify_task, "ota_v", 4096, NULL, 3, NULL) != pdPASS)
+      ESP_LOGW(TAG, "nu pot porni task-ul de verificare OTA");
+  }
 
   display_init(cfg.sda, cfg.scl, cfg.sh1106 != 0);
   showStatus("Deskbot ESP-IDF", "BOOT 3s = setup");
@@ -984,8 +1071,9 @@ extern "C" void app_main(void) {
   if (!config_has_wifi(&cfg)) runPortal("Nu e WiFi setat");
   bool bootAnimOk = false;
   if (display_ok()) {
-    bootAnimRun = true; bootAnimDone = false;
+    /* trigger before the renderer task exists: anim is not thread-safe */
     anim.trigger(EV_WIFI_CONNECTING);
+    bootAnimRun = true; bootAnimDone = false;
     if (xTaskCreate(bootAnimTask, "banim", 6144, nullptr, 1, nullptr) == pdPASS) bootAnimOk = true;
     else { bootAnimRun = false; bootAnimDone = true; }
   }
@@ -1015,10 +1103,30 @@ extern "C" void app_main(void) {
     }
   }
   if (bootAnimOk) {
-    if (wifiOk) { anim.trigger(EV_WIFI_OK); int64_t t0 = nowMs(); while (anim.active() && nowMs() - t0 < 2200) vTaskDelay(pdMS_TO_TICKS(20)); }
-    else anim.stop();
+    /* Quiesce the renderer before touching `anim`; on success a fresh renderer
+       plays the short "connected" animation. */
     bootAnimRun = false;
     while (!bootAnimDone) vTaskDelay(pdMS_TO_TICKS(10));
+    bootAnimOk = false;
+    if (wifiOk) {
+      anim.trigger(EV_WIFI_OK);
+      bootAnimRun = true; bootAnimDone = false;
+      if (xTaskCreate(bootAnimTask, "banim", 6144, nullptr, 1, nullptr) == pdPASS) {
+        const int64_t t0 = nowMs();
+        while (!bootAnimDone && nowMs() - t0 < 2200) vTaskDelay(pdMS_TO_TICKS(20));
+        bootAnimRun = false;
+        while (!bootAnimDone) vTaskDelay(pdMS_TO_TICKS(10));
+      } else {
+        bootAnimDone = true;
+      }
+    } else {
+      anim.stop();
+    }
+  } else {
+    /* the boot renderer was stopped on a WiFi retry (or never started): the
+       animation object must still leave its looping "connecting" state */
+    if (wifiOk) anim.trigger(EV_WIFI_OK);
+    else anim.stop();
   }
   if (!wifiOk) {
     showStatus("WiFi nu merge", why);
@@ -1028,7 +1136,7 @@ extern "C" void app_main(void) {
 
   net_start_sntp();
   net_start_mdns(DESKBOT_HOSTNAME);
-  xTaskCreate(modelDetectTask, "modeldet", 12288, nullptr, 1, nullptr);   // reads the keys, asks Groq/Gemini which models exist
+  xTaskCreate(modelDetectTask, "modeldet", 16384, nullptr, 1, nullptr);   // TLS + JSON model listing
   deskbot_web_hooks_t webHooks = {
     webGetStatus,
     webSetMood,
@@ -1056,8 +1164,10 @@ extern "C" void app_main(void) {
       float l = audio_read(tmp, 320);
       if (l >= 0) noiseFloor += (l - noiseFloor) * 0.1f;
     }
-    if (xTaskCreatePinnedToCore(micTask, "mic", 16384, nullptr, 1, &hMic, 1) != pdPASS) {
-      xTaskCreatePinnedToCore(micTask, "mic", 12288, nullptr, 1, &hMic, 1);
+    if (xTaskCreatePinnedToCore(micTask, "mic", 16384, nullptr, 1, &hMic, 1) != pdPASS &&
+        xTaskCreatePinnedToCore(micTask, "mic", 12288, nullptr, 1, &hMic, 1) != pdPASS) {
+      ESP_LOGE(TAG, "Nu pot porni task-ul microfonului");
+      gMicReady = false;
     }
   }
   if (camReady) cam_start_presence(cfg.mirror != 0);
@@ -1079,8 +1189,7 @@ extern "C" void app_main(void) {
     if (dn && !btnDown) { btnDown = true; btnT0 = now; }
     if (dn && btnDown && now - btnT0 > 3000) runPortal("Setup (BOOT)");
     // "Hi ESP" + silence = offline shortcut (no API): 1st -> time, 2nd -> IP, 3rd -> time, cyclical
-    if (silentWakeReq) {
-      silentWakeReq = false;
+    if (silentWakeReq.exchange(false)) {
       if (now - lastSilentWake > 30000) silentSeq = 0;
       lastSilentWake = now;
       std::string t, md;
@@ -1110,18 +1219,16 @@ extern "C" void app_main(void) {
       }
     }
 
-    if (webWakeReq && !askBusy && !utterReady) {
-      webWakeReq = false;
+    if (!askBusy && !utterReady && webWakeReq.exchange(false)) {
       bootListenSet(now + 6000);
       behavior_on_mic_trigger();
     }
-    if (webShowIpReq) {
-      webShowIpReq = false;
-      char ipbuf[24] = {0};
-      net_ip(ipbuf, sizeof(ipbuf));
-      std::string ipTxt = std::string("http://") + ipbuf + " | " DESKBOT_HOSTNAME ".local";
+    if (webShowIpReq.exchange(false)) {
+      char ipNow[24] = {0};
+      net_ip(ipNow, sizeof(ipNow));
+      std::string ipTxt = std::string("http://") + ipNow + " | " DESKBOT_HOSTNAME ".local";
       overlay_clear_low();
-      if (stateMux && xSemaphoreTake(stateMux, pdMS_TO_TICKS(20)) == pdTRUE) {
+      if (stateMux && xSemaphoreTake(stateMux, portMAX_DELAY) == pdTRUE) {
         shownText = ipTxt;
         mood = "happy";
         xSemaphoreGive(stateMux);
@@ -1174,27 +1281,29 @@ extern "C" void app_main(void) {
         } else {
           webChatReq.clear();
           setSubtitle("Memorie insuficienta");
+          cam_pause_presence(micListening);
         }
       }
       xSemaphoreGive(stateMux);
     }
 
     if (askBusy && askDone) {
+      std::atomic_thread_fence(std::memory_order_seq_cst);
       askBusy = false;
       askDone = false;
       cam_pause_presence(micListening);
       {
-        static int lastTotal = -1;    /* -1: first sample, autodetect calls already counted */
+        static int lastTotal = 0;
         int s = 0, ch = 0, v = 0, bk = 0;
         ai_stats(&s, &ch, &v, &bk);
         int tot = s + ch + v + bk;
-        if (lastTotal < 0) lastTotal = tot;
-        else { quotaAdd(tot - lastTotal); lastTotal = tot; }
+        quotaAdd(tot - lastTotal);
+        lastTotal = tot;
       }
       bool failedNow = askFailed;
       if (askFailed) { askFailed = false; eyes.confused(); }
       std::string subCopy, moodCopy;
-      if (stateMux && xSemaphoreTake(stateMux, pdMS_TO_TICKS(20)) == pdTRUE) {
+      if (stateMux && xSemaphoreTake(stateMux, portMAX_DELAY) == pdTRUE) {
         subCopy = shownText;
         if (mood == "think" || mood.empty()) mood = "neutral";
         moodCopy = mood;
@@ -1208,7 +1317,9 @@ extern "C" void app_main(void) {
         behavior_on_mood(moodIdFromName(moodCopy.c_str()));
         manualMoodUntil = now + 9000;
       }
-      if (!subCopy.empty()) setSubtitle(subCopy);
+      /* Also clear the old subtitle when the worker finished with empty text
+         (e.g. "vizionare"): leaving the previous answer on screen is stale. */
+      setSubtitle(subCopy);
     }
 
     if (utterReady && !askBusy) {
@@ -1225,6 +1336,7 @@ extern "C" void app_main(void) {
         xSemaphoreGive(askSem);
       } else {
         utterReady = false;
+        cam_pause_presence(micListening);
         setSubtitle("Memorie insuficienta");
       }
     }
@@ -1274,19 +1386,27 @@ extern "C" void app_main(void) {
       }
 
       deskbot_presence_t pr = cam_presence();
-      if (pr.arrived) {
-        greetUntil = now + 4000;
-        waveCooldown = now + 15000;
-      } else if (pr.moving && pr.diff >= 20 && now >= waveCooldown) {
-        greetUntil = now + 2200;
-        waveCooldown = now + 15000;
-      }
-      if (pr.moving) {
-        eyes.lookAt(pr.x, pr.y);
+      if (cam_take_arrival()) pr.arrived = true;   /* web /api/status reads must not eat this event */
+      const bool paused = (bf.dim != 0);           /* "mod noapte": presence must not wake the face */
+      if (!paused) {
+        if (pr.arrived) {
+          greetUntil = now + 4000;
+          waveCooldown = now + 15000;
+        } else if (pr.moving && pr.diff >= 20 && now >= waveCooldown) {
+          greetUntil = now + 2200;
+          waveCooldown = now + 15000;
+        }
+        if (pr.moving) {
+          eyes.lookAt(pr.x, pr.y);
+        }
+      } else {
+        greetUntil = 0;
       }
 
       std::string face;
-      if (askBusy) {
+      if (paused) {
+        face = "sleepy";
+      } else if (askBusy) {
         face = "think";
       } else if (now < manualMoodUntil) {
         if (stateMux && xSemaphoreTake(stateMux, 0) == pdTRUE) {
@@ -1315,15 +1435,32 @@ extern "C" void app_main(void) {
         bool busy = micListening || askBusy || bootListenActive(now);
         int pe = 0, pa = 0, pb = 0;
         if (takeAnimEvent(&pe, &pa, &pb)) anim.trigger((AnimEvent)pe, pa, pb);
-        if (pr.arrived && (!anim.active() || anim.sleeping())) anim.trigger(EV_PERSON_ARRIVED);
-        if (subtitleFresh) { subtitleFresh = false; if (anim.sleeping()) anim.trigger(EV_WAKE); }
-        if (anim.sleeping() && (pr.moving || busy)) anim.trigger(EV_WAKE);
+        if (!paused && pr.arrived && (!anim.active() || anim.sleeping())) anim.trigger(EV_PERSON_ARRIVED);
+        if (subtitleFresh) {
+          subtitleFresh = false;
+          /* every new subtitle is user-visible activity: it must also reset the
+             "nobody around" timer, otherwise a web/manual message would wake
+             the robot and it would fall asleep again as soon as the anim ends */
+          awayAt = 0;
+          boredDone = false;
+          if (anim.sleeping()) anim.trigger(EV_WAKE);
+        }
+        if (anim.sleeping() && ((!paused && pr.moving) || busy)) anim.trigger(EV_WAKE);
         if (timerAtSec) {                                                       // last 3 s: one big digit per second
           static int32_t lastLeft = -1;
+          static int64_t lastTimerFlush = 0;
           int32_t left = timerAtSec - (int32_t)(now / 1000);
           if (left != lastLeft) {
             if (left > 0 && left <= 3) anim.trigger(EV_COUNTDOWN, (int)left);
             lastLeft = left;
+          }
+          /* Persist the REMAINING seconds (not the original duration) so a
+             reboot resumes the timer where it was, with at most 60 s drift.
+             This must run even when the visible digit did not change (e.g. a
+             new timer with the same duration as the previous one). */
+          if (lastTimerFlush == 0 || now - lastTimerFlush >= 60000) {
+            lastTimerFlush = now;
+            timerPersist(left > 0 ? left : 0);
           }
         }
         if (timerAtSec && now / 1000 >= timerAtSec) {                                   // timer finished: bell rings until you speak / press BOOT (max 30 s)
@@ -1361,8 +1498,8 @@ extern "C" void app_main(void) {
       }
       /* any input keeps the panel at full brightness: the robot must feel awake
          the instant you speak, touch it or move in front of the camera */
-      if (pr.arrived || pr.moving || micListening || askBusy || webActivity) {
-        webActivity = false;
+      bool webTouched = webActivity.exchange(false);
+      if ((!paused && (pr.arrived || pr.moving)) || micListening || askBusy || webTouched) {
         power_touch(&s_power, now);
       }
 
@@ -1387,9 +1524,8 @@ extern "C" void app_main(void) {
 
       /* adaptive pacing + smooth dimming: 60 fps when reacting, 30 fps idle,
          15 fps sleepy, and the contrast follows the same curve */
-      if (brightReq >= 0) {
-        int pct = brightReq;
-        brightReq = -1;
+      if (brightReq.load() >= 0) {
+        int pct = brightReq.exchange(-1);
         power_set_ceiling(&s_power, 0.08f + (float)pct / 100.0f * 0.92f);
         config_set_int("bright", pct);
       }

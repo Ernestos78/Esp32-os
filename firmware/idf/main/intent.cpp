@@ -7,23 +7,15 @@ static bool starts_with(const char *s, const char *p) {
     return s && p && strncmp(s, p, strlen(p)) == 0;
 }
 
-static void lower_copy(char *dst, size_t cap, const char *src) {
-    size_t i = 0;
-    for (; src[i] && i + 1 < cap; i++) {
-        char c = src[i];
-        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
-        dst[i] = c;
-    }
-    dst[i] = '\0';
-}
-
 local_intent_t intent_classify(const char *msg, local_intent_reply_t *out) {
     if (!out) return INTENT_NONE;
     memset(out, 0, sizeof(*out));
 
-    char lower[256];
+    /* norm_text() already folds accents and lowercases; use the whole string so
+       a long sentence can never hide the "nu" that protects a destructive verb
+       beyond an arbitrary 256-byte cut. */
     std::string folded = norm_text(msg ? msg : "");
-    lower_copy(lower, sizeof(lower), folded.c_str());
+    const char *lower = folded.c_str();
 
     /* ---- vision (needs the camera) ---- */
     if (strstr(lower, "ce vezi")) {
@@ -89,7 +81,11 @@ local_intent_t intent_classify(const char *msg, local_intent_reply_t *out) {
                            strstr(lower, "nu reset") || strstr(lower, "nu resetez") ||
                            strstr(lower, "sa nu stergi") || strstr(lower, "nu vreau sa sterg") ||
                            strstr(lower, "nu vreau sa reset") || strstr(lower, "fara sa sterg") ||
-                           strstr(lower, "nu uita ca nu");
+                           strstr(lower, "nu uita ca nu") ||
+                           /* any "nu" near a destructive verb: "nu iti dau voie sa stergi wifi"
+                              must stay a refusal even though it does not match a fixed phrase */
+                           (strstr(lower, "nu ") && (strstr(lower, "sterg") || strstr(lower, "reset") ||
+                                                     strstr(lower, "uita")));
         bool asksHow     = strstr(lower, "cum ") || strstr(lower, "unde ") || strstr(lower, "pot ") ||
                            strstr(lower, "poti ") || strstr(lower, "se poate") || strstr(lower, "trebuie") ||
                            strstr(lower, "de ce") || strstr(lower, "explica") || strstr(lower, "ce face") ||

@@ -12,13 +12,14 @@
 #include "lwip/sockets.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 #include <string>
 #include <map>
 #include <stdlib.h>
 #include <string.h>
 
 static const char *TAG = "portal";
-static deskbot_cfg_t pcfg;
+static SemaphoreHandle_t s_msgMux = NULL;   /* gWhy is set by /save and read by / concurrently */
 
 static std::string htmlEsc(const std::string &s) {
   std::string o;
@@ -32,12 +33,18 @@ static std::string htmlEsc(const std::string &s) {
 }
 
 static std::string urlDec(const std::string &s) {
+  auto hexv = [](char c) -> int {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+  };
   std::string o;
   for (size_t i = 0; i < s.size(); i++) {
     if (s[i] == '+') o.push_back(' ');
-    else if (s[i] == '%' && i + 2 < s.size()) {
-      char hex[3] = {s[i + 1], s[i + 2], 0};
-      o.push_back((char)strtol(hex, nullptr, 16));
+    else if (s[i] == '%' && i + 2 < s.size() && hexv(s[i + 1]) >= 0 && hexv(s[i + 2]) >= 0) {
+      int v = (hexv(s[i + 1]) << 4) | hexv(s[i + 2]);
+      if (v != 0) o.push_back((char)v);   /* %00 must not truncate a stored string */
       i += 2;
     } else o.push_back(s[i]);
   }
@@ -78,11 +85,14 @@ static void dnsTask(void *) {
     sockaddr_in cli = {};
     socklen_t clen = sizeof(cli);
     int n = recvfrom(s, buf, sizeof(buf) - 16, 0, (sockaddr *)&cli, &clen);
+    if (n < 0) { vTaskDelay(pdMS_TO_TICKS(20)); continue; }
     if (n < 12) continue;
     buf[2] = 0x81;
     buf[3] = 0x80;
     buf[6] = 0;
     buf[7] = 1;
+    /* no authority/additional records, whatever the query claimed */
+    buf[8] = buf[9] = buf[10] = buf[11] = 0;
     int qend = 12;
     bool valid = true;
     while (qend < n) {
@@ -100,15 +110,20 @@ static void dnsTask(void *) {
 }
 
 static esp_err_t onRoot(httpd_req_t *r) {
+  deskbot_cfg_t pcfg;
   config_load(&pcfg);
+  std::string why;
+  if (s_msgMux) xSemaphoreTake(s_msgMux, portMAX_DELAY);
+  why = gWhy;
+  if (s_msgMux) xSemaphoreGive(s_msgMux);
   std::string h =
     "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Deskbot</title>"
     "<style>body{background:#0e1114;color:#eceff3;font:16px system-ui;margin:0;padding:20px;max-width:480px;margin:auto}"
     "input,select,button{width:100%;box-sizing:border-box;font:inherit;padding:12px;margin:4px 0 12px;border-radius:12px;border:1px solid #262c33;background:#171b20;color:#eceff3}"
     "button{background:#4cc2a1;color:#06201a;font-weight:600;border:0}label{font-size:13px;color:#8b95a1}</style>"
     "<h2>Deskbot ESP-IDF Setup</h2>";
-  if (!gWhy.empty()) {
-    h += "<p style='background:#3a1d1d;border-radius:12px;padding:12px'>" + htmlEsc(gWhy) + "</p>";
+  if (!why.empty()) {
+    h += "<p style='background:#3a1d1d;border-radius:12px;padding:12px'>" + htmlEsc(why) + "</p>";
   }
   h += "<form method=post action=/save>"
        "<label>WiFi (2.4 GHz)</label><input name=ssid list=n value=\"" + htmlEsc(pcfg.ssid) + "\"><datalist id=n>" + gNets + "</datalist>"
@@ -141,15 +156,21 @@ static esp_err_t onSave(httpd_req_t *r) {
   /* the portal lives on an open AP: refuse a POST that a browser sent from
      another origin (a visited website could otherwise rewrite our WiFi) */
   {
-    char origin[128] = {0}, host[128] = {0};
-    if (httpd_req_get_hdr_value_str(r, "Origin", origin, sizeof origin) == ESP_OK) {
-      httpd_req_get_hdr_value_str(r, "Host", host, sizeof host);
-      if (!origin_host_ok(origin, host)) {
-        httpd_resp_set_status(r, "403 Forbidden");
-        httpd_resp_set_type(r, "text/plain");
-        httpd_resp_sendstr(r, "Cerere din alta origine refuzata.");
-        return ESP_OK;
-      }
+    char site[16] = {0}, origin[128] = {0}, host[128] = {0};
+    esp_err_t se = httpd_req_get_hdr_value_str(r, "Sec-Fetch-Site", site, sizeof site);
+    bool cross = (se == ESP_ERR_HTTPD_RESULT_TRUNC) ||
+                 (se == ESP_OK && strcmp(site, "cross-site") == 0);
+    esp_err_t he = httpd_req_get_hdr_value_str(r, "Host", host, sizeof host);
+    /* the portal AP is open: a DNS-rebinding Host must not rewrite our WiFi */
+    if (he == ESP_ERR_HTTPD_RESULT_TRUNC || (he == ESP_OK && !host_allowed(host))) cross = true;
+    esp_err_t oe = httpd_req_get_hdr_value_str(r, "Origin", origin, sizeof origin);
+    if (oe == ESP_ERR_HTTPD_RESULT_TRUNC) cross = true;
+    else if (oe == ESP_OK) cross = cross || !origin_host_ok(origin, host);
+    if (cross) {
+      httpd_resp_set_status(r, "403 Forbidden");
+      httpd_resp_set_type(r, "text/plain");
+      httpd_resp_sendstr(r, "Cerere din alta origine refuzata.");
+      return ESP_OK;
     }
   }
   if (r->content_len <= 0 || r->content_len > 8192) {
@@ -157,51 +178,83 @@ static esp_err_t onSave(httpd_req_t *r) {
     return ESP_FAIL;
   }
   std::string body(r->content_len, '\0');
+  const size_t want = body.size();
   size_t got = 0;
-  while (got < body.size()) {
-    int n = httpd_req_recv(r, &body[got], body.size() - got);
-    if (n == HTTPD_SOCK_ERR_TIMEOUT) continue;
+  int timeouts = 0;
+  while (got < want) {
+    int n = httpd_req_recv(r, &body[got], want - got);
+    if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+      if (++timeouts > 3) break;      /* a stalled client must not pin the portal */
+      continue;
+    }
     if (n <= 0) break;
+    timeouts = 0;
     got += (size_t)n;
   }
-  body.resize(got);
+  if (got != want) {
+    /* never persist a half-received body: it would save a truncated SSID/key */
+    httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "incomplete body");
+    return ESP_FAIL;
+  }
   auto f = parseForm(body);
 
-  /* Batch NVS: o singură transacție pentru toate setările portalului */
-  config_begin_batch();
+  /* Batch NVS: o singură transacție pentru toate setările portalului.
+     Cap each value to its NVS field (see webserver.cpp /save): an over-long
+     pasted SSID or key must not be stored and later dropped on reboot. */
+  auto cap = [](const std::string &s, size_t n) { return s.size() > n ? s.substr(0, n) : s; };
+  if (!config_begin_batch()) {
+    httpd_resp_set_status(r, "503 Service Unavailable");
+    httpd_resp_set_type(r, "text/plain");
+    httpd_resp_sendstr(r, "altă salvare NVS în curs; reîncearcă");
+    return ESP_OK;
+  }
   auto saveKeyBatch = [&](const char *k, const std::string &v) {
     if (v == "-") config_erase_key(k);
     else if (!v.empty()) config_set_str_batch(k, v.c_str());
   };
-  if (!f["ssid"].empty()) config_set_str_batch("ssid", f["ssid"].c_str());
-  if (!f["pass"].empty()) config_set_str_batch("pass", f["pass"].c_str());
-  saveKeyBatch("groqkey", f["groq"]);
-  saveKeyBatch("geminikey", f["gemini"]);
-  if (f.count("mac") && !f["mac"].empty()) config_set_str_batch("mac", f["mac"].c_str());
-  if (f.count("wake"))   config_set_int_batch("wake", atoi(f["wake"].c_str()));
-  if (f.count("sh1106")) config_set_int_batch("sh1106", atoi(f["sh1106"].c_str()));
-  if (f.count("mirror")) config_set_int_batch("mirror", atoi(f["mirror"].c_str()));
+  if (!f["ssid"].empty()) config_set_str_batch("ssid", cap(f["ssid"], 31).c_str());
+  if (!f["pass"].empty()) config_set_str_batch("pass", cap(f["pass"], 63).c_str());
+  saveKeyBatch("groqkey", cap(f["groq"], CFG_STR_MAX - 1));
+  saveKeyBatch("geminikey", cap(f["gemini"], CFG_STR_MAX - 1));
+  if (f.count("mac")) {
+    if (f["mac"].empty() || f["mac"] == "-") config_erase_key("mac");
+    else config_set_str_batch("mac", cap(f["mac"], sizeof(((deskbot_cfg_t *)0)->mac) - 1).c_str());
+  }
+  if (f.count("wake")) {
+    int w = atoi(f["wake"].c_str());
+    config_set_int_batch("wake", (w >= 0 && w <= 2) ? w : 0);
+  }
+  if (f.count("sh1106")) config_set_int_batch("sh1106", atoi(f["sh1106"].c_str()) ? 1 : 0);
+  if (f.count("mirror")) config_set_int_batch("mirror", atoi(f["mirror"].c_str()) ? 1 : 0);
   const char *pinKeys[] = {"sda", "scl", "sck", "ws", "sd"};
   for (const char *k : pinKeys) {
-    if (!f[k].empty()) config_set_int_batch(k, atoi(f[k].c_str()));
+    if (f[k].empty()) continue;
+    int pv = 0;
+    if (config_parse_pin(f[k].c_str(), &pv) && config_pin_valid(pv))
+      config_set_int_batch(k, pv);   /* else keep the old pin */
   }
-  if (f.count("lowpins") && !f["lowpins"].empty()) config_set_str_batch("lowpins", f["lowpins"].c_str());
-  if (f.count("highpins") && !f["highpins"].empty()) config_set_str_batch("highpins", f["highpins"].c_str());
-  if (!f["campins"].empty()) config_set_str_batch("campins", f["campins"].c_str());
-  config_commit_batch();
-  config_load(&pcfg);
+  if (f.count("lowpins") && !f["lowpins"].empty()) config_set_str_batch("lowpins", cap(f["lowpins"], CFG_PINS_MAX - 1).c_str());
+  if (f.count("highpins") && !f["highpins"].empty()) config_set_str_batch("highpins", cap(f["highpins"], CFG_PINS_MAX - 1).c_str());
+  if (!f["campins"].empty()) config_set_str_batch("campins", cap(f["campins"], CFG_PINS_MAX - 1).c_str());
+  if (!config_commit_batch()) {
+    ESP_LOGE(TAG, "NVS commit failed: settings not persisted");
+    httpd_resp_send_err(r, HTTPD_500_INTERNAL_SERVER_ERROR, "salvarea in NVS a esuat");
+    return ESP_FAIL;
+  }
+  deskbot_cfg_t saved;
+  config_load(&saved);
 
   const std::string head = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
                            "<body style='background:#0e1114;color:#eceff3;font:18px system-ui;padding:30px'>";
   char why[128] = {0};
   httpd_resp_set_type(r, "text/html; charset=utf-8");
   httpd_resp_set_hdr(r, "Connection", "close");
-  if (!config_has_wifi(&pcfg)) {
+  if (!config_has_wifi(&saved)) {
     std::string m = head + "Lipseste numele WiFi. <a style=color:#4cc2a1 href=/>Inapoi</a>";
     httpd_resp_send(r, m.c_str(), m.size());
     return ESP_OK;
   }
-  if (net_connect(pcfg.ssid, pcfg.pass, 15000, why, sizeof(why))) {
+  if (net_connect(saved.ssid, saved.pass, 15000, why, sizeof(why))) {
     char ipbuf[24];
     net_ip(ipbuf, sizeof(ipbuf));
     std::string m = head + "Conectat! IP: " + ipbuf + "<br>Repornesc...";
@@ -209,8 +262,11 @@ static esp_err_t onSave(httpd_req_t *r) {
     vTaskDelay(pdMS_TO_TICKS(1200));
     esp_restart();
   } else {
-    gWhy = why;
-    std::string m = head + "<b>WiFi esuat:</b> " + htmlEsc(gWhy) + "<br><br>Setarile au fost salvate. <a style=color:#4cc2a1 href=/>Inapoi</a>";
+    std::string msg = why;
+    if (s_msgMux) xSemaphoreTake(s_msgMux, portMAX_DELAY);
+    gWhy = msg;
+    if (s_msgMux) xSemaphoreGive(s_msgMux);
+    std::string m = head + "<b>WiFi esuat:</b> " + htmlEsc(msg) + "<br><br>Setarile au fost salvate. <a style=color:#4cc2a1 href=/>Inapoi</a>";
     httpd_resp_send(r, m.c_str(), m.size());
   }
   return ESP_OK;
@@ -224,16 +280,25 @@ static esp_err_t on404(httpd_req_t *r, httpd_err_code_t) {
 }
 
 [[noreturn]] void portal_run(const std::string &why) {
+  if (!s_msgMux) s_msgMux = xSemaphoreCreateMutex();
+  if (s_msgMux) xSemaphoreTake(s_msgMux, portMAX_DELAY);
   gWhy = why;
+  if (s_msgMux) xSemaphoreGive(s_msgMux);
   webserver_stop();
   net_init();
   esp_wifi_disconnect();
   static bool apCreated = false;
   if (!apCreated) {
-    esp_netif_create_default_wifi_ap();
-    apCreated = true;
+    esp_netif_t *apn = esp_netif_create_default_wifi_ap();
+    if (apn) apCreated = true;
+    else ESP_LOGE(TAG, "esp_netif_create_default_wifi_ap a esuat");
   }
-  ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
+  esp_err_t pe = esp_wifi_set_mode(WIFI_MODE_APSTA);
+  if (pe != ESP_OK) ESP_LOGE(TAG, "esp_wifi_set_mode(APSTA): %s", esp_err_to_name(pe));
+  /* If net_init() failed before esp_wifi_start(), the AP would never come up:
+     the setup portal is the last recovery path, so make sure the radio runs.
+     ESP_ERR_WIFI_STATE (already started) is harmless. */
+  esp_wifi_start();
   esp_wifi_set_max_tx_power(52);
 
   wifi_config_t ap = {};
@@ -242,7 +307,10 @@ static esp_err_t on404(httpd_req_t *r, httpd_err_code_t) {
   ap.ap.channel = 1;
   ap.ap.max_connection = 4;
   ap.ap.authmode = WIFI_AUTH_OPEN;
-  ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap));
+  /* No ESP_ERROR_CHECK: if the AP cannot be configured we still keep the web
+     portal task alive (a reboot loop would leave the user with no way in). */
+  pe = esp_wifi_set_config(WIFI_IF_AP, &ap);
+  if (pe != ESP_OK) ESP_LOGE(TAG, "esp_wifi_set_config(AP): %s", esp_err_to_name(pe));
 
   wifi_scan_config_t sc = {};
   if (esp_wifi_scan_start(&sc, true) == ESP_OK) {

@@ -52,6 +52,13 @@ int main() {
   CHECK(strstr(buf, "\"soc_c\":null") != nullptr, "missing sensor -> null");
   CHECK(strstr(buf, "\"timer_left_s\":null") != nullptr, "no timer -> null");
 
+  // sensor present but no sample yet: NAN must not leak as invalid JSON
+  telemetry_t v = t;
+  v.has_soc = 1; v.soc_c = NAN;
+  telemetry_json(&v, buf, sizeof(buf));
+  CHECK(looks_like_json(buf), "NAN reading keeps valid JSON");
+  CHECK(strstr(buf, "\"soc_c\":null") != nullptr, "NAN reading -> null");
+
   // truncation: every buffer size must stay terminated and never overflow
   for (size_t cap = 1; cap <= 200; cap += 7) {
     char small[256];
@@ -61,6 +68,7 @@ int main() {
     CHECK(strlen(small) < cap || cap == 1, "buffer stays terminated");
     CHECK(small[(cap < sizeof(small) ? cap : sizeof(small)) - 1] == '\0' ||
           strlen(small) < cap, "no write past the cap");
+    if (cap >= 3) CHECK(looks_like_json(small), "short buffer is valid JSON");
   }
 
   // defensive: NULL arguments must not crash

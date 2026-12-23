@@ -79,6 +79,7 @@ static const AnimInfo ANIM_INFO[AN_COUNT] = {
 
 // Spoken phrase -> event. Pass text that is already lower case without diacritics (textutil.h: lowerAscii(asciiFold(x))).
 inline AnimEvent animEventFromText(const char *s) {
+  if (!s) return EV_NONE;
   static const struct { const char *p; AnimEvent e; } T[] = {
     {"te iubesc", EV_PRAISE}, {"bravo", EV_PRAISE}, {"esti super", EV_PRAISE}, {"esti cel mai bun", EV_PRAISE}, {"multumesc", EV_PRAISE}, {"mersi", EV_PRAISE},
     {"felicitari", EV_SUCCESS}, {"genial", EV_SUCCESS}, {"perfect", EV_SUCCESS},
@@ -95,6 +96,7 @@ inline AnimEvent animEventFromText(const char *s) {
   return EV_NONE;
 }
 inline AnimId animIdFromName(const char *n) {
+  if (!n) return AN_NONE;
   for (int i = 0; i < AN_COUNT; i++) if (strcmp(n, ANIM_INFO[i].name) == 0) return (AnimId)i;
   return AN_NONE;
 }
@@ -110,7 +112,11 @@ class Anim {
   AnimId id() const { return id_; }
   bool sleeping() const { return id_ == AN_SLEEP; }
   // Voice level 0..1 for the MIC animation (call it from the UI loop with the mic's loudness; without it the bars move on their own).
-  void setLevel(float v) { lvlT_ = v < 0 ? 0 : (v > 1 ? 1 : v); lvlStamp_ = last_; }
+  void setLevel(float v) {
+    if (!isfinite(v)) return;
+    lvlT_ = v < 0 ? 0 : (v > 1 ? 1 : v);
+    lvlStamp_ = last_;
+  }
 
   // Start by cause. Returns false if it was ignored (e.g. something other than a wake-up while the robot sleeps).
   bool trigger(AnimEvent e, int a = 0, int b = 0) {

@@ -60,7 +60,9 @@ web/OTA și 3 animații noi pe OLED. Nimic din pinout-ul hardware nu s-a schimba
 | 7 | `portal.cpp` (`onSave`) | portalul de setup (AP deschis) accepta POST din orice origine și **ștergea** `mac`, `lowpins`, `highpins` dacă formularul nu le trimitea | aceeași gardă `Origin`/`Host`; câmpurile se scriu doar dacă sunt prezente și nevide |
 | 8 | `anim_pack.h` (`arc`, `thick`) | cercurile de „ping” ieșeau din ecran (până la `y = -37`), razele becului (`idea`) ieșeau pe deasupra, notele muzicale erau tăiate sus: mii de pixeli desenați în afara panoului | clipare Liang-Barsky în `lineC/thick`; razele și notele încap în 128×64 |
 | 9 | `main.cpp` (quota) | primul `askDone` după boot încărca la quota apelurile de autodetectare a modelelor făcute la pornire | primul eșantion doar inițializează contorul |
-| 10 | `main.cpp` (`webGetStatus`) | `cfg.ssid` era citit în afara mutex-ului care protejează restul câmpurilor | citit sub același `stateMux` |
+| 10 | `cam.c` (`cam_photo`) | Pauză oarbă de 650 ms + 4 cadre aruncate **la fiecare** poză, chiar și când senzorul nu era adormit → „ce vezi?”/„doar la poză” răspundeau lent | warm-up adaptiv: 0 ms + 1 cadru aruncat dacă senzorul e deja în flux, 350 ms + 3 cadre dacă a fost trezit; buget dur 400 ms / 1,2 s, 30 de încercări |
+| 11 | `main.cpp` (`quotaAdd`) | Contorul de cereri API scria NVS la **fiecare** răspuns (uzură de flash) | scrie cel mult o dată pe minut și la schimbarea zilei |
+| 12 | `main.cpp` (`webGetStatus`) | `cfg.ssid` era citit în afara mutex-ului care protejează restul câmpurilor | citit sub același `stateMux` |
 
 ## Animații (2–3 noi + îmbunătățiri)
 

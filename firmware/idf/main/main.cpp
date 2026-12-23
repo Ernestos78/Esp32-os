@@ -234,13 +234,21 @@ static bool utteranceWorthSending(const int16_t *p, int n) {
 static void quotaAdd(int delta) {
   if (delta <= 0) return;
   int today = quotaToday();
-  if (today >= 0 && today != quotaDay) { quotaDay = today; quotaCount = 0; }
+  bool dayChanged = (today >= 0 && today != quotaDay);
+  if (dayChanged) { quotaDay = today; quotaCount = 0; }
   quotaCount += delta;
-  /* Scriere batch în NVS: o singură transacție pentru ambele chei */
-  config_begin_batch();
-  config_set_int_batch("qday", quotaDay);
-  config_set_int_batch("qcnt", quotaCount);
-  config_commit_batch();
+  /* NVS writes wear the flash, and the counter changes on every answer: persist
+     at most once a minute (and always when the day rolls over). A power cut can
+     only lose the last minute of an informational counter. */
+  static int64_t lastFlushMs = 0;
+  int64_t now = esp_timer_get_time() / 1000;
+  if (dayChanged || now - lastFlushMs > 60000) {
+    lastFlushMs = now;
+    config_begin_batch();
+    config_set_int_batch("qday", quotaDay);
+    config_set_int_batch("qcnt", quotaCount);
+    config_commit_batch();
+  }
 }
 
 // setup portal with the "gears" animation on the OLED (portal_run never returns)

@@ -63,6 +63,12 @@ Licență: **GNU GPL v3.0** (`LICENSE`).
 | `/api/*` | `OPTIONS` | Răspuns `204` pentru preflight (fără `Access-Control-Allow-Origin: *`) |
 | `/license` | `GET` | Notă licență GNU GPL v3.0 |
 
+**Nu ai nevoie de nicio parolă ca să folosești robotul**: la boot se conectează
+singur la WiFi-ul salvat (3 încercări cu backoff, apoi portalul `Deskbot-Setup`),
+panoul web pornește deschis, iar portalul de setup e tot deschis (fără parolă).
+O parolă e cerută **doar** pentru scrierea firmware-ului (OTA), ca nimeni din
+rețea să nu ți-l poată suprascrie.
+
 Toate rutele care schimbă ceva (`POST`) sunt respinse cu `403` dacă `Origin` nu
 coincide cu `Host` (protecție CSRF: un site vizitat nu poate porni robotul sau
 șterge WiFi-ul). Panoul nu are nevoie de CORS, deci nu se mai trimite

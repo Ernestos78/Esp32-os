@@ -44,7 +44,7 @@ inline std::vector<std::string> wrap_lines(const std::string &raw, size_t cols =
       w = w.substr(cols);
     }
     if (cur.size() + w.size() + (cur.empty() ? 0 : 1) > cols) {
-      if (!cur.empty()) out.push_back(cur);
+      if (!cur.empty() && out.size() < 24) out.push_back(cur);
       cur = w;
     } else {
       if (!cur.empty()) cur.push_back(' ');

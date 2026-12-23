@@ -77,12 +77,32 @@ static volatile int32_t  timerLeftS = -1;      /* exposed to HUD + telemetry    
 
 // ---- animation pack (anim_pack.h): other tasks only post an event, the UI loop plays it ----
 static Anim<Gfx> anim(gfx);
+/* Any task (mic, ask worker, httpd) may post an animation event; the UI loop is
+   the only consumer. A critical section keeps the event + its two arguments
+   from being torn or mixed when two posts land in the same frame. */
+static portMUX_TYPE animMux = portMUX_INITIALIZER_UNLOCKED;
 static volatile int pendEv = 0, pendA = 0, pendB = 0;
 static volatile bool visionBusy = false;
 static volatile bool silentWakeReq = false;   // "Hi ESP" heard, then silence: answered offline with time / IP
 static volatile int32_t timerAtSec = 0;      // uptime second when the timer ends, 0 = none (32-bit so reads/writes are atomic)
 static int64_t timerRingUntil = 0;
-static inline void postAnim(AnimEvent e, int a = 0, int b = 0) { pendA = a; pendB = b; pendEv = (int)e; }
+static inline void postAnim(AnimEvent e, int a = 0, int b = 0) {
+  taskENTER_CRITICAL(&animMux);
+  pendA = a;
+  pendB = b;
+  pendEv = (int)e;
+  taskEXIT_CRITICAL(&animMux);
+}
+
+static inline bool takeAnimEvent(int *ev, int *a, int *b) {
+  taskENTER_CRITICAL(&animMux);
+  *ev = pendEv;
+  *a  = pendA;
+  *b  = pendB;
+  pendEv = 0;
+  taskEXIT_CRITICAL(&animMux);
+  return *ev != 0;
+}
 
 // ---- API economy: noise / clicks never reach the cloud, and requests are counted per day ----
 static int quotaCount = 0, quotaDay = -1;
@@ -95,7 +115,24 @@ static float noiseFloor = 400.0f;
 static volatile bool micListening = false;
 static volatile bool utterReady = false;
 static volatile int  utterN = 0;
-static volatile int64_t bootListenUntil = 0;
+/* bootListenUntil is an int64_t written by the UI loop and read by micTask:
+   a 64-bit load/store is not atomic on the 32-bit core, so both sides go
+   through this critical section (a torn read would make the mic record or
+   ignore the request at random). */
+static portMUX_TYPE listenMux = portMUX_INITIALIZER_UNLOCKED;
+static int64_t bootListenUntil = 0;
+static inline void bootListenSet(int64_t until) {
+  taskENTER_CRITICAL(&listenMux);
+  bootListenUntil = until;
+  taskEXIT_CRITICAL(&listenMux);
+}
+static inline bool bootListenActive(int64_t now) {
+  taskENTER_CRITICAL(&listenMux);
+  bool on = bootListenUntil != 0 && now < bootListenUntil;
+  taskEXIT_CRITICAL(&listenMux);
+  return on;
+}
+static inline void bootListenConsume(void) { bootListenSet(0); }
 
 static volatile bool askBusy = false, askDone = false, askFailed = false;
 static std::string shownText, mood = "neutral";
@@ -197,13 +234,21 @@ static bool utteranceWorthSending(const int16_t *p, int n) {
 static void quotaAdd(int delta) {
   if (delta <= 0) return;
   int today = quotaToday();
-  if (today >= 0 && today != quotaDay) { quotaDay = today; quotaCount = 0; }
+  bool dayChanged = (today >= 0 && today != quotaDay);
+  if (dayChanged) { quotaDay = today; quotaCount = 0; }
   quotaCount += delta;
-  /* Scriere batch în NVS: o singură transacție pentru ambele chei */
-  config_begin_batch();
-  config_set_int_batch("qday", quotaDay);
-  config_set_int_batch("qcnt", quotaCount);
-  config_commit_batch();
+  /* NVS writes wear the flash, and the counter changes on every answer: persist
+     at most once a minute (and always when the day rolls over). A power cut can
+     only lose the last minute of an informational counter. */
+  static int64_t lastFlushMs = 0;
+  int64_t now = esp_timer_get_time() / 1000;
+  if (dayChanged || now - lastFlushMs > 60000) {
+    lastFlushMs = now;
+    config_begin_batch();
+    config_set_int_batch("qday", quotaDay);
+    config_set_int_batch("qcnt", quotaCount);
+    config_commit_batch();
+  }
 }
 
 // setup portal with the "gears" animation on the OLED (portal_run never returns)
@@ -242,8 +287,8 @@ static void micTask(void *) {
     if (askBusy || utterReady) { vTaskDelay(pdMS_TO_TICKS(20)); resume = true; continue; }
 
     int64_t now = nowMs();
-    if (now < bootListenUntil) {
-      bootListenUntil = 0;
+    if (bootListenActive(now)) {
+      bootListenConsume();
       postAnim(EV_WAKEWORD);
       setStage("AUDIO_REC");
       micListening = true;
@@ -522,8 +567,8 @@ static void webGetStatus(deskbot_web_status_t *out) {
   memset(out, 0, sizeof(*out));
   net_ip(out->ip, sizeof(out->ip));
   snprintf(out->mdns, sizeof(out->mdns), "%s.local", DESKBOT_HOSTNAME);
-  snprintf(out->ssid, sizeof(out->ssid), "%s", cfg.ssid);
   if (stateMux && xSemaphoreTake(stateMux, pdMS_TO_TICKS(20)) == pdTRUE) {
+    snprintf(out->ssid, sizeof(out->ssid), "%s", cfg.ssid);
     snprintf(out->mood, sizeof(out->mood), "%s", activeFace.c_str());
     snprintf(out->subtitle, sizeof(out->subtitle), "%s", shownText.c_str());
     snprintf(out->ai_provider, sizeof(out->ai_provider), "%s", cfg.ai_provider[0] ? cfg.ai_provider : "auto");
@@ -1055,7 +1100,7 @@ extern "C" void app_main(void) {
       btnClicks = 0;
       std::string t, md;
       if (clicks == 1) {
-        if (!askBusy && !utterReady) bootListenUntil = now + 6000;
+        if (!askBusy && !utterReady) bootListenSet(now + 6000);
       } else if (clicks == 2) {
         tryInstantLocalCmd("ce ora e", t, md, false);
         if (!t.empty()) showLocalReply(t, md.c_str(), now);
@@ -1067,7 +1112,7 @@ extern "C" void app_main(void) {
 
     if (webWakeReq && !askBusy && !utterReady) {
       webWakeReq = false;
-      bootListenUntil = now + 6000;
+      bootListenSet(now + 6000);
       behavior_on_mic_trigger();
     }
     if (webShowIpReq) {
@@ -1139,12 +1184,12 @@ extern "C" void app_main(void) {
       askDone = false;
       cam_pause_presence(micListening);
       {
-        static int lastTotal = 0;
+        static int lastTotal = -1;    /* -1: first sample, autodetect calls already counted */
         int s = 0, ch = 0, v = 0, bk = 0;
         ai_stats(&s, &ch, &v, &bk);
         int tot = s + ch + v + bk;
-        quotaAdd(tot - lastTotal);
-        lastTotal = tot;
+        if (lastTotal < 0) lastTotal = tot;
+        else { quotaAdd(tot - lastTotal); lastTotal = tot; }
       }
       bool failedNow = askFailed;
       if (askFailed) { askFailed = false; eyes.confused(); }
@@ -1168,15 +1213,18 @@ extern "C" void app_main(void) {
 
     if (utterReady && !askBusy) {
       int n = utterN;
-      utterReady = false;
       if (askWorkerReady && askSem) {
         askVoiceSamples = n;
         askIsVoice = true;
-        askBusy = true;
+        askBusy = true;          /* before clearing utterReady: micTask must never see
+                                    both flags down, or it starts overwriting pcm while
+                                    the worker is still reading it for STT */
+        utterReady = false;
         askDone = false;
         cam_pause_presence(true);
         xSemaphoreGive(askSem);
       } else {
+        utterReady = false;
         setSubtitle("Memorie insuficienta");
       }
     }
@@ -1258,18 +1306,26 @@ extern "C" void app_main(void) {
         xSemaphoreGive(stateMux);
       }
 
-      eyes.setListening(micListening || (now < bootListenUntil));
+      eyes.setListening(micListening || bootListenActive(now));
       eyes.setExpression(exprFromMoodName(face.c_str()));
       eyes.tick((uint32_t)now);
 
       // ---- animation pack: which animation plays now (causes -> anim_pack.h) ----
       {
-        bool busy = micListening || askBusy || now < bootListenUntil;
-        int pe = pendEv;
-        if (pe) { pendEv = 0; anim.trigger((AnimEvent)pe, pendA, pendB); }
+        bool busy = micListening || askBusy || bootListenActive(now);
+        int pe = 0, pa = 0, pb = 0;
+        if (takeAnimEvent(&pe, &pa, &pb)) anim.trigger((AnimEvent)pe, pa, pb);
         if (pr.arrived && (!anim.active() || anim.sleeping())) anim.trigger(EV_PERSON_ARRIVED);
         if (subtitleFresh) { subtitleFresh = false; if (anim.sleeping()) anim.trigger(EV_WAKE); }
         if (anim.sleeping() && (pr.moving || busy)) anim.trigger(EV_WAKE);
+        if (timerAtSec) {                                                       // last 3 s: one big digit per second
+          static int32_t lastLeft = -1;
+          int32_t left = timerAtSec - (int32_t)(now / 1000);
+          if (left != lastLeft) {
+            if (left > 0 && left <= 3) anim.trigger(EV_COUNTDOWN, (int)left);
+            lastLeft = left;
+          }
+        }
         if (timerAtSec && now / 1000 >= timerAtSec) {                                   // timer finished: bell rings until you speak / press BOOT (max 30 s)
           timerCancel(); timerRingUntil = now + 30000;
           anim.trigger(EV_TIMER, 1);
@@ -1320,7 +1376,7 @@ extern "C" void app_main(void) {
       hs.rssi         = net_rssi();
       hs.mic_on       = micListening;
       hs.mic_level    = ease::clampf(audio_last_level() / 2500.0f, 0.0f, 1.0f);
-      hs.listening    = micListening || (now < bootListenUntil);
+      hs.listening    = micListening || bootListenActive(now);
       hs.timer_left_s = timerAtSec ? (int32_t)(timerAtSec - (int32_t)(now / 1000)) : -1;
       if (timerAtSec && hs.timer_left_s < 0) hs.timer_left_s = 0;
       hs.thermal      = (int)thermal_state();

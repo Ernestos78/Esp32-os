@@ -14,6 +14,7 @@ Licență: **GNU GPL v3.0** (`LICENSE`).
 - **Buget de memorie PSRAM-first** (`mem.h`): istoricul conversației, buffer-ele AI și blocurile audio mari stau în PSRAM (`MALLOC_CAP_SPIRAM`) cu fallback automat pe DRAM; DRAM-ul rămâne pentru TLS, DMA și stive.
 - **Monitorizare live în panou**: card „Sănătate sistem” (DRAM, PSRAM, temperatură, contrast, watermark-uri de stivă) și 8 carduri de telemetrie; panoul e 100% offline (fără CDN-uri) și nu mai intră singur în mod DEMO la un timeout.
 
+- **22 de animații pe OLED** (`anim_pack.h`, pe lângă cele 9 expresii): `scan`, `loading`, `wifi`, `heartbeat`, `dizzy`, `glitch`, `sleep`, `stars`, `peek`, `clock`, `alarm`, `mic`, `ping`, `idea`, `music`, `confetti`, `hourglass`, `gears`, `bored`, `rain`, `wave`, `countdown`. Fiecare e desenată complet în 128×64 (testat pe host) și se stinge cu o clipire, nu cu un cadru tăiat.
 - **Ochi expresivi OLED 128×64** (`eyes.h`, SSD1306 / SH1106): 9 expresii (`neutral`, `happy`, `sad`, `think`, `angry`, `sleepy`, `love`, `surprised`, `wink`), clipit natural, urmărirea privirii după mișcare, mod compact pentru subtitrări (21 col.), animație de confuzie și indicator de ascultare.
 - **Activare microfon I2S configurabilă**:
   - `0` — Wake word **„Hi ESP”** (ESP-SR WakeNet9 stocat în flash)
@@ -58,9 +59,20 @@ Licență: **GNU GPL v3.0** (`LICENSE`).
 | `/api/thermal` | `GET` | Starea termică: temperatură SoC, prag, dacă camera e permisă și de ce |
 | `/api/time` | `POST` | Setează ceasul (`{"epoch":...}`) când NTP nu e disponibil |
 | `/api/reboot` | `POST` | Repornește robotul (răspuns trimis înainte de reset) |
-| `/api/ota` | `POST` | Streaming firmware; cere header `X-OTA-Token` = parola reală a panoului |
-| `/api/*` | `OPTIONS` | Preflight CORS pentru apelurile din afara originii panoului |
+| `/api/ota` | `POST` | Streaming firmware; cere header `X-OTA-Token` = parola reală a panoului (min. 8 caractere, nu implicită); upload blocat după 20 s fără progres |
+| `/api/*` | `OPTIONS` | Răspuns `204` pentru preflight (fără `Access-Control-Allow-Origin: *`) |
 | `/license` | `GET` | Notă licență GNU GPL v3.0 |
+
+**Nu ai nevoie de nicio parolă ca să folosești robotul**: la boot se conectează
+singur la WiFi-ul salvat (3 încercări cu backoff, apoi portalul `Deskbot-Setup`),
+panoul web pornește deschis, iar portalul de setup e tot deschis (fără parolă).
+O parolă e cerută **doar** pentru scrierea firmware-ului (OTA), ca nimeni din
+rețea să nu ți-l poată suprascrie.
+
+Toate rutele care schimbă ceva (`POST`) sunt respinse cu `403` dacă `Origin` nu
+coincide cu `Host` (protecție CSRF: un site vizitat nu poate porni robotul sau
+șterge WiFi-ul). Panoul nu are nevoie de CORS, deci nu se mai trimite
+`Access-Control-Allow-Origin: *`.
 
 ---
 

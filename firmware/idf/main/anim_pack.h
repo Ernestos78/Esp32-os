@@ -18,7 +18,8 @@
 #include <string.h>
 
 enum AnimId { AN_NONE = -1, AN_SCAN = 0, AN_LOADING, AN_WIFI, AN_HEARTBEAT, AN_DIZZY, AN_GLITCH, AN_SLEEP, AN_STARS, AN_PEEK, AN_CLOCK, AN_ALARM,
-               AN_MIC, AN_PING, AN_IDEA, AN_MUSIC, AN_CONFETTI, AN_HOURGLASS, AN_GEARS, AN_BORED, AN_COUNT };
+               AN_MIC, AN_PING, AN_IDEA, AN_MUSIC, AN_CONFETTI, AN_HOURGLASS, AN_GEARS, AN_BORED,
+               AN_RAIN, AN_WAVE, AN_COUNTDOWN, AN_COUNT };
 
 // What happens in the robot -> which animation. (EV_* are the "causes".)
 enum AnimEvent {
@@ -44,6 +45,9 @@ enum AnimEvent {
   EV_TIMER_SET,        // a timer was started                                           -> HOURGLASS (2.6 s)
   EV_SETUP,            // setup portal (BOOT held 3 s / no WiFi saved)                  -> GEARS (loop)
   EV_BORED,            // 4 min without anyone, before it falls asleep                  -> BORED (3.8 s)
+  EV_RAIN,             // "ploua afara" / weather talk                           -> RAIN (3.6 s)
+  EV_WAVE,             // "salut", "buna" - greeting                             -> WAVE (1.8 s)
+  EV_COUNTDOWN,        // last 3 s of a timer, a = seconds left                  -> COUNTDOWN (1.1 s)
   EV_STOP              // end any looping animation
 };
 
@@ -68,6 +72,9 @@ static const AnimInfo ANIM_INFO[AN_COUNT] = {
   {"hourglass", 2600, "Cand pornesti un timer (EV_TIMER_SET)"},
   {"gears",     0,    "Cat timp e in modul de setup (EV_SETUP)"},
   {"bored",     3800, "Dupa 4 min fara nimeni, inainte sa adoarma (EV_BORED)"},
+  {"rain",      3600, "Cand zici ca ploua / intrebi de vreme rea (EV_RAIN)"},
+  {"wave",      1800, "Cand te saluta: \"salut\", \"buna\" (EV_WAVE)"},
+  {"countdown", 1100, "Ultimele 3 secunde din timer, cifra mare (EV_COUNTDOWN, a = secunde)"},
 };
 
 // Spoken phrase -> event. Pass text that is already lower case without diacritics (textutil.h: lowerAscii(asciiFold(x))).
@@ -81,6 +88,8 @@ inline AnimEvent animEventFromText(const char *s) {
     {"am o idee", EV_IDEA}, {"ideea", EV_IDEA},
     {"canta", EV_MUSIC}, {"muzica", EV_MUSIC}, {"danseaza", EV_MUSIC}, {"cantec", EV_MUSIC},
     {"la multi ani", EV_CONFETTI}, {"petrecere", EV_CONFETTI}, {"sarbatoare", EV_CONFETTI},
+    {"ploua", EV_RAIN}, {"ploaie", EV_RAIN}, {"burnita", EV_RAIN}, {"ninsoare", EV_RAIN},
+    {"salut", EV_WAVE}, {"buna seara", EV_WAVE}, {"hello", EV_WAVE},
   };
   for (unsigned i = 0; i < sizeof T / sizeof T[0]; i++) if (strstr(s, T[i].p)) return T[i].e;
   return EV_NONE;
@@ -128,12 +137,18 @@ class Anim {
       case EV_TIMER_SET:       return start(AN_HOURGLASS);
       case EV_SETUP:           if (id_ == AN_GEARS) return true; return start(AN_GEARS);
       case EV_BORED:           return start(AN_BORED);
+      case EV_RAIN:            return start(AN_RAIN);
+      case EV_WAVE:            return start(AN_WAVE);
+      case EV_COUNTDOWN:       return start(AN_COUNTDOWN, a);
       case EV_WAKE: case EV_NONE: default: return false;
     }
   }
   // Start directly (a, b = parameters: CLOCK hour/minute, WIFI 1 = connected, GLITCH/ALARM 1 = loop).
   bool start(AnimId id, int a = 0, int b = 0) {
     if (id <= AN_NONE || id >= AN_COUNT) return false;
+    /* Re-triggering the loop that is already playing (LISTEN, THINKING, SETUP...)
+       must not restart its clock: the picture would jump back to frame 0. */
+    if (id_ == id && dur_ == 0 && outro_ < 0 && a == a_ && b == b_) return true;
     id_ = id; a_ = a; b_ = b; t_ = 0; outro_ = -1; sp_ = 0; ps_ = 0;
     dur_ = ANIM_INFO[id].durMs;
     if (id == AN_WIFI && a == 1) dur_ = 1600;
@@ -168,7 +183,10 @@ class Anim {
       return;
     }
     t_ += d;
-    if (dur_ > 0 && t_ >= dur_) id_ = AN_NONE;
+    /* A fixed-length animation fades into the normal eyes instead of being cut:
+       the 130 ms outro is the same blink that stop() uses, so the pack never
+       ends on a hard frame (that looked like a dropped frame on the OLED). */
+    if (dur_ > 0 && t_ >= dur_) { dur_ = -1; if (outro_ < 0) outro_ = 0; }
   }
 
   void render() {
@@ -195,6 +213,9 @@ class Anim {
       case AN_HOURGLASS: rHourglass(); break;
       case AN_GEARS: rGears(); break;
       case AN_BORED: rBored(); break;
+      case AN_RAIN: rRain(); break;
+      case AN_WAVE: rWave(); break;
+      case AN_COUNTDOWN: rCountdown(); break;
       default: break;
     }
     g_.color(1);
@@ -246,10 +267,31 @@ class Anim {
     for (int k = 0; k < 8; k++) g_.tri(ri(cx), ri(cy), px[k], py[k], px[(k + 1) & 7], py[(k + 1) & 7]);
   }
   void cross(int x, int y, int r) { g_.line(x - r, y, x + r, y); g_.line(x, y - r, x, y + r); }
-  void thick(int x0, int y0, int x1, int y1) { g_.line(x0, y0, x1, y1); g_.line(x0, y0 + 1, x1, y1 + 1); g_.line(x0 + 1, y0, x1 + 1, y1); }
+  // Liang-Barsky: the ripple circles grow past the panel on purpose, so every
+  // segment is clipped to 128x64 before it reaches the driver.
+  void lineC(int x0, int y0, int x1, int y1) {
+    const float xmin = -0.4f, ymin = -0.4f, xmax = 127.4f, ymax = 63.4f;
+    float dx = (float)(x1 - x0), dy = (float)(y1 - y0), t0 = 0, t1 = 1;
+    auto clip = [&](float p, float q) {
+      if (p == 0) return q >= 0;
+      float r = q / p;
+      if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; }
+      else       { if (r < t0) return false; if (r < t1) t1 = r; }
+      return true;
+    };
+    if (!clip(-dx, (float)x0 - xmin) || !clip(dx, xmax - (float)x0) ||
+        !clip(-dy, (float)y0 - ymin) || !clip(dy, ymax - (float)y0)) return;
+    g_.line(ri(x0 + t0 * dx), ri(y0 + t0 * dy), ri(x0 + t1 * dx), ri(y0 + t1 * dy));
+  }
+  void thick(int x0, int y0, int x1, int y1) { lineC(x0, y0, x1, y1); lineC(x0, y0 + 1, x1, y1 + 1); lineC(x0 + 1, y0, x1 + 1, y1); }
   void arc(float cx, float cy, float r, float a0, float a1, int steps) {
     int px = 0, py = 0;
-    for (int k = 0; k <= steps; k++) { float a = lerp(a0, a1, (float)k / steps); int x = ri(cx + cosf(a) * r), y = ri(cy + sinf(a) * r); if (k && !((y < -1 && py < -1) || (y > 64 && py > 64))) thick(px, py, x, y); px = x; py = y; }
+    for (int k = 0; k <= steps; k++) {
+      float a = lerp(a0, a1, (float)k / steps);
+      int x = ri(cx + cosf(a) * r), y = ri(cy + sinf(a) * r);
+      if (k) thick(px, py, x, y);
+      px = x; py = y;
+    }
   }
   void smile(float cx, float cy, float hw, float depth) {
     int px = 0, py = 0, n = ri(hw);
@@ -559,7 +601,9 @@ class Anim {
       for (int k = 0; k < 8; k++) {
         float a = k * 0.7854f + 0.39f; if (sinf(a) > 0.6f) continue;
         float r0 = 11 + 1, r1 = 11 + 5 * u + 2;
-        g_.line(ri(64 + cosf(a) * r0), ri(10 + sinf(a) * r0), ri(64 + cosf(a) * r1), ri(10 + sinf(a) * r1));
+        int y0 = ri(10 + sinf(a) * r0), y1 = ri(10 + sinf(a) * r1);
+        if (y1 < 1) { y1 = 1; if (y0 < 1) y0 = 1; }       // never shoot past the top row
+        g_.line(ri(64 + cosf(a) * r0), y0, ri(64 + cosf(a) * r1), y1);
       }
     }
   }
@@ -578,7 +622,7 @@ class Anim {
     for (int k = 0; k < 4; k++) {
       float ph = fmodf(t + k * 450.0f, 1800.0f) / 1800.0f; if (t < 300) continue;
       int side = (k & 1), x = (side ? 108 : 8) + ri(5 * sinf(ph * 9 + k)), y = 60 - ri(58 * ph);
-      if (y < 4 || y > 61) continue;
+      if (y < 12 || y > 61) continue;                  // full note height must fit
       if (ph < 0.12f || ph > 0.9f) { g_.disc(x, y, 1); continue; }
       note(x, y, k >> 1);
     }
@@ -655,6 +699,74 @@ class Anim {
   }
 
   // ---------- 19. BORED: half-closed eyes roll around, a sigh, thought dots ----------
+  // 3.6 s of rain: drops fall, splash on the floor, the eyes squint and follow the
+  // nearest drop. Pure easing on the real dt (t_ comes from tick()).
+  void rRain() {
+    float t = t_;
+    float squint = sm(t / 300.0f) * (1 - sm((t - 3200) / 400.0f));
+    float look = sinf(t * 0.0016f);
+    eyeBase(1, 1 - 0.18f * squint, look * 3.0f, 2.0f * squint);
+    fill(0, 52, 128, 1);                                                   // floor line
+    for (int i = 0; i < 14; i++) {
+      float speed = 0.16f + 0.10f * hash(i * 7 + 1);                        // px per ms
+      float x = 6 + hash(i * 13 + 3) * 116.0f + sinf(t * 0.002f + i) * 1.5f;
+      float y = fmodf(hash(i * 29 + 5) * 60.0f + t * speed, 60.0f);
+      if (y > 52) continue;
+      int len = 3 + (int)(hash(i * 3) * 3.0f);
+      for (int k = 0; k < len; k++) {
+        int yy = ri(y) + k;
+        if (yy < 52) g_.px(ri(x) + (int)(k * 0.35f), yy);
+      }
+      if (y > 46.0f) {                                                      // splash ring
+        int r = ri((y - 46.0f) * 0.9f) + 1;
+        g_.px(ri(x) - r, 52); g_.px(ri(x) + r, 52);
+        if (r > 1) { g_.px(ri(x) - r + 1, 53); g_.px(ri(x) + r - 1, 53); }
+      }
+    }
+  }
+  // 1.8 s greeting: the eyes blink alternately and a small hand waves in the corner.
+  void rWave() {
+    float t = t_;
+    float in = sm(t / 220.0f) * (1 - sm((t - 1500) / 300.0f));
+    float l  = smf(1.0f, t / 90.0f);                                       // left eye wink
+    float r  = smf(1.0f, (t - 160) / 90.0f);
+    eye((38) + 3 * in, 29, 26, 34 * (1 - 0.85f * l), 13);
+    eye((90) - 3 * in, 29, 26, 34 * (1 - 0.85f * r), 13);
+    if (in < 0.4f) return;
+    int hx = 104, hy = 46 + ri(4 * sinf(t * 0.012f));                      // hand
+    g_.disc(hx, hy, 4 + (int)(2 * in));
+    for (int a = 0; a < 3; a++) {
+      float ang = -1.9f + a * 0.35f + 0.35f * sinf(t * 0.012f);
+      int x0 = hx + ri(5 * cosf(ang)), y0 = hy + ri(5 * sinf(ang));
+      int x1 = hx + ri(11 * cosf(ang)), y1 = hy + ri(11 * sinf(ang));
+      g_.line(x0, y0, x1, y1);
+    }
+  }
+  // Last seconds of a timer: one big digit per second, a progress bar underneath.
+  void rCountdown() {
+    float t = t_;
+    float pop = backOut(t / 260.0f);
+    int n = a_ > 0 ? (a_ > 9 ? 9 : a_) : 3;
+    const int bw = 22, bh = 34;
+    int x = 64 - bw / 2, y = 4 + ri((1 - pop) * 10);
+    // digit built from 7 segments so nothing leaves the screen
+    static const unsigned char SEG[10] = {0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F};
+    unsigned char m = SEG[n % 10];
+    int th = 5;
+    if (m & 0x01) fill(x, y, bw, th);                    // a
+    if (m & 0x02) fill(x + bw - th, y, th, bh / 2);       // b
+    if (m & 0x04) fill(x + bw - th, y + bh / 2, th, bh / 2);   // c
+    if (m & 0x08) fill(x, y + bh - th, bw, th);          // d
+    if (m & 0x10) fill(x, y + bh / 2, th, bh / 2);        // e
+    if (m & 0x20) fill(x, y, th, bh / 2);                // f
+    if (m & 0x40) fill(x, y + bh / 2 - th / 2, bw, th);  // g
+    int w = 128 - 2 * 10;
+    fill(10, 58, w, 3);
+    float k = clamp01(t / 1000.0f);
+    g_.color(0); fill(12, 59, ri((w - 4) * (1 - k)), 1); g_.color(1);
+  }
+  static float smf(float, float x) { x = clamp01(x); return x * x * (3 - 2 * x); }
+
   void rBored() {
     float t = t_;
     float roll = sm((t - 300) / 250.0f) * (1 - sm((t - 2600) / 400.0f));

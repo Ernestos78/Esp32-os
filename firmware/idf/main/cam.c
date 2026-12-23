@@ -248,25 +248,38 @@ bool cam_photo(uint8_t **jpg, size_t *len) {
 
   sensor_t *sn = esp_camera_sensor_get();
   if (!sensor_has_powerdown(sn)) camSleeping = false;
+  const bool wokeNow = camSleeping;        /* was parked: needs AE settling time */
   if (sn) {
     if (camSleeping) sensor_sleep_locked(sn, false);
     if (sn->set_framesize) sn->set_framesize(sn, FRAMESIZE_SVGA);
     if (sn->set_quality) sn->set_quality(sn, 6);
     apply_sensor_flip(sn);
   }
-  vTaskDelay(pdMS_TO_TICKS(650));
-  for (int i = 0; i < 4; i++) {           // drop the stale frames queued before wake-up
-    camera_fb_t *d = esp_camera_fb_get();
-    if (d) esp_camera_fb_return(d);
-  }
 
+  /* Warm-up is now adaptive: a sensor that was just woken settles for ~350 ms,
+     one that is already streaming needs none, so "ce vezi?" does not pay a
+     fixed 650 ms tax in eco/continuous mode. Stale frames queued before the new
+     exposure are still dropped, and every failed grab is retried. */
+  const int64_t t0 = esp_timer_get_time();
+  const int64_t budgetUs = wokeNow ? 1200000 : 400000;
+  int staleLeft = wokeNow ? 3 : 1;
+  if (wokeNow) vTaskDelay(pdMS_TO_TICKS(350));
   camera_fb_t *fb = NULL;
-  for (int attempt = 0; attempt < 3 && !fb; attempt++) {
-    fb = esp_camera_fb_get();
-    if (!fb) {
-      ESP_LOGW(TAG_CAM, "esp_camera_fb_get esuat (incercare %d/3)", attempt + 1);
-      vTaskDelay(pdMS_TO_TICKS(150));
+  for (int attempt = 0; attempt < 30 && esp_timer_get_time() - t0 < budgetUs; attempt++) {
+    camera_fb_t *d = esp_camera_fb_get();
+    if (!d) {
+      ESP_LOGW(TAG_CAM, "esp_camera_fb_get esuat (incercare %d/30)", attempt + 1);
+      vTaskDelay(pdMS_TO_TICKS(60));
+      continue;
     }
+    if (staleLeft > 0) {                   /* stale frame queued before wake-up */
+      staleLeft--;
+      esp_camera_fb_return(d);
+      vTaskDelay(pdMS_TO_TICKS(wokeNow ? 60 : 10));
+      continue;
+    }
+    fb = d;
+    break;
   }
 
   bool got = false;

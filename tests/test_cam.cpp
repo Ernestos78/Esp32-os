@@ -15,7 +15,7 @@ static sensor_t g_sensor;
 static int g_framesize = -1, g_quality = -1, g_vflip = -1, g_hmirror = -1;
 static int g_powerdown = -1;                 // last value written to 0x3008
 static int g_wakes = 0;                      // times the sensor was powered back on
-static int g_fb_get_calls = 0, g_fail_next_fb = 0;
+static int g_fb_get_calls = 0, g_fail_next_fb = 0, g_fb_returns = 0;
 static uint8_t g_jpeg[] = {0xff, 0xd8, 0x11, 0x22, 0xff, 0xd9};
 static camera_fb_t g_fb;
 static pixformat_t g_fmt = PIXFORMAT_JPEG;
@@ -44,7 +44,7 @@ camera_fb_t *esp_camera_fb_get(void) {
   g_fb.buf = g_jpeg; g_fb.len = sizeof(g_jpeg); g_fb.format = g_fmt;
   return &g_fb;
 }
-void esp_camera_fb_return(camera_fb_t *) {}
+void esp_camera_fb_return(camera_fb_t *) { g_fb_returns++; }
 bool fmt2rgb888(const uint8_t *, size_t, pixformat_t, uint8_t *) { return true; }
 
 // ---- thermal/behavior/overlay stubs (neutral: always cool and allowed) ----
@@ -141,6 +141,27 @@ int main() {
   free(jpg);
   CHECK(g_wakes > wakes_before);            // woken up by the capture path
   CHECK(cam_presence().sleeping);           // and parked again afterwards
+
+  // ---- warm-up schedule: only the frames that are really stale get dropped ----
+  // An already-streaming sensor costs one stale frame; a freshly woken one needs
+  // three (the 650 ms blind sleep is gone, so the cost is proportional).
+  {
+    init_sensor(0x2640);                   // no power-down register: never "asleep"
+    cam_presence();                        // refresh the cached flags
+    g_fb_get_calls = g_fb_returns = 0;
+    CHECK(cam_photo(&jpg, &len));
+    free(jpg);
+    CHECK(g_fb_get_calls == 2);            // 1 stale + 1 delivered
+    CHECK(g_fb_returns == g_fb_get_calls); // every frame handed back (no leak)
+
+    init_sensor(0x5640);                   // OV5640: parked after standby
+    cam_sensor_standby();
+    g_fb_get_calls = g_fb_returns = 0;
+    CHECK(cam_photo(&jpg, &len));
+    free(jpg);
+    CHECK(g_fb_get_calls == 4);            // 3 stale + 1 delivered
+    CHECK(g_fb_returns == g_fb_get_calls);
+  }
 
   printf(fails ? "test_cam: %d FAILURES\n" : "test_cam: ALL OK\n", fails);
   return fails ? 1 : 0;

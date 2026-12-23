@@ -25,6 +25,9 @@ $CXX "${CXXFLAGS[@]}" "${INC[@]}" -c stubs/host_rtos.cpp -o "$OUT/host_rtos.o" |
 run "test_logic (text, durations, intents, OTA auth)" bash -c \
   "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_logic test_logic.cpp $FW/intent.cpp && $OUT/test_logic"
 
+run "test_webguard (CSRF origin/host check)" bash -c \
+  "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_webguard test_webguard.cpp && $OUT/test_webguard"
+
 run "test_overlay (long answers, priority, TTL)" bash -c \
   "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_overlay test_overlay.cpp $FW/overlay.cpp $OUT/host_rtos.o -lpthread && $OUT/test_overlay"
 
@@ -54,6 +57,9 @@ run "test_motion (frame-rate independence, blink, speaking)" bash -c \
 
 run "test_telemetry (JSON payload + truncation)" bash -c \
   "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_telemetry test_telemetry.cpp -lm && $OUT/test_telemetry"
+
+run "test_anim (every animation fits 128x64, triggers, smoothness)" bash -c \
+  "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_anim test_anim.cpp -lm && $OUT/test_anim"
 
 run "test_cam (capture/wake/validation)" bash -c \
   "$CC ${CFLAGS[*]} ${INC[*]} -c $FW/cam.c -o $OUT/cam_host.o && \

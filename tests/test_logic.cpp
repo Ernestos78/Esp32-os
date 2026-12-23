@@ -31,6 +31,20 @@ static void test_durations() {
   CHECK(secs("ce faci") == 0);
 }
 
+static void test_wrap_cap() {
+  // the subtitle engine paginates 2 lines per page and never reads past 24 lines;
+  // a pathological answer must not push more than that out of wrap_lines()
+  std::string huge;
+  for (int i = 0; i < 400; i++) huge += "cuvantlung ";
+  auto lines = wrap_lines(huge, 21);
+  CHECK(lines.size() <= 24);
+  for (auto &ln : lines) CHECK(ln.size() <= 21);
+  // a single long word is split, not dropped
+  auto w = wrap_lines(std::string(60, 'x'), 21);
+  CHECK(!w.empty());
+  CHECK(w[0].size() == 21);
+}
+
 static void test_text() {
   CHECK(ascii_fold("ăâîșț") == "aaist");
   CHECK(norm_text("  Ce   Vezi?! ") == "ce vezi");
@@ -53,6 +67,17 @@ static void test_intents() {
   CHECK(intent_classify("ce face reset wifi", &r) == INTENT_NONE);
   CHECK(intent_classify("pot sa sterg wifi din panou?", &r) == INTENT_NONE);
   CHECK(intent_classify("de ce ai sterge wifi", &r) == INTENT_NONE);
+  // "uita" is both "forget" and "look": only the forget form may wipe the credentials
+  CHECK(intent_classify("uita-te la wifi", &r) == INTENT_ATTENTION);
+  CHECK(intent_classify("uita te la reteaua wifi", &r) == INTENT_ATTENTION);   // "look at" wins, never erases
+  CHECK(intent_classify("uita wifi", &r) == INTENT_RESET_WIFI);
+  CHECK(intent_classify("uita parola wifi", &r) == INTENT_RESET_WIFI);
+  CHECK(intent_classify("uita datele din retea", &r) == INTENT_RESET_WIFI);
+  // a negated request is never an order to erase the credentials
+  CHECK(intent_classify("nu sterge wifi", &r) == INTENT_NONE);
+  CHECK(intent_classify("nu vreau sa stergi wifi", &r) == INTENT_NONE);
+  CHECK(intent_classify("sa nu stergi reteaua", &r) == INTENT_NONE);
+  CHECK(intent_classify("fara sa stergi wifi", &r) == INTENT_NONE);
   // temperature: weather goes to the AI, the SoC reading only when asked about the chip
   CHECK(intent_classify("ce temperatura e afara", &r) == INTENT_NONE);
   CHECK(intent_classify("cat e temperatura la meteo", &r) == INTENT_NONE);
@@ -85,6 +110,7 @@ static void test_ota_auth() {
 int main() {
   test_durations();
   test_text();
+  test_wrap_cap();
   test_intents();
   test_ota_auth();
   printf(fails ? "test_logic: %d FAILURES\n" : "test_logic: ALL OK\n", fails);

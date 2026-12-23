@@ -74,14 +74,28 @@ local_intent_t intent_classify(const char *msg, local_intent_reply_t *out) {
        informational and must reach the AI instead of wiping the credentials. ---- */
     {
         bool wifiMention = strstr(lower, "wifi") || strstr(lower, "wi fi") || strstr(lower, "retea");
+        /* "uita" alone is also the verb in "uita-te la wifi" (look at the wifi), which
+           must never wipe the credentials: it only counts when followed by the object
+           that is being forgotten. */
         bool eraseVerb   = strstr(lower, "sterge") || strstr(lower, "stergi") || strstr(lower, "sterg") ||
-                           strstr(lower, "reset")  || strstr(lower, "reseteaza") || strstr(lower, "uita");
+                           strstr(lower, "reset")  || strstr(lower, "reseteaza") ||
+                           strstr(lower, "uita wifi") || strstr(lower, "uita parola") ||
+                           strstr(lower, "uita datele") || strstr(lower, "uita reteaua") ||
+                           strstr(lower, "uita reteaua");
+        /* "nu sterge wifi", "nu vreau sa stergi wifi": a negated request is not a
+           request. This is the sentence a user says when they are AFRAID of losing
+           the credentials, so it must never erase them. */
+        bool negated     = strstr(lower, "nu sterge") || strstr(lower, "nu stergi") ||
+                           strstr(lower, "nu reset") || strstr(lower, "nu resetez") ||
+                           strstr(lower, "sa nu stergi") || strstr(lower, "nu vreau sa sterg") ||
+                           strstr(lower, "nu vreau sa reset") || strstr(lower, "fara sa sterg") ||
+                           strstr(lower, "nu uita ca nu");
         bool asksHow     = strstr(lower, "cum ") || strstr(lower, "unde ") || strstr(lower, "pot ") ||
                            strstr(lower, "poti ") || strstr(lower, "se poate") || strstr(lower, "trebuie") ||
                            strstr(lower, "de ce") || strstr(lower, "explica") || strstr(lower, "ce face") ||
                            strstr(lower, "ce se intampla") || strstr(lower, "ce este") ||
                            starts_with(lower, "ce ") || starts_with(lower, "care ") || starts_with(lower, "cum ");
-        if (wifiMention && eraseVerb && !asksHow) {
+        if (wifiMention && eraseVerb && !asksHow && !negated) {
             out->text = "Sterg datele WiFi si repornesc."; out->mood = 7;
             return INTENT_RESET_WIFI;
         }

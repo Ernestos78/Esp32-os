@@ -63,6 +63,16 @@ int main() {
   CHECK(mono, "dimming ramp is monotonic");
   CHECK(c.dim >= 0.0f && c.dim <= 1.0f, "dim stays in range");
 
+  // a touch wakes brightness but must still respect the user's ceiling
+  {
+    power_state_t t;
+    power_init(&t, 0);
+    power_set_ceiling(&t, 0.4f);
+    t.dim = 0.08f;
+    power_touch(&t, 1000);
+    CHECK(t.dim <= 0.41f, "touch does not jump above the brightness ceiling");
+  }
+
   // user ceiling caps both the target and the current level
   power_state_t d;
   power_init(&d, 0);

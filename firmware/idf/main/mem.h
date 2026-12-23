@@ -13,7 +13,6 @@
 #include <string.h>
 #include <new>
 #include <string>
-#include <new>
 #include "esp_heap_caps.h"
 
 namespace mem {
@@ -58,6 +57,13 @@ struct PsramAllocator {
   template <typename U> PsramAllocator(const PsramAllocator<U> &) noexcept {}
 
   T *allocate(size_t n) {
+    if (n > SIZE_MAX / sizeof(T)) {
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
+      throw std::bad_alloc();
+#else
+      abort();
+#endif
+    }
     void *p = alloc(n * sizeof(T));
     if (!p) {
 #if defined(__cpp_exceptions) || defined(__EXCEPTIONS)

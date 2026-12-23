@@ -35,6 +35,10 @@ int main() {
   for (int i = 0; i < 20000; i++) last = ads_dc_block(8000, &st);
   CHECK(std::abs(last) < 200, "dc blocker removes offset");
   CHECK(ads_dc_block(1234, nullptr) == 1234, "dc blocker tolerates NULL state");
+  int32_t extreme = INT32_MAX;
+  int32_t extremeOut = ads_dc_block(INT32_MIN, &extreme);   // must not overflow/UB
+  CHECK(extreme >= INT32_MIN, "dc blocker stays in range for extreme input");
+  CHECK(extremeOut < 0, "dc blocker output keeps the input sign at saturation");
 
   // EMA converges toward the input
   float e = 0.0f;
@@ -51,6 +55,7 @@ int main() {
   float g2 = 1.0f;
   for (int i = 0; i < 50; i++) g2 = ads_agc_gain(g2, 1.0f, 9000.0f, 0.25f, 0.02f, 4.0f);
   CHECK(g2 <= 4.0f, "agc honours max gain");
+  CHECK(ads_agc_gain(INFINITY, 500.0f, 9000.0f, 0.25f, 0.02f, 4.0f) <= 4.0f, "agc clamps infinite gain");
 
   // fade envelope
   CHECK(ads_fade(0, 25, 0) == 0.0f, "fade-in starts at 0");

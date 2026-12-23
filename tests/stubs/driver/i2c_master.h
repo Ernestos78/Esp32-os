@@ -18,7 +18,7 @@ esp_err_t i2c_master_bus_add_device(i2c_master_bus_handle_t, const i2c_device_co
 esp_err_t i2c_master_bus_rm_device(i2c_master_dev_handle_t);
 esp_err_t i2c_master_transmit(i2c_master_dev_handle_t, const uint8_t *data, size_t len, int timeout_ms);
 esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t, const uint8_t *w, size_t wl, uint8_t *r, size_t rl, int timeout_ms);
-bool i2c_master_probe(i2c_master_bus_handle_t, uint16_t addr, int timeout_ms);
+esp_err_t i2c_master_probe(i2c_master_bus_handle_t, uint16_t addr, int timeout_ms);
 #ifdef __cplusplus
 }
 #endif

@@ -16,7 +16,7 @@ static inline int32_t ads_soft_clip(int32_t v, int32_t lim) {
     if (lim <= 0) return 0;
     if (v > lim) v = lim;
     else if (v < -lim) v = -lim;
-    int32_t t = lim * 3 / 4;                 /* linear region                  */
+    int32_t t = (int32_t)((int64_t)lim * 3 / 4);   /* linear region            */
     int32_t a = (v < 0) ? -v : v;
     if (a <= t) return v;
     int32_t span = lim - t;
@@ -32,27 +32,40 @@ static inline int32_t ads_soft_clip(int32_t v, int32_t lim) {
 static inline int32_t ads_dc_block(int32_t v, int32_t *state) {
     if (!state) return v;
     int32_t est = *state >> 8;
-    *state += ((v - est) >> 4);                        /* 1/256 sample units */
-    return v - (*state >> 8);
+    int64_t next = (int64_t)*state + (((int64_t)v - est) >> 4);   /* 1/256 sample units */
+    if (next > INT32_MAX) next = INT32_MAX;
+    else if (next < INT32_MIN) next = INT32_MIN;
+    *state = (int32_t)next;
+    /* A saturated state plus a saturated sample must not wrap the result. */
+    int64_t y = (int64_t)v - (*state >> 8);
+    if (y > INT32_MAX) y = INT32_MAX;
+    else if (y < INT32_MIN) y = INT32_MIN;
+    return (int32_t)y;
 }
 
 /* Smoothed loudness for the MIC animation and the voice gate. */
 static inline float ads_ema(float prev, float x, float a) {
-    if (a <= 0.0f) return prev;
+    if (!(x == x)) return prev;               /* NaN sample: keep the old level */
+    if (!(prev == prev)) return x;
+    if (!(a > 0.0f)) return prev;             /* also catches NaN */
     if (a > 1.0f) a = 1.0f;
     return prev + (x - prev) * a;
 }
 
 /* Peak-following automatic gain: fast attack, slow release, 1x..max_gain. */
 static inline float ads_agc_gain(float gain, float peak, float target, float attack, float release, float max_gain) {
-    if (peak < 1.0f) peak = 1.0f;
+    if (!(gain >= 1.0f)) gain = 1.0f;         /* also catches NaN */
+    if (!(peak >= 1.0f)) peak = 1.0f;
+    if (!(target > 0.0f) || !(max_gain >= 1.0f)) return gain;
+    if (gain > max_gain) gain = max_gain;     /* also catches +inf */
     float want = target / peak;
     if (want > max_gain) want = max_gain;
     if (want < 1.0f) want = 1.0f;
     float a = (want < gain) ? attack : release;
-    if (a < 0.0f) a = 0.0f;
+    if (!(a > 0.0f)) a = 0.0f;
     if (a > 1.0f) a = 1.0f;
-    return gain + (want - gain) * a;
+    float next = gain + (want - gain) * a;
+    return (next == next) ? next : gain;
 }
 
 /* Click-free edge envelope: 0..1 ramp over `ms` (avoids the DC pop that the

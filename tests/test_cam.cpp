@@ -37,6 +37,7 @@ static int s_set_gainceiling(sensor_t *, gainceiling_t) { return 0; }
 esp_err_t esp_camera_init(const camera_config_t *cfg) {
   return (cfg && cfg->pixel_format == PIXFORMAT_JPEG) ? ESP_OK : ESP_FAIL;
 }
+esp_err_t esp_camera_deinit(void) { return ESP_OK; }
 sensor_t *esp_camera_sensor_get(void) { return &g_sensor; }
 camera_fb_t *esp_camera_fb_get(void) {
   g_fb_get_calls++;
@@ -89,9 +90,22 @@ static void init_sensor(uint16_t pid) {
 }
 
 int main() {
+  // ---- pin list validation (a bad NVS value must not configure the camera) ----
+  CHECK(!deskbot_cam_init("1,2,3"));
+  CHECK(!deskbot_cam_init("1,2,3,4,5,6,7,8,9,10,11,12,13,99"));
+  CHECK(!deskbot_cam_init("1,2,3,4,5,6,7,8,9,10,11,12,13,13"));
+  CHECK(!deskbot_cam_init("0,2,3,4,5,6,7,8,9,10,11,12,13,14"));   /* BOOT strap */
+  CHECK(!deskbot_cam_init("1,2,3,4,5,6,7,8,9,10,11,12,13,27"));   /* flash/PSRAM */
+  CHECK(!deskbot_cam_init("1,2,3,4,5,6,7,8,9,10,11,12,13,43"));   /* UART0 */
+  CHECK(!cam_ok());
+
   // ---- OV2640 (no 0x3008 power-down register) ----
   init_sensor(0x2642);
-  const char *pins = "4,-1,-1,5,6,7,8,9,10,11,12,13,16,15,14,17,18";
+  const char *pins = "4,-1,-1,5,6,7,8,9,10,11,12,13,16,15";
+  CHECK(!deskbot_cam_init("4,-1,-1,5,6,7,8,9,10,11,12,13,16,15,14"));  /* 15th pin */
+  CHECK(!deskbot_cam_init("4,-1,-1,5,6,7,8,9,10,11,12,13,16,15x"));
+  CHECK(!deskbot_cam_init("4,-1,-1,5,6,7,8,9,10,11,12,13,16,4294967297"));
+  CHECK(!deskbot_cam_init("4,-1,-1,5,6,7,8,9,10,11,12,13,16,15,"));
   CHECK(deskbot_cam_init(pins));
   CHECK(cam_ok());
 

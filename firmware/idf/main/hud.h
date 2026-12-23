@@ -51,6 +51,8 @@ inline void wifi(G &g, int x, int y, int bars, bool known) {
    1 bpp a filled 4x6 blob reads as a smudge, the outline reads as a microphone. */
 template <typename G>
 inline void mic(G &g, int x, int y, bool on, float level, bool listening) {
+  if (!(level >= 0.0f)) level = 0.0f;        /* also catches NaN */
+  else if (level > 1.0f) level = 1.0f;
   g.color(1);
   g.line(x + 1, y, x + 2, y);                // capsule top
   g.line(x + 1, y + 5, x + 2, y + 5);        // capsule bottom

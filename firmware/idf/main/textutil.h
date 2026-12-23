@@ -21,14 +21,20 @@ inline std::string ascii_fold(const std::string &t) {
     else if ((c == 0xC8 && d == 0x9B) || (c == 0xC5 && d == 0xA3)) r = 't';
     else if ((c == 0xC8 && d == 0x9A) || (c == 0xC5 && d == 0xA2)) r = 'T';
     size_t extra = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+    /* Never consume an ASCII byte as a continuation: a truncated/invalid
+       sequence used to swallow the character after it. */
+    for (size_t k = 1; k <= extra; k++) {
+      if (i + k >= t.size() || ((uint8_t)t[i + k] & 0xC0) != 0x80) { extra = k - 1; break; }
+    }
     if (r) o.push_back(r);
-    else if (c == 0xE2) o.push_back('-');
+    else if (c == 0xE2 && extra == 2) o.push_back('-');
     i += extra;
   }
   return o;
 }
 
 inline std::vector<std::string> wrap_lines(const std::string &raw, size_t cols = 21) {
+  if (cols == 0) cols = 1;
   std::string t = ascii_fold(raw);
   std::vector<std::string> out;
   std::string cur;
@@ -73,61 +79,112 @@ inline void trim_str(std::string &s) {
   while (!s.empty() && (unsigned char)s.back()  <= ' ') s.pop_back();
 }
 
-// Spoken duration -> seconds. "o ora si jumatate" = 5400 s (90 min), "jumate de ora" = 1800 s.
+// Spoken duration -> seconds. "o ora si jumatate" = 5400 s (90 min), "jumate de ora" = 1800 s,
+// "un ceas" = 3600 s, "o ora si 30 de minute" = 5400 s.
 // Returns 0 when nothing numeric/recognisable was said, -1 when longer than 24 h.
 inline int spoken_duration_sec(const std::string &n, int *outUnitSecs = nullptr, int *outValue = nullptr) {
   if (outUnitSecs) *outUnitSecs = 60;
   if (outValue)    *outValue = 0;
 
-  int unit = 60;
-  if (n.find("secund") != std::string::npos) unit = 1;
-  else if ((n.find(" ora") != std::string::npos || n.find(" ore") != std::string::npos) &&
-           n.find("minut") == std::string::npos) unit = 3600;
-
   bool half  = n.find("jumatate") != std::string::npos || n.find("jumate") != std::string::npos;
   bool quart = n.find("sfert") != std::string::npos;
 
-  int v = 0;
-  for (size_t i = 0; i < n.size(); i++) {
-    if (n[i] >= '0' && n[i] <= '9') {
-      while (i < n.size() && n[i] >= '0' && n[i] <= '9') v = v * 10 + (n[i++] - '0');
-      break;
+  std::vector<std::string> t;
+  for (size_t i = 0; i < n.size();) {
+    size_t j = n.find(' ', i);
+    if (j == std::string::npos) j = n.size();
+    if (j > i) t.push_back(n.substr(i, j - i));
+    i = j + 1;
+  }
+
+  auto num = [](const std::string &w) -> int {
+    if (w.empty() || w.size() > 16) return -1;
+    bool dig = true;
+    int v = 0;
+    for (char c : w) {
+      if (c < '0' || c > '9') { dig = false; break; }
+      int d = c - '0';
+      if (v > (INT32_MAX - d) / 10) return -1;   /* absurd number: not a duration */
+      v = v * 10 + d;
+    }
+    if (dig) return v;
+    static const struct { const char *w; int v; } W[] = {
+      {"unsprezece", 11}, {"doisprezece", 12}, {"treisprezece", 13}, {"paisprezece", 14},
+      {"patrusprezece", 14}, {"cincisprezece", 15}, {"saisprezece", 16}, {"saptesprezece", 17},
+      {"optsprezece", 18}, {"nouasprezece", 19},
+      {"douazeci", 20}, {"treizeci", 30}, {"patruzeci", 40}, {"cincizeci", 50},
+      {"saizeci", 60}, {"saptezeci", 70}, {"optzeci", 80}, {"nouazeci", 90},
+      {"unu", 1}, {"una", 1}, {"doi", 2}, {"doua", 2}, {"trei", 3}, {"patru", 4}, {"cinci", 5},
+      {"sase", 6}, {"sapte", 7}, {"opt", 8}, {"noua", 9}, {"zece", 10}, {"o", 1}, {"un", 1}};
+    for (const auto &e : W) if (w == e.w) return e.v;
+    return -1;
+  };
+  /* Parse a Romanian count ending at idx. "douazeci si cinci" is 25, not 5:
+     scanning backwards joins a tens word with the unit that follows it. */
+  auto count_before = [&](size_t idx, bool *found) -> int {
+    *found = false;
+    int total = 0;
+    int parts = 0;
+    for (int k = (int)idx - 1; k >= 0 && k >= (int)idx - 4; --k) {
+      const std::string &w = t[(size_t)k];
+      if (w == "sfert" || w == "jumatate" || w == "jumate") break;  /* fraction, not a count */
+      if (w == "de" || w == "si") continue;
+      int v = num(w);
+      if (v < 0) break;
+      if (parts == 0) { total = v; parts = 1; }
+      else if (v >= 20 && v % 10 == 0 && total > 0 && total < 10) { total += v; parts++; }
+      else break;
+    }
+    *found = parts > 0;
+    return total;
+  };
+  /* Forward version used for a bare number ("pune douazeci si cinci"). */
+  auto count_at = [&](size_t idx, int *out) -> bool {
+    int total = 0;
+    bool got = false;
+    for (size_t k = idx; k < t.size(); k++) {
+      if (t[k] == "de" || t[k] == "si") continue;
+      int v = num(t[k]);
+      if (v < 0) break;
+      if (!got) { total = v; got = true; }
+      else if (v >= 20 && v % 10 == 0 && total > 0 && total < 10) { total += v; }
+      else if (total >= 20 && total % 10 == 0 && total < 100 && v > 0 && v < 10) { total += v; }
+      else break;
+    }
+    if (out) *out = total;
+    return got;
+  };
+  auto is_hour = [](const std::string &w) { return w == "ora" || w == "ore" || w == "ceas" || w == "ceasuri"; };
+  auto is_min  = [](const std::string &w) { return w == "minut" || w == "minute"; };
+  auto is_sec  = [](const std::string &w) { return w == "secund" || w == "secunde" || w == "secunda"; };
+
+  int h = 0, m = 0, s = 0, bare = -1, lastUnit = 60;
+  bool anyCount = false;
+  for (size_t i = 0; i < t.size(); i++) {
+    bool f = false;
+    if (is_hour(t[i])) { int v = count_before(i, &f); if (f) { h = v; anyCount = true; } lastUnit = 3600; }
+    else if (is_min(t[i])) { int v = count_before(i, &f); if (f) { m = v; anyCount = true; } lastUnit = 60; }
+    else if (is_sec(t[i])) { int v = count_before(i, &f); if (f) { s = v; anyCount = true; } lastUnit = 1; }
+    else if (bare < 0 && t[i] != "o" && t[i] != "un") {
+      int v = 0;
+      if (count_at(i, &v)) bare = v;
     }
   }
-  if (v == 0) {
-    static const struct { const char *w; int v; bool fraction; } W[] = {
-      {" cincisprezece ", 15, false}, {" douazeci ", 20, false}, {" treizeci ", 30, false},
-      {" patruzeci ", 40, false}, {" cincizeci ", 50, false}, {" saizeci ", 60, false},
-      {" saisprezece ", 16, false}, {" saptesprezece ", 17, false}, {" optsprezece ", 18, false},
-      {" nouasprezece ", 19, false}, {" unu ", 1, false}, {" una ", 1, false},
-      {" zece ", 10, false}, {" noua ", 9, false}, {" opt ", 8, false}, {" sapte ", 7, false},
-      {" sase ", 6, false}, {" cinci ", 5, false}, {" patru ", 4, false}, {" trei ", 3, false},
-      {" doua ", 2, false}, {" doi ", 2, false}, {" un minut", 1, false},
-      /* fractions carry no count: "un sfert de ora" is 900 s, not 3600+900 */
-      {" un sfert", 0, true}, {" o jumatate", 0, true}, {" jumatate de", 0, true},
-      {" o ora", 1, false}, {" o secunda", 1, false}, {" un ceas", 1, false}};
-    std::string p = " " + n + " ";
-    for (unsigned i = 0; i < sizeof W / sizeof W[0]; i++) {
-      if (p.find(W[i].w) != std::string::npos) {
-        if (W[i].fraction) { v = 0; half = half || W[i].w[2] == 'j'; }
-        else v = W[i].v;
-        break;
-      }
+  if (!anyCount) {
+    if (bare < 0) {
+      if (!half && !quart) return 0;         /* "o ora"/"ora" alone or plain chatter */
+    } else {
+      m = bare;                              /* a bare number means minutes ("pune 5") */
     }
   }
 
-  int64_t total;
-  if (v <= 0) {
-    if (!half && !quart) return 0;
-    total = half ? unit / 2 : unit / 4;      // "jumate de ora" = 1800 s
-  } else {
-    total = (int64_t)v * unit;
-    if (half)  total += unit / 2;            // "o ora si jumatate" = 5400 s
-    if (quart) total += unit / 4;
-  }
-  if (total <= 0 || total > 24 * 3600) return -1;
-  if (outUnitSecs) *outUnitSecs = unit;
-  if (outValue)    *outValue = v;
+  int64_t total = (int64_t)h * 3600 + (int64_t)m * 60 + s;
+  if (half)  total += lastUnit / 2;          /* half of the last unit mentioned */
+  if (quart) total += lastUnit / 4;
+  if (total <= 0) return 0;
+  if (total > 24 * 3600) return -1;
+  if (outUnitSecs) *outUnitSecs = lastUnit;
+  if (outValue)    *outValue = h ? h : (m ? m : s);
   return (int)total;
 }
 

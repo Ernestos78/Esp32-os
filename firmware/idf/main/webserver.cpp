@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "webserver.h"
+#include "mem.h"
 #include "config.h"
 #include "ai.h"
 #include "net.h"
@@ -8,6 +9,7 @@
 #include "esp_system.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include <string>
 #include <map>
@@ -26,6 +28,7 @@
 #include "ota.h"
 #include "ota_auth.h"
 #include "webguard.h"
+#include "b64.h"
 #include "nvs.h"
 
 static const char *TAG = "web";
@@ -61,12 +64,18 @@ static std::string jsonEsc(const char *src) {
 }
 
 static std::string urlDec(const std::string &s) {
+  auto hexv = [](char c) -> int {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+  };
   std::string o;
   for (size_t i = 0; i < s.size(); i++) {
     if (s[i] == '+') o.push_back(' ');
-    else if (s[i] == '%' && i + 2 < s.size()) {
-      char hex[3] = {s[i + 1], s[i + 2], 0};
-      o.push_back((char)strtol(hex, nullptr, 16));
+    else if (s[i] == '%' && i + 2 < s.size() && hexv(s[i + 1]) >= 0 && hexv(s[i + 2]) >= 0) {
+      int v = (hexv(s[i + 1]) << 4) | hexv(s[i + 2]);
+      if (v != 0) o.push_back((char)v);   /* %00 must not truncate a stored string */
       i += 2;
     } else o.push_back(s[i]);
   }
@@ -87,15 +96,33 @@ static std::map<std::string, std::string> parseForm(const std::string &body) {
   return m;
 }
 
+/* Start of the value for `"key":`. The key may appear escaped inside a string
+   value ("spune \"text\": ..."), so only an unescaped occurrence followed by
+   a colon counts. */
+static size_t jsonValuePos(const std::string &body, const char *key) {
+  if (!key) return std::string::npos;
+  const std::string needle = std::string("\"") + key + "\"";
+  size_t from = 0;
+  for (;;) {
+    size_t pos = body.find(needle, from);
+    if (pos == std::string::npos) return std::string::npos;
+    size_t bs = 0, k = pos;
+    while (k > 0 && body[k - 1] == '\\') { bs++; k--; }
+    size_t q = pos + needle.size();
+    while (q < body.size() && (body[q] == ' ' || body[q] == '\t' || body[q] == '\r' || body[q] == '\n')) q++;
+    if ((bs & 1u) == 0 && q < body.size() && body[q] == ':') {
+      q++;
+      while (q < body.size() && (body[q] == ' ' || body[q] == '\t' || body[q] == '\r' || body[q] == '\n')) q++;
+      return q;
+    }
+    from = pos + 1;
+  }
+}
+
 static std::string jsonGetStr(const std::string &body, const char *key) {
-  std::string needle = std::string("\"") + key + "\"";
-  size_t pos = body.find(needle);
-  if (pos == std::string::npos) return "";
-  pos = body.find(':', pos + needle.size());
-  if (pos == std::string::npos) return "";
-  while (pos + 1 < body.size() && (body[pos + 1] == ' ' || body[pos + 1] == '\t')) pos++;
-  if (pos + 1 >= body.size() || body[pos + 1] != '"') return "";
-  pos += 2;
+  size_t pos = jsonValuePos(body, key);
+  if (pos == std::string::npos || pos >= body.size() || body[pos] != '"') return "";
+  pos++;
   std::string out;
   while (pos < body.size() && body[pos] != '"') {
     if (body[pos] == '\\' && pos + 1 < body.size()) {
@@ -121,6 +148,7 @@ static std::string readBody(httpd_req_t *r, size_t maxLen) {
     if (n <= 0) break;
     got += n;
   }
+  if ((size_t)got != (size_t)r->content_len) return "";   /* never parse a truncated body */
   body.resize(got);
   return body;
 }
@@ -135,17 +163,12 @@ static std::string getParam(const std::string &body, const char *key) {
 static bool getBoolParam(const std::string &body, const char *key, bool fallback) {
   std::string s = jsonGetStr(body, key);
   if (!s.empty()) return (s == "1" || s == "true" || s == "on");
-  std::string needle = std::string("\"") + key + "\"";
-  size_t pos = body.find(needle);
-  if (pos != std::string::npos) {
-    pos = body.find(':', pos + needle.size());
-    if (pos != std::string::npos) {
-      while (pos + 1 < body.size() && (body[pos + 1] == ' ' || body[pos + 1] == '\t' || body[pos + 1] == '\r' || body[pos + 1] == '\n')) pos++;
-      if (body.compare(pos + 1, 4, "true") == 0) return true;
-      if (body.compare(pos + 1, 5, "false") == 0) return false;
-      if (pos + 1 < body.size() && body[pos + 1] == '1') return true;
-      if (pos + 1 < body.size() && body[pos + 1] == '0') return false;
-    }
+  size_t pos = jsonValuePos(body, key);
+  if (pos != std::string::npos && pos < body.size()) {
+    if (body.compare(pos, 4, "true") == 0) return true;
+    if (body.compare(pos, 5, "false") == 0) return false;
+    if (body[pos] == '1') return true;
+    if (body[pos] == '0') return false;
   }
   auto f = parseForm(body);
   if (f.count(key)) return (f[key] == "1" || f[key] == "true" || f[key] == "on");
@@ -154,36 +177,24 @@ static bool getBoolParam(const std::string &body, const char *key, bool fallback
 
 static int getIntParam(const std::string &body, const char *key, int fallback) {
   std::string s = jsonGetStr(body, key);
-  if (!s.empty()) return atoi(s.c_str());
-  std::string needle = std::string("\"") + key + "\"";
-  size_t pos = body.find(needle);
-  if (pos != std::string::npos) {
-    pos = body.find(':', pos + needle.size());
-    if (pos != std::string::npos) {
-      while (pos + 1 < body.size() && (body[pos + 1] == ' ' || body[pos + 1] == '\t')) pos++;
-      if (pos + 1 < body.size() && (body[pos + 1] == '-' || (body[pos + 1] >= '0' && body[pos + 1] <= '9'))) {
-        return atoi(body.c_str() + pos + 1);
-      }
-    }
+  if (!s.empty()) return (int)strtol(s.c_str(), nullptr, 10);
+  size_t pos = jsonValuePos(body, key);
+  if (pos != std::string::npos && pos < body.size() &&
+      (body[pos] == '-' || (body[pos] >= '0' && body[pos] <= '9'))) {
+    return (int)strtol(body.c_str() + pos, nullptr, 10);
   }
   auto f = parseForm(body);
-  if (f.count(key) && !f[key].empty()) return atoi(f[key].c_str());
+  if (f.count(key) && !f[key].empty()) return (int)strtol(f[key].c_str(), nullptr, 10);
   return fallback;
 }
 
 static float getFloatParam(const std::string &body, const char *key, float fallback) {
   std::string s = jsonGetStr(body, key);
   if (!s.empty()) return strtof(s.c_str(), nullptr);
-  std::string needle = std::string("\"") + key + "\"";
-  size_t pos = body.find(needle);
-  if (pos != std::string::npos) {
-    pos = body.find(':', pos + needle.size());
-    if (pos != std::string::npos) {
-      while (pos + 1 < body.size() && (body[pos + 1] == ' ' || body[pos + 1] == '\t')) pos++;
-      if (pos + 1 < body.size() && (body[pos + 1] == '-' || body[pos + 1] == '.' || (body[pos + 1] >= '0' && body[pos + 1] <= '9'))) {
-        return strtof(body.c_str() + pos + 1, nullptr);
-      }
-    }
+  size_t pos = jsonValuePos(body, key);
+  if (pos != std::string::npos && pos < body.size() &&
+      (body[pos] == '-' || body[pos] == '.' || (body[pos] >= '0' && body[pos] <= '9'))) {
+    return strtof(body.c_str() + pos, nullptr);
   }
   auto f = parseForm(body);
   if (f.count(key) && !f[key].empty()) return strtof(f[key].c_str(), nullptr);
@@ -193,16 +204,10 @@ static float getFloatParam(const std::string &body, const char *key, float fallb
 static int64_t getInt64Param(const std::string &body, const char *key, int64_t fallback) {
   std::string s = jsonGetStr(body, key);
   if (!s.empty()) return strtoll(s.c_str(), nullptr, 10);
-  std::string needle = std::string("\"") + key + "\"";
-  size_t pos = body.find(needle);
-  if (pos != std::string::npos) {
-    pos = body.find(':', pos + needle.size());
-    if (pos != std::string::npos) {
-      while (pos + 1 < body.size() && (body[pos + 1] == ' ' || body[pos + 1] == '\t')) pos++;
-      if (pos + 1 < body.size() && (body[pos + 1] == '-' || (body[pos + 1] >= '0' && body[pos + 1] <= '9'))) {
-        return strtoll(body.c_str() + pos + 1, nullptr, 10);
-      }
-    }
+  size_t pos = jsonValuePos(body, key);
+  if (pos != std::string::npos && pos < body.size() &&
+      (body[pos] == '-' || (body[pos] >= '0' && body[pos] <= '9'))) {
+    return strtoll(body.c_str() + pos, nullptr, 10);
   }
   auto f = parseForm(body);
   if (f.count(key) && !f[key].empty()) return strtoll(f[key].c_str(), nullptr, 10);
@@ -1903,7 +1908,7 @@ add("info","Fără ieșire audio","Hardware-ul nu conține difuzor, DAC sau I2S 
 
 /* new: OTA + thermal diagnostics */
 add(s.ota_pending?"warn":"ok",s.ota_pending?"OTA pending verify":"OTA sănătos",
-s.ota_pending?"Firmware nou pending — rollback automat în 30 s dacă nu se confirmă.":"Rulează din slotul confirmat. Update-urile se scriu în slotul inactiv.","ota.cpp");
+s.ota_pending?"Firmware nou pending — rollback automat dacă nu se confirmă (max 4 min).":"Rulează din slotul confirmat. Update-urile se scriu în slotul inactiv.","ota.cpp");
 const ts2=s.cam_state||"ok";
 const socT2=(typeof s.soc_temp_c==="number")?s.soc_temp_c.toFixed(1)+" °C":"n/a";
 add(ts2==="critical"?"err":ts2==="limit"?"warn":"ok","Thermal "+ts2+" · SoC "+socT2,
@@ -2219,6 +2224,8 @@ static esp_err_t onConfigJson(httpd_req_t *r) {
   return ESP_OK;
 }
 
+static void loadWebPin();   /* defined with the auth trampoline below */
+
 static esp_err_t onSave(httpd_req_t *r) {
   std::string body = readBody(r, 8192);
   if (body.empty()) {
@@ -2229,27 +2236,67 @@ static esp_err_t onSave(httpd_req_t *r) {
   deskbot_cfg_t oldc;
   config_load(&oldc);
 
+  /* the form promises 8+ characters; accepting "a" here would leave the panel
+     effectively open, and a weak default would later make OTA refuse the very
+     password the user just set. "-" still means "remove the password". */
+  if (!f["webpin"].empty() && f["webpin"] != "-") {
+    std::string np = f["webpin"].substr(0, CFG_STR_MAX - 1);
+    if (np.size() < 8 || panel_pin_is_weak(np.c_str())) {
+      httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "parola prea slaba (minim 8 caractere, nu un cuvant comun)");
+      return ESP_FAIL;
+    }
+  }
+
   bool wifiChanged = (!f["ssid"].empty() && f["ssid"] != oldc.ssid) || !f["pass"].empty();
-  /* Batch NVS: o singură transacție pentru toate setările */
-  config_begin_batch();
+  /* Batch NVS: o singură transacție pentru toate setările.
+     Every value is capped to the size of the field it lands in: a longer
+     pasted value used to be stored (bloating NVS) and then silently dropped
+     to the default on the next boot. */
+  auto cap = [](const std::string &s, size_t n) { return s.size() > n ? s.substr(0, n) : s; };
+  const int WMAX = 2, CMAX = 2;
+  if (!config_begin_batch()) {
+    httpd_resp_set_status(r, "503 Service Unavailable");
+    httpd_resp_set_type(r, "text/plain");
+    httpd_resp_sendstr(r, "altă salvare NVS în curs; reîncearcă");
+    return ESP_OK;
+  }
   auto saveKeyBatch = [&](const char *k, const std::string &v) {
     if (v == "-") config_erase_key(k);
     else if (!v.empty()) config_set_str_batch(k, v.c_str());
   };
-  if (!f["ssid"].empty()) config_set_str_batch("ssid", f["ssid"].c_str());
-  if (!f["pass"].empty()) config_set_str_batch("pass", f["pass"].c_str());
-  saveKeyBatch("groqkey", f["groq"]);
-  saveKeyBatch("geminikey", f["gemini"]);
+  /* wc.sta.ssid/password are 32/64 bytes in esp_wifi: storing a longer SSID or
+     password only made the panel show a value the radio could never use. */
+  if (!f["ssid"].empty()) config_set_str_batch("ssid", cap(f["ssid"], 31).c_str());
+  if (!f["pass"].empty()) config_set_str_batch("pass", cap(f["pass"], 63).c_str());
+  saveKeyBatch("groqkey", cap(f["groq"], CFG_STR_MAX - 1));
+  saveKeyBatch("geminikey", cap(f["gemini"], CFG_STR_MAX - 1));
   if (f["webpin"] == "-") config_erase_key("webpin");
-  else if (!f["webpin"].empty()) config_set_str_batch("webpin", f["webpin"].c_str());
-  if (f.count("mac")) config_set_str_batch("mac", f["mac"].c_str());
-  if (f.count("wake")) config_set_int_batch("wake", atoi(f["wake"].c_str()));
-  if (f.count("cammode")) config_set_int_batch("cammode", atoi(f["cammode"].c_str()));
-  if (f.count("aiprov")) config_set_str_batch("aiprov", f["aiprov"].c_str());
-  if (f.count("aimodel")) config_set_str_batch("aimodel", f["aimodel"].c_str());
-  if (f.count("sh1106")) config_set_int_batch("sh1106", atoi(f["sh1106"].c_str()));
+  else if (!f["webpin"].empty()) {
+    /* The Basic-auth buffer and the OTA pin buffer are CFG_STR_MAX bytes; a
+       longer password used to be stored fine but then read back as "missing",
+       which silently left the panel OPEN. Cap it at the readable size. */
+    config_set_str_batch("webpin", cap(f["webpin"], CFG_STR_MAX - 1).c_str());
+  }
+  if (f.count("mac")) config_set_str_batch("mac", cap(f["mac"], sizeof(oldc.mac) - 1).c_str());
+  if (f.count("wake")) {
+    int w = atoi(f["wake"].c_str());
+    if (w < 0 || w > WMAX) w = 0;
+    config_set_int_batch("wake", w);
+  }
+  if (f.count("cammode")) {
+    int m = atoi(f["cammode"].c_str());
+    if (m < 0 || m > CMAX) m = 0;
+    config_set_int_batch("cammode", m);
+  }
+  if (f.count("aiprov")) {
+    std::string ap = cap(f["aiprov"], sizeof(oldc.ai_provider) - 1);
+    if (ap != "groq" && ap != "gemini") ap = "auto";
+    config_set_str_batch("aiprov", ap.c_str());
+  }
+  if (f.count("aimodel")) config_set_str_batch("aimodel", cap(f["aimodel"], sizeof(oldc.ai_model) - 1).c_str());
+  if (f.count("sh1106")) config_set_int_batch("sh1106", atoi(f["sh1106"].c_str()) ? 1 : 0);
   if (f.count("mirror")) {
-    int nm = atoi(f["mirror"].c_str());
+    int nm = atoi(f["mirror"].c_str()) ? 1 : 0;
     config_set_int_batch("mirror", nm);
     if (nm != oldc.mirror) {
       config_erase_key("cam_vf");
@@ -2258,12 +2305,22 @@ static esp_err_t onSave(httpd_req_t *r) {
   }
   const char *pinKeys[] = {"sda", "scl", "sck", "ws", "sd"};
   for (const char *k : pinKeys) {
-    if (!f[k].empty()) config_set_int_batch(k, atoi(f[k].c_str()));
+    if (f[k].empty()) continue;
+    int pv = 0;
+    if (config_parse_pin(f[k].c_str(), &pv) && config_pin_valid(pv))
+      config_set_int_batch(k, pv);   /* else keep the old pin */
   }
-  if (f.count("lowpins"))  config_set_str_batch("lowpins", f["lowpins"].c_str());
-  if (f.count("highpins")) config_set_str_batch("highpins", f["highpins"].c_str());
-  if (!f["campins"].empty()) config_set_str_batch("campins", f["campins"].c_str());
-  config_commit_batch();
+  if (f.count("lowpins"))  config_set_str_batch("lowpins", cap(f["lowpins"], CFG_PINS_MAX - 1).c_str());
+  if (f.count("highpins")) config_set_str_batch("highpins", cap(f["highpins"], CFG_PINS_MAX - 1).c_str());
+  if (!f["campins"].empty()) config_set_str_batch("campins", cap(f["campins"], CFG_PINS_MAX - 1).c_str());
+  if (!config_commit_batch()) {
+    ESP_LOGE("web", "NVS commit failed: settings not persisted");
+    httpd_resp_send_err(r, HTTPD_500_INTERNAL_SERVER_ERROR, "salvarea in NVS a esuat");
+    return ESP_FAIL;
+  }
+  /* Apply a new/removed panel password immediately: until now the old Basic
+     credentials stayed valid until the next reboot. */
+  loadWebPin();
 
   const std::string head =
     "<!doctype html><html lang=ro><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
@@ -2309,8 +2366,11 @@ static esp_err_t onStatus(httpd_req_t *r) {
   j += "\"pres_diff\":" + std::to_string(st.pres_diff) + ",";
   j += "\"pres_frames\":" + std::to_string(st.pres_frames) + ",";
   {
-    char pbuf[48];
-    snprintf(pbuf, sizeof(pbuf), "\"pres_x\":%.2f,\"pres_y\":%.2f,", (double)st.pres_x, (double)st.pres_y);
+    /* NaN/inf would produce invalid JSON ("pres_x":nan) and break the panel. */
+    float px = std::isfinite(st.pres_x) ? st.pres_x : 0.0f;
+    float py = std::isfinite(st.pres_y) ? st.pres_y : 0.0f;
+    char pbuf[64];
+    snprintf(pbuf, sizeof(pbuf), "\"pres_x\":%.2f,\"pres_y\":%.2f,", (double)px, (double)py);
     j += pbuf;
   }
   j += "\"sh1106\":" + std::string(st.sh1106 ? "true" : "false") + ",";
@@ -2480,7 +2540,7 @@ static esp_err_t onCam(httpd_req_t *r) {
   httpd_resp_set_type(r, "image/jpeg");
   httpd_resp_set_hdr(r, "Cache-Control", "no-store");
   esp_err_t res = httpd_resp_send(r, (const char *)jpg, len);
-  free(jpg);
+  mem::release(jpg);
   return res;
 }
 
@@ -2537,7 +2597,9 @@ static esp_err_t onModelPost(httpd_req_t *r) {
   std::string prov = getParam(body, "provider");
   std::string mod  = getParam(body, "model");
   std::string vis  = getParam(body, "vis_model");
-  if (prov.empty()) prov = "auto";
+  if (prov != "groq" && prov != "gemini") prov = "auto";
+  if (mod.size() > 63) mod.resize(63);
+  if (vis.size() > 63) vis.resize(63);
   if (gHooks.set_model) {
     gHooks.set_model(prov.c_str(), mod.c_str(), vis.c_str());
   } else {
@@ -2588,7 +2650,9 @@ static esp_err_t onTelemetry(httpd_req_t *r) {
 static esp_err_t onBrightness(httpd_req_t *r) {
   addCors(r);
   std::string body = readBody(r, 256);
-  int v = (int)getFloatParam(body, "value", -1.0f);
+  float fv = getFloatParam(body, "value", -1.0f);
+  int v = -1;
+  if (std::isfinite(fv) && fv >= 0.0f && fv <= 100.0f) v = (int)fv;
   if (v < 0 || v > 100) {
     httpd_resp_set_status(r, "400 Bad Request");
     httpd_resp_set_type(r, "application/json");
@@ -2612,6 +2676,11 @@ static esp_err_t onEyes(httpd_req_t *r) {
   ec.blink   = getFloatParam(body, "blink", 1.0f);
   ec.spark   = getBoolParam(body, "spark", true);
   ec.compact = getBoolParam(body, "compact", false);
+  if (!std::isfinite(ec.gx)) ec.gx = 0.0f;
+  if (!std::isfinite(ec.gy)) ec.gy = 0.0f;
+  if (!std::isfinite(ec.scale)) ec.scale = 1.0f;
+  if (!std::isfinite(ec.breath)) ec.breath = 1.0f;
+  if (!std::isfinite(ec.blink)) ec.blink = 1.0f;
   if (gHooks.set_eyes) gHooks.set_eyes(&ec);
   httpd_resp_set_type(r, "application/json");
   httpd_resp_sendstr(r, "{\"ok\":true}");
@@ -2649,8 +2718,14 @@ static esp_err_t thermal_handler(httpd_req_t *req) {
 /* Rejects state-changing requests that a browser sent from another origin
    (CSRF). The panel itself is same-origin, so its Origin always matches Host. */
 static bool crossSiteBlocked(httpd_req_t *req) {
+  char site[16] = {0};
+  esp_err_t se = httpd_req_get_hdr_value_str(req, "Sec-Fetch-Site", site, sizeof site);
+  if (se == ESP_ERR_HTTPD_RESULT_TRUNC) return true;   /* oversized/unknown: fail closed */
+  if (se == ESP_OK && strcmp(site, "cross-site") == 0) return true;
   char origin[128] = {0};
-  if (httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof origin) != ESP_OK) return false;
+  esp_err_t oe = httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof origin);
+  if (oe == ESP_ERR_HTTPD_RESULT_TRUNC) return true;   /* oversized Origin: never trust it */
+  if (oe != ESP_OK) return false;
   char host[128] = {0};
   httpd_req_get_hdr_value_str(req, "Host", host, sizeof host);
   return !origin_host_ok(origin, host);
@@ -2658,17 +2733,49 @@ static bool crossSiteBlocked(httpd_req_t *req) {
 
 static std::atomic<bool> s_ota_in_progress{false};
 
+/* Reads a whole NVS string, whatever its length. nvs_get_str() fails with
+   ESP_ERR_NVS_INVALID_LENGTH when the caller's buffer is too small; treating
+   that as "key missing" used to disable the panel password (open panel) and
+   block OTA at the same time for long values. */
+static bool read_nvs_str(const char *key, std::string &out) {
+  out.clear();
+  if (!key || !key[0]) return false;
+  nvs_handle_t h;
+  if (nvs_open("deskbot", NVS_READONLY, &h) != ESP_OK) return false;
+  size_t n = 0;
+  bool ok = false;
+  if (nvs_get_str(h, key, nullptr, &n) == ESP_OK && n > 1 && n <= 4096) {
+    std::string tmp(n, '\0');
+    size_t got = n;
+    if (nvs_get_str(h, key, &tmp[0], &got) == ESP_OK) {
+      tmp.resize(strlen(tmp.c_str()));
+      if (!tmp.empty()) { out.swap(tmp); ok = true; }
+    }
+  }
+  nvs_close(h);
+  return ok;
+}
+
+static bool nvs_str_present(const char *key) {
+  nvs_handle_t h;
+  if (!key || !key[0]) return false;
+  /* If NVS cannot even be opened we cannot prove the password is absent:
+     fail closed, otherwise a storage fault would silently unlock the panel. */
+  if (nvs_open("deskbot", NVS_READONLY, &h) != ESP_OK) return true;
+  size_t n = 0;
+  bool present = (nvs_get_str(h, key, nullptr, &n) == ESP_OK && n > 0);
+  nvs_close(h);
+  return present;
+}
+
 /* ---- OTA authorisation uses the real panel password (NVS "webpin") ---- */
 static bool load_panel_pin(char *out, size_t cap) {
   if (!out || cap < 2) return false;
   out[0] = '\0';
-  nvs_handle_t h;
-  size_t n = cap;
-  if (nvs_open("deskbot", NVS_READONLY, &h) != ESP_OK) return false;
-  bool ok = (nvs_get_str(h, "webpin", out, &n) == ESP_OK && out[0] != '\0');
-  nvs_close(h);
-  if (!ok) out[0] = '\0';
-  return ok;
+  std::string pin;
+  if (!read_nvs_str("webpin", pin) || pin.size() >= cap) return false;
+  snprintf(out, cap, "%s", pin.c_str());
+  return out[0] != '\0';
 }
 
 
@@ -2696,12 +2803,22 @@ static esp_err_t ota_handler(httpd_req_t *req) {
   size_t       received = 0;
   int64_t      otaDeadline = 0;
   int64_t      lastProgressAt = 0;
-  size_t       lastProgress = 0;
 
   if (crossSiteBlocked(req)) {
     err_msg  = "cross-origin upload refused";
     err_code = "403 Forbidden";
     goto cleanup;
+  }
+  {
+    /* OTA bypasses authTrampoline (it has its own token), so the DNS-rebinding
+       Host check must be repeated here. */
+    char host[128] = {0};
+    esp_err_t he = httpd_req_get_hdr_value_str(req, "Host", host, sizeof host);
+    if (he == ESP_ERR_HTTPD_RESULT_TRUNC || (he == ESP_OK && !host_allowed(host))) {
+      err_msg  = "host not allowed";
+      err_code = "403 Forbidden";
+      goto cleanup;
+    }
   }
   if (httpd_req_get_hdr_value_str(req, "X-OTA-Token", tok, sizeof(tok)) != ESP_OK || !tok[0]) {
     err_msg  = "missing token (X-OTA-Token = panel password)";
@@ -2735,23 +2852,28 @@ static esp_err_t ota_handler(httpd_req_t *req) {
     goto cleanup;
   }
   buf = (uint8_t *)heap_caps_malloc(CHUNK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (!buf) buf = (uint8_t *)malloc(CHUNK);      /* no/full PSRAM must not break OTA */
+  if (!buf) buf = (uint8_t *)heap_caps_malloc(CHUNK, MALLOC_CAP_8BIT);   /* no/full PSRAM must not break OTA */
   if (!buf) {
     err_msg = "no memory for OTA buffer";
     goto cleanup;
   }
   /* A client that stalls mid-upload used to keep this handler (and the OTA
      lock) busy forever: after 4 minutes without progress the slot is released. */
-  otaDeadline    = esp_timer_get_time() / 1000 + 240000;
+  otaDeadline    = esp_timer_get_time() / 1000 + 240000;   /* 4 min hard cap; the 20 s no-progress rule catches stalls */
   lastProgressAt = esp_timer_get_time() / 1000;
   while (received < clen) {
     vTaskDelay(1);
+    int64_t nowUs = esp_timer_get_time() / 1000;
+    if (nowUs > otaDeadline) {                     /* hard cap, even for a trickle */
+      err_msg  = "upload deadline exceeded";
+      err_code = "408 Request Timeout";
+      goto cleanup;
+    }
     size_t to_read = (clen - received) < CHUNK ? (clen - received) : CHUNK;
     int r = httpd_req_recv(req, (char *)buf, to_read);
     if (r == HTTPD_SOCK_ERR_TIMEOUT) {
-      int64_t nowUs = esp_timer_get_time() / 1000;
-      if (received != lastProgress) { lastProgress = received; lastProgressAt = nowUs; }
-      if (nowUs > otaDeadline || nowUs - lastProgressAt > 20000) {
+      int64_t stalledAt = esp_timer_get_time() / 1000;
+      if (stalledAt - lastProgressAt > 20000) {
         err_msg  = "upload stalled";
         err_code = "408 Request Timeout";
         goto cleanup;
@@ -2764,6 +2886,7 @@ static esp_err_t ota_handler(httpd_req_t *req) {
       goto cleanup;
     }
     received += (size_t)r;
+    lastProgressAt = esp_timer_get_time() / 1000;
   }
   if (received != clen) {
     err_msg = "incomplete upload";
@@ -2780,37 +2903,41 @@ static esp_err_t ota_handler(httpd_req_t *req) {
 cleanup:
   if (handle) ota_abort(handle);
   if (buf)    heap_caps_free(buf);
-  s_ota_in_progress.store(false);
   if (result == ESP_OK) {
+    /* Keep the OTA lock held until the reboot: releasing it in the 500 ms
+       window let a second upload overwrite the *running* slot (after
+       set_boot_partition, "next" is the current app). */
     httpd_resp_set_type(req, "application/json");
     httpd_resp_sendstr(req, "{\"ok\":true,\"rebooting\":true}");
     vTaskDelay(pdMS_TO_TICKS(500));
     esp_restart();
     return ESP_OK;
   }
+  s_ota_in_progress.store(false);
   return send_status(req, err_code, err_msg ? err_msg : "OTA failed");
 }
 
 // ---- optional panel password: HTTP Basic, user "deskbot", password = NVS key "webpin" (empty = open, like before) ----
 static std::string gWebAuthB64;
+static SemaphoreHandle_t s_authMux = NULL;   /* onSave reloads it while other requests authenticate */
 static std::string wpB64(const std::string &in) {
-  static const char T[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  std::string o; size_t i = 0;
-  for (; i + 2 < in.size(); i += 3) {
-    uint32_t v = ((uint8_t)in[i] << 16) | ((uint8_t)in[i + 1] << 8) | (uint8_t)in[i + 2];
-    o += T[v >> 18]; o += T[(v >> 12) & 63]; o += T[(v >> 6) & 63]; o += T[v & 63];
-  }
-  if (i + 1 == in.size()) { uint32_t v = (uint8_t)in[i] << 16; o += T[v >> 18]; o += T[(v >> 12) & 63]; o += "=="; }
-  else if (i + 2 == in.size()) { uint32_t v = ((uint8_t)in[i] << 16) | ((uint8_t)in[i + 1] << 8); o += T[v >> 18]; o += T[(v >> 12) & 63]; o += T[(v >> 6) & 63]; o += '='; }
-  return o;
+  return b64::encode<std::string>((const uint8_t *)in.data(), in.size());
 }
 static void loadWebPin() {
-  gWebAuthB64.clear();
-  nvs_handle_t h; char buf[64] = {0}; size_t n = sizeof buf;
-  if (nvs_open("deskbot", NVS_READONLY, &h) == ESP_OK) {
-    if (nvs_get_str(h, "webpin", buf, &n) == ESP_OK && buf[0]) gWebAuthB64 = wpB64(std::string("deskbot:") + buf);
-    nvs_close(h);
+  std::string next;
+  std::string pin;
+  if (read_nvs_str("webpin", pin)) {
+    next = wpB64(std::string("deskbot:") + pin);
+  } else if (nvs_str_present("webpin")) {
+    /* The key exists but cannot be read/validated (too long or corrupt).
+       Fail CLOSED: an empty expected value would silently unlock the panel. */
+    next = "!";
+    ESP_LOGE(TAG, "webpin unreadable; panel stays locked");
   }
+  if (!s_authMux) s_authMux = xSemaphoreCreateMutex();
+  if (s_authMux) xSemaphoreTake(s_authMux, portMAX_DELAY);
+  gWebAuthB64.swap(next);
+  if (s_authMux) xSemaphoreGive(s_authMux);
 }
 static esp_err_t authTrampoline(httpd_req_t *req) {
   /* every route, GET included: a rebound domain must not read photos or status */
@@ -2828,10 +2955,14 @@ static esp_err_t authTrampoline(httpd_req_t *req) {
     httpd_resp_sendstr(req, "Cerere din alta origine (CSRF) refuzata.");
     return ESP_OK;
   }
-  if (!gWebAuthB64.empty()) {
-    char hdr[200] = {0};
+  std::string expected;
+  if (s_authMux) xSemaphoreTake(s_authMux, portMAX_DELAY);
+  expected = gWebAuthB64;
+  if (s_authMux) xSemaphoreGive(s_authMux);
+  if (!expected.empty()) {
+    char hdr[512] = {0};
     bool ok = httpd_req_get_hdr_value_str(req, "Authorization", hdr, sizeof hdr) == ESP_OK &&
-              strncmp(hdr, "Basic ", 6) == 0 && secure_equals(hdr + 6, gWebAuthB64.c_str());
+              strncmp(hdr, "Basic ", 6) == 0 && secure_equals(hdr + 6, expected.c_str());
     if (!ok) {
       httpd_resp_set_status(req, "401 Unauthorized");
       httpd_resp_set_hdr(req, "WWW-Authenticate", "Basic realm=\"Deskbot\"");
@@ -2855,11 +2986,18 @@ static void reg(const char *uri, httpd_method_t method, esp_err_t (*handler)(htt
 
 bool webserver_start(const deskbot_web_hooks_t *hooks) {
   if (gSrv) return true;
+  if (!s_authMux) s_authMux = xSemaphoreCreateMutex();
   if (hooks) gHooks = *hooks;
+  /* Load the Basic credentials BEFORE the first request can be accepted:
+     starting httpd first left a short window with an empty "expected" hash,
+     which made the protected panel open until loadWebPin() ran. */
+  loadWebPin();
   httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
   hc.server_port = 80;
   hc.max_uri_handlers = 28;
-  hc.stack_size = 10240;
+  /* TLS for /api/models runs inside this task: 10 KB was too tight for the
+     mbedTLS handshake on top of the HTTP parser. */
+  hc.stack_size = 16384;
   hc.lru_purge_enable = true;
   hc.uri_match_fn = httpd_uri_match_wildcard;
   if (httpd_start(&gSrv, &hc) != ESP_OK) {
@@ -2867,7 +3005,6 @@ bool webserver_start(const deskbot_web_hooks_t *hooks) {
     gSrv = nullptr;
     return false;
   }
-  loadWebPin();
   reg("/", HTTP_GET, onRoot);
   reg("/config", HTTP_GET, onConfig);
   reg("/save", HTTP_POST, onSave);

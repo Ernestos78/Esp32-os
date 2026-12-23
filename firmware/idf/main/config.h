@@ -44,6 +44,17 @@ typedef struct {
 void config_load(deskbot_cfg_t *out);
 bool config_set_str(const char *key, const char *val);
 bool config_set_int(const char *key, int val);
+/* True for -1 (unused) and for GPIOs that are safe on this board; rejects
+   flash/PSRAM, USB, UART0 and strapping pins. Inline so the pure camera/audio
+   modules can validate pins without pulling in the NVS layer. */
+static inline bool config_pin_valid(int v) {
+  if (v == -1) return true;
+  if (v < 1 || v > 48) return false;
+  if (v == 19 || v == 20 || (v >= 26 && v <= 37) || v == 43 || v == 44 || v == 45 || v == 46) return false;
+  return true;
+}
+/* Strict decimal parser for form values: rejects "41x", empty and overflow. */
+bool config_parse_pin(const char *s, int *out);
 bool config_erase_key(const char *key);
 bool config_has_wifi(const deskbot_cfg_t *c);
 void config_drive_pins(const deskbot_cfg_t *c);

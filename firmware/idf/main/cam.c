@@ -1,4 +1,5 @@
 #include "cam.h"
+#include "config.h"
 #include "esp_camera.h"
 #include "img_converters.h"
 #include "esp_log.h"
@@ -15,9 +16,16 @@
 
 static const char *TAG = "cam";
 static const char *TAG_CAM = "cam";
+
+/* This file is C, so it cannot call mem::alloc(); keep the same policy here:
+   PSRAM first, internal RAM as the fallback. Free with heap_caps_free(). */
+static void *cam_alloc(size_t n) {
+  void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!p) p = heap_caps_malloc(n, MALLOC_CAP_8BIT);
+  return p;
+}
 static bool ok = false;
 static TaskHandle_t presHandle = NULL;
-static bool camMirror = false;
 static bool camVFlip = false;
 static bool camHMirror = false;
 static volatile int camMode = 0; // 0=Eco (duty-cycle standby), 1=Doar la poza (0C standby), 2=Continuu (10MHz)
@@ -41,8 +49,8 @@ static void sensor_sleep_locked(sensor_t *sn, bool sleep) {
     camSleeping = false;
     return;
   }
-  sn->set_reg(sn, 0x3008, 0x40, sleep ? 0x40 : 0x00);
-  camSleeping = sleep;
+  /* Only claim the new power state if the I2C write really landed. */
+  if (sn->set_reg(sn, 0x3008, 0x40, sleep ? 0x40 : 0x00) == 0) camSleeping = sleep;
 }
 
 void cam_sensor_standby(void) {
@@ -51,8 +59,8 @@ void cam_sensor_standby(void) {
     camSleeping = false;
     return;
   }
-  s->set_reg(s, 0x3008, 0xFF, 0x42);
-  camSleeping = true;
+  if (s->set_reg(s, 0x3008, 0xFF, 0x42) == 0) camSleeping = true;
+  else camSleeping = false;
 }
 
 typedef struct {
@@ -69,6 +77,7 @@ typedef struct {
 static presence_state_t g_presence;
 
 bool presence_update(const uint8_t *y_plane, int w, int h) {
+  if (!y_plane || w <= 0 || h <= 0) return false;
   uint8_t grid[12][16];
   for (int gy = 0; gy < 12; gy++) {
     int y0 = (gy * h) / 12, y1 = ((gy + 1) * h) / 12;
@@ -152,24 +161,52 @@ static void apply_sensor_tuning(sensor_t *sn) {
 
 void *cam_task_handle(void) { return (void *)presHandle; }
 
+/* -1 means "not wired"; 0/19/20/26..37/43..46 are boot, USB, flash/PSRAM,
+   UART and strapping pins on this board and must never drive a camera signal. */
+static bool cam_pin_ok(int v) {
+  return config_pin_valid(v);   /* one reserved-pin policy for every driver */
+}
+
 bool deskbot_cam_init(const char *pins) {
   if (!pins) return false;
-  char buf[96];
-  size_t plen = strlen(pins);
-  if (plen >= sizeof(buf)) plen = sizeof(buf) - 1;
-  memcpy(buf, pins, plen);
-  buf[plen] = '\0';
-
+  /* Exactly 14 numbers, no extra token and no garbage: atoi() used to accept
+     "4x" as 4 and silently ignore a 15th pin. */
+  if (strlen(pins) >= CFG_PINS_MAX) {
+    ESP_LOGW(TAG, "camera pins string too long");
+    return false;
+  }
   int p[14];
   int n = 0;
-  char *cur = buf;
-  while (cur && *cur && n < 14) {
-    char *comma = strchr(cur, ',');
-    if (comma) *comma = '\0';
-    p[n++] = atoi(cur);
-    cur = comma ? (comma + 1) : NULL;
+  bool valid = true;
+  const char *cur = pins;
+  for (;;) {
+    while (*cur == ' ' || *cur == '\t') cur++;
+    if (!*cur) break;
+    if (n >= 14) { ESP_LOGW(TAG, "camera pins: more than 14 numbers"); return false; }
+    char *end = NULL;
+    long v = strtol(cur, &end, 10);
+    if (end == cur) { ESP_LOGW(TAG, "camera pins: bad number near '%s'", cur); return false; }
+    if (v < -1 || v > 48 || !cam_pin_ok((int)v)) valid = false;
+    p[n++] = (int)v;
+    cur = end;
+    while (*cur == ' ' || *cur == '\t') cur++;
+    if (*cur == ',') {
+      cur++;
+      const char *tail = cur;
+      while (*tail == ' ' || *tail == '\t') tail++;
+      if (!*tail) { ESP_LOGW(TAG, "camera pins: trailing comma"); return false; }
+      continue;
+    }
+    if (*cur == '\0') break;
+    ESP_LOGW(TAG, "camera pins: unexpected character '%c'", *cur);
+    return false;
   }
-  if (n < 14) { ESP_LOGW(TAG, "camera pins need 14 numbers"); return false; }
+  if (n != 14) { ESP_LOGW(TAG, "camera pins need exactly 14 numbers"); return false; }
+  if (!valid) { ESP_LOGW(TAG, "camera pins invalid (allowed: -1 or safe GPIOs; 0/19/20/26-37/43/44 refused)"); return false; }
+  for (int i = 0; i < 14 && valid; i++)
+    for (int j = i + 1; j < 14; j++)
+      if (p[i] >= 0 && p[i] == p[j]) { ESP_LOGW(TAG, "camera pins contain a duplicate (%d)", p[i]); valid = false; break; }
+  if (!valid) return false;
 
   camera_config_t c;
   memset(&c, 0, sizeof(c));
@@ -210,6 +247,13 @@ bool deskbot_cam_init(const char *pins) {
     if (sn->set_framesize) sn->set_framesize(sn, FRAMESIZE_QQVGA);
   }
   camMtx = xSemaphoreCreateMutex();
+  if (!camMtx) {
+    /* ok=true with a NULL mutex would crash the presence task on its first
+       xSemaphoreTake(); report the camera as unavailable instead. */
+    ESP_LOGE(TAG, "nu pot aloca mutex-ul camerei");
+    esp_camera_deinit();
+    return false;
+  }
   ok = true;
   ESP_LOGI(TAG, "Camera OK (OV5640 10 MHz + software standby 0x3008)");
   return true;
@@ -230,19 +274,26 @@ bool cam_photo(uint8_t **jpg, size_t *len) {
       overlay_push(OVL_HIGH, 4000, "Camera oprita: SoC prea cald!", 7);
     return false;
   }
-  if (!thermal_cam_mark_active()) {
-    if (xSemaphoreTake(camMtx, pdMS_TO_TICKS(100)) == pdTRUE) {
-      cam_sensor_standby();
-      xSemaphoreGive(camMtx);
+  /* In continuous mode the whole run is accounted by thermal_cam_set_continuous;
+     taking another reference here would never be released (the sensor stays on). */
+  const bool photoContinuous = (camMode == 2);
+  bool photoMarked = false;
+  if (!photoContinuous) {
+    if (!thermal_cam_mark_active()) {
+      if (xSemaphoreTake(camMtx, pdMS_TO_TICKS(100)) == pdTRUE) {
+        cam_sensor_standby();
+        xSemaphoreGive(camMtx);
+      }
+      return false;
     }
-    return false;
+    photoMarked = true;
   }
 
   /* held across the warm-up: the presence task would otherwise re-enter standby
      between the wake-up and the frame grab (that was the "Poza a esuat" path) */
   if (xSemaphoreTake(camMtx, pdMS_TO_TICKS(3000)) != pdTRUE) {
     ESP_LOGW(TAG_CAM, "capture skipped: camera busy");
-    thermal_cam_mark_standby();
+    if (photoMarked) thermal_cam_mark_standby();
     return false;
   }
 
@@ -284,9 +335,8 @@ bool cam_photo(uint8_t **jpg, size_t *len) {
 
   bool got = false;
   if (fb) {
-    if (fb->format == PIXFORMAT_JPEG && fb->len > 0) {
-      *jpg = (uint8_t *)heap_caps_malloc(fb->len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-      if (!*jpg) *jpg = (uint8_t *)malloc(fb->len);
+    if (fb->format == PIXFORMAT_JPEG && fb->len > 0 && fb->buf) {
+      *jpg = (uint8_t *)cam_alloc(fb->len);
       if (*jpg) {
         memcpy(*jpg, fb->buf, fb->len);
         *len = fb->len;
@@ -305,9 +355,9 @@ bool cam_photo(uint8_t **jpg, size_t *len) {
     if (sn->set_quality) sn->set_quality(sn, 6);
     apply_sensor_flip(sn);
   }
+  if (photoMarked) thermal_cam_mark_standby();
   if (camMode != 2) {
     cam_sensor_standby();
-    thermal_cam_mark_standby();
   } else {
     for (int i = 0; i < 2; i++) {
       camera_fb_t *d = esp_camera_fb_get();
@@ -317,7 +367,7 @@ bool cam_photo(uint8_t **jpg, size_t *len) {
   xSemaphoreGive(camMtx);
 
   if (!got) {
-    free(*jpg);
+    heap_caps_free(*jpg);
     *jpg = NULL;
     *len = 0;
   }
@@ -328,16 +378,20 @@ static void presTask(void *arg) {
   (void)arg;
   static uint8_t prevGrid[16 * 12];
   bool hasPrev = false;
-  uint8_t *rgb = (uint8_t *)heap_caps_malloc(160 * 120 * 3, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (!rgb) rgb = (uint8_t *)malloc(160 * 120 * 3);
-  uint8_t *yPlane = (uint8_t *)heap_caps_malloc(160 * 120, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (!yPlane) yPlane = (uint8_t *)malloc(160 * 120);
-  if (!rgb || !yPlane) {
-    if (rgb) free(rgb);
-    if (yPlane) free(yPlane);
-    ESP_LOGE(TAG, "Nu pot aloca buffer RGB/Y pentru detectie prezenta");
-    vTaskDelete(NULL);
-    return;
+  uint8_t *rgb = NULL;
+  uint8_t *yPlane = NULL;
+  /* Never delete this task on a transient allocation failure: cam_task_handle()
+     would keep a dangling handle and the stack audit/telemetry would read freed
+     TCB memory. Retry until the buffers exist. */
+  while (!rgb || !yPlane) {
+    heap_caps_free(rgb);
+    heap_caps_free(yPlane);
+    rgb = (uint8_t *)cam_alloc(160 * 120 * 3);
+    yPlane = (uint8_t *)cam_alloc(160 * 120);
+    if (!rgb || !yPlane) {
+      ESP_LOGE(TAG, "nu pot aloca buffer RGB/Y pentru prezenta; reincerc");
+      vTaskDelay(pdMS_TO_TICKS(5000));
+    }
   }
   lastMoveUs = esp_timer_get_time();
   uint32_t frameCnt = 0;
@@ -345,6 +399,8 @@ static void presTask(void *arg) {
 
   for (;;) {
     int mode = camMode;
+    const bool continuous = (mode == 2);
+    bool markedActive = false;
     if (!ok || presPaused) {
       if (ok && presPaused && !camSleeping && camMtx && xSemaphoreTake(camMtx, pdMS_TO_TICKS(50)) == pdTRUE) {
         sensor_sleep_locked(esp_camera_sensor_get(), true);
@@ -389,22 +445,25 @@ static void presTask(void *arg) {
         cam_sensor_standby();
         xSemaphoreGive(camMtx);
       }
-      thermal_cam_mark_standby();
       vTaskDelay(pdMS_TO_TICKS(1000));
       continue;
     }
-    if (!thermal_cam_mark_active()) {
-      if (camMtx && xSemaphoreTake(camMtx, pdMS_TO_TICKS(80)) == pdTRUE) {
-        cam_sensor_standby();
-        xSemaphoreGive(camMtx);
+    if (!continuous) {
+      if (!thermal_cam_mark_active()) {
+        if (camMtx && xSemaphoreTake(camMtx, pdMS_TO_TICKS(80)) == pdTRUE) {
+          cam_sensor_standby();
+          xSemaphoreGive(camMtx);
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        continue;
       }
-      thermal_cam_mark_standby();
-      vTaskDelay(pdMS_TO_TICKS(1000));
-      continue;
+      markedActive = true;
     }
 
     if (xSemaphoreTake(camMtx, pdMS_TO_TICKS(80)) != pdTRUE) {
-      if (camMode != 2) thermal_cam_mark_standby();
+      /* This capture never started; release its thermal mark. The other
+         capture keeps its own reference, so the union is still counted. */
+      if (markedActive) thermal_cam_mark_standby();
       continue;
     }
     sensor_t *sn = esp_camera_sensor_get();
@@ -415,16 +474,18 @@ static void presTask(void *arg) {
       if (stale) esp_camera_fb_return(stale);
     }
     camera_fb_t *fb = esp_camera_fb_get();
-    bool validSize = (fb != NULL && fb->format == PIXFORMAT_JPEG && fb->width == 160 && fb->height == 120 && fb->len > 0);
+    bool validSize = (fb != NULL && fb->buf != NULL && fb->format == PIXFORMAT_JPEG &&
+                      fb->width == 160 && fb->height == 120 && fb->len > 0);
     bool dec = validSize && fmt2rgb888(fb->buf, fb->len, PIXFORMAT_JPEG, rgb);
     if (fb) esp_camera_fb_return(fb);
-    if (camMode != 2) {
-      cam_sensor_standby();
-      thermal_cam_mark_standby();
-    }
+    if (markedActive) thermal_cam_mark_standby();
+    if (camMode != 2) cam_sensor_standby();
     xSemaphoreGive(camMtx);
 
     if (!dec) {
+      taskENTER_CRITICAL(&presSpin);
+      pres.moving = false;
+      taskEXIT_CRITICAL(&presSpin);
       if (validSize && ++decFail % 20 == 1) {
         ESP_LOGW(TAG, "fmt2rgb888 esuat (%u)", (unsigned)decFail);
       }
@@ -468,8 +529,10 @@ static void presTask(void *arg) {
     pres.sleeping = camSleeping;
     if (realMove) {
       float nx = sumX / (float)diffCnt;
-      if (camMirror && !camHMirror) nx = -nx;
       float ny = sumY / (float)diffCnt;
+      /* Mirror the image-space gaze into the real world exactly once. */
+      if (camHMirror) nx = -nx;
+      if (camVFlip) ny = -ny;
       pres.x += (nx - pres.x) * 0.30f;
       pres.y += (ny - pres.y) * 0.30f;
       pres.moving = true;
@@ -493,7 +556,6 @@ static void presTask(void *arg) {
 void cam_set_flip(bool vflip, bool hmirror) {
   camVFlip = vflip;
   camHMirror = hmirror;
-  camMirror = hmirror;
   if (ok && camMtx && xSemaphoreTake(camMtx, pdMS_TO_TICKS(500)) == pdTRUE) {
     sensor_t *sn = esp_camera_sensor_get();
     bool wasSleep = camSleeping;
@@ -519,11 +581,13 @@ void cam_set_mode(int mode) {
       cam_sensor_standby();
       xSemaphoreGive(camMtx);
     }
-    thermal_cam_mark_standby();
   } else if (ok && camMtx && xSemaphoreTake(camMtx, pdMS_TO_TICKS(400)) == pdTRUE) {
     sensor_t *sn = esp_camera_sensor_get();
     if (mode == 2) {
-      if (camSleeping) sensor_sleep_locked(sn, false);
+      const char *why = NULL;
+      /* never wake a hot sensor just because the mode changed; the presence
+         task will park it again, but that still adds heat at the limit */
+      if (thermal_cam_allowed(&why) && camSleeping) sensor_sleep_locked(sn, false);
     } else {
       sensor_sleep_locked(sn, true);
     }
@@ -535,6 +599,8 @@ void cam_set_mode(int mode) {
   if (mode == 1) {
     pres.moving = false;
     pres.away = false;
+    pres.arrived = false;
+    wasAway = false;   /* mode 1 must not report a fake arrival when it resumes */
   }
   taskEXIT_CRITICAL(&presSpin);
   ESP_LOGI(TAG, "Camera mode -> %d (%s)", camMode,
@@ -546,10 +612,11 @@ int cam_get_mode(void) { return camMode; }
 void cam_pause_presence(bool paused) { presPaused = paused; }
 
 void cam_start_presence(bool mirror) {
-  camMirror = mirror;
-  if (ok) {
+  (void)mirror;   /* hardware flip flags (cam_set_flip) already describe the image */
+  if (ok && !presHandle) {
     if (xTaskCreatePinnedToCore(presTask, "cam", 8192, NULL, 1, &presHandle, 0) != pdPASS &&
         xTaskCreatePinnedToCore(presTask, "cam", 6144, NULL, 1, &presHandle, 0) != pdPASS) {
+      presHandle = NULL;
       ESP_LOGE(TAG, "nu pot porni task-ul de prezenta");
     }
   }
@@ -560,7 +627,14 @@ deskbot_presence_t cam_presence(void) {
   deskbot_presence_t p = pres;
   p.mode = camMode;
   p.sleeping = camSleeping;
-  pres.arrived = false;
   taskEXIT_CRITICAL(&presSpin);
   return p;
+}
+
+bool cam_take_arrival(void) {
+  taskENTER_CRITICAL(&presSpin);
+  bool arrived = pres.arrived;
+  pres.arrived = false;
+  taskEXIT_CRITICAL(&presSpin);
+  return arrived;
 }

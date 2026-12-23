@@ -23,6 +23,7 @@ esp_err_t i2c_master_write(i2c_cmd_handle_t, const uint8_t *, size_t, bool);
 esp_err_t i2c_master_cmd_begin(i2c_port_t, i2c_cmd_handle_t, uint32_t);
 esp_err_t i2c_param_config(i2c_port_t, const i2c_config_t *);
 esp_err_t i2c_driver_install(i2c_port_t, int mode, size_t rx, size_t tx, int flags);
+esp_err_t i2c_driver_delete(i2c_port_t);
 esp_err_t i2c_master_write_to_device(i2c_port_t, uint8_t addr, const uint8_t *buf, size_t len, uint32_t ticks);
 #ifdef __cplusplus
 }

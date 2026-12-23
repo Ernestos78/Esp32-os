@@ -26,6 +26,17 @@ static void test_durations() {
   CHECK(secs("jumate de ora") == 1800);
   CHECK(secs("10 minute si jumatate") == 630);
   CHECK(secs("un sfert de ora") == 900);
+  CHECK(secs("un ceas") == 3600);                   // "ceas" is an hour, not a minute
+  CHECK(secs("o ora si 30 de minute") == 5400);     // mixed hours+minutes
+  CHECK(secs("doua ore si 15 minute") == 8100);
+  CHECK(secs("o ora si un sfert") == 4500);
+  CHECK(secs("pune 5") == 300);                     // bare number still means minutes
+  CHECK(secs("pune timer la douazeci si cinci de minute") == 1500);
+  CHECK(secs("nouazeci de minute") == 5400);
+  CHECK(secs("saptezeci si cinci de secunde") == 75);
+  CHECK(secs("pune douazeci si cinci") == 1500);    // bare compound number
+  CHECK(secs("unsprezece minute") == 660);
+  CHECK(secs("999999999999999999999 minute") == 0); // no int overflow / UB
   CHECK(secs("porneste timerul") == 0);       // nothing numeric: not a duration
   CHECK(secs("pune timer 25 ore") == -1);     // over the 24 h cap
   CHECK(secs("ce faci") == 0);
@@ -40,6 +51,8 @@ static void test_wrap_cap() {
   CHECK(lines.size() <= 24);
   for (auto &ln : lines) CHECK(ln.size() <= 21);
   // a single long word is split, not dropped
+  auto z = wrap_lines("abc", 0);              // degenerate width must not loop forever
+  CHECK(!z.empty() && z[0].size() <= 1);
   auto w = wrap_lines(std::string(60, 'x'), 21);
   CHECK(!w.empty());
   CHECK(w[0].size() == 21);
@@ -47,6 +60,7 @@ static void test_wrap_cap() {
 
 static void test_text() {
   CHECK(ascii_fold("ăâîșț") == "aaist");
+  CHECK(ascii_fold("\xC3" "a") == "a");      // truncated UTF-8 must not swallow the next byte
   CHECK(norm_text("  Ce   Vezi?! ") == "ce vezi");
   std::vector<std::string> l = wrap_lines("unu doi trei patru cinci sase sapte opt noua zece unsprezece doisprezece", 21);
   CHECK(!l.empty());
@@ -77,7 +91,17 @@ static void test_intents() {
   CHECK(intent_classify("nu sterge wifi", &r) == INTENT_NONE);
   CHECK(intent_classify("nu vreau sa stergi wifi", &r) == INTENT_NONE);
   CHECK(intent_classify("sa nu stergi reteaua", &r) == INTENT_NONE);
+  CHECK(intent_classify("nu iti dau voie sa stergi wifi", &r) == INTENT_NONE);
   CHECK(intent_classify("fara sa stergi wifi", &r) == INTENT_NONE);
+  // a long sentence must be classified with its tail too (no 256-byte cut)
+  {
+    std::string longNo(300, 'a');
+    longNo += " nu sterge wifi";
+    CHECK(intent_classify(longNo.c_str(), &r) == INTENT_NONE);
+    std::string longYes(300, 'a');
+    longYes += " sterge wifi";
+    CHECK(intent_classify(longYes.c_str(), &r) == INTENT_RESET_WIFI);
+  }
   // temperature: weather goes to the AI, the SoC reading only when asked about the chip
   CHECK(intent_classify("ce temperatura e afara", &r) == INTENT_NONE);
   CHECK(intent_classify("cat e temperatura la meteo", &r) == INTENT_NONE);
@@ -104,6 +128,9 @@ static void test_ota_auth() {
   CHECK(panel_pin_is_weak("schimba-ma"));
   CHECK(panel_pin_is_weak("1234567"));         // 7 chars
   CHECK(panel_pin_is_weak("deskbot"));
+  CHECK(panel_pin_is_weak("password1"));      // common word + digit
+  CHECK(panel_pin_is_weak("aaaaaaaa"));       // one repeated character
+  CHECK(panel_pin_is_weak("parola-mea-buna")); // common word inside
   CHECK(!panel_pin_is_weak("AltfelDeParola1"));
 }
 

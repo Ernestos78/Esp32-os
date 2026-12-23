@@ -32,6 +32,13 @@ static int wnChunk = 0;
 #endif
 
 bool audio_init(int sck, int ws, int sd) {
+  if (rx) return true;                       /* idempotent: keep the working channel */
+  if (sck < 0 || ws < 0 || sd < 0 || !config_pin_valid(sck) ||
+      !config_pin_valid(ws) || !config_pin_valid(sd) ||
+      sck == ws || sck == sd || ws == sd) {
+    ESP_LOGW(TAG, "invalid I2S pins (SCK=%d WS=%d SD=%d)", sck, ws, sd);
+    return false;
+  }
   i2s_chan_config_t ccfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
   ccfg.dma_desc_num = 8;
   ccfg.dma_frame_num = 512;
@@ -60,9 +67,9 @@ bool audio_init(int sck, int ws, int sd) {
 }
 
 float audio_read(int16_t *out, int n) {
-  if (!rx || n <= 0) { vTaskDelay(pdMS_TO_TICKS(10)); return -1.0f; }
+  if (!rx || !out || n <= 0) { vTaskDelay(pdMS_TO_TICKS(10)); return -1.0f; }
   int done = 0;
-  long sum = 0;
+  int64_t sum = 0;
   while (done < n) {
     int want = n - done;
     if (want > 512) want = 512;
@@ -71,6 +78,7 @@ float audio_read(int16_t *out, int n) {
     if (e != ESP_OK || got == 0) { vTaskDelay(pdMS_TO_TICKS(5)); return -1.0f; }
     int cnt = (int)(got / 4);
     if (cnt > want) cnt = want;           /* never run past the caller's buffer */
+    if (cnt <= 0) return -1.0f;           /* partial sample: never spin forever */
 
     /* one AGC update per block: keep the voice near -12 dBFS so STT hears the
        same level whether the user whispers or leans into the board */
@@ -93,7 +101,9 @@ float audio_read(int16_t *out, int n) {
     }
     done += cnt;
   }
-  return (float)sum / n;
+  float lvl = (float)sum / n;
+  gLastLvl = lvl;
+  return lvl;
 }
 
 void audio_reset(void) {
@@ -134,6 +144,14 @@ bool wake_init(void) {
     return false;
   }
   wnChunk = wn->get_samp_chunksize(wnData);
+  if (wnChunk <= 0 || wnChunk > 4096) {
+    ESP_LOGW(TAG, "WakeNet chunk invalid (%d)", wnChunk);
+    if (wn->destroy) wn->destroy(wnData);
+    wnData = NULL;
+    wn = NULL;
+    wnChunk = 0;
+    return false;
+  }
   ESP_LOGI(TAG, "WakeNet gata: %s (chunk=%d samples)", name, wnChunk);
   return true;
 #endif

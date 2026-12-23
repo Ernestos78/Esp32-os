@@ -2,8 +2,6 @@
 #include "thermal.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "driver/temperature_sensor.h"
 #include "esp_log.h"
@@ -18,12 +16,22 @@ static thermal_state_t s_state = THERMAL_OK;
 static float s_last_c = NAN;   /* NAN = no reading yet, never pretend "cool" */
 
 static const int WINDOW_S = 60;
-static uint8_t s_active_hist[60];
+/* Milliseconds the camera was actually active in each 1 s sample slot.
+   A boolean "was active at the sample instant" missed short captures, so a
+   panel refreshing photos could stay below the thermal budget indefinitely. */
+static uint16_t s_active_ms_hist[60];
 static int s_hist_idx = 0;
+static int64_t s_last_sample_ms = 0;
+static uint32_t s_active_pending_ms = 0;
+static int64_t s_active_since_ms = 0;
 
-static bool     s_cam_active = false;
+/* Number of captures currently marked active. A bool undercounted when a
+   photo and the presence task overlapped: one capture's mark_standby ended the
+   interval while the other was still using the sensor. */
+static uint16_t s_active_count = 0;
 static bool     s_continuous = false;
 static int64_t  s_continuous_since_ms = 0;
+static int64_t  s_cont_cooldown_until_ms = 0;
 static int64_t  s_throttle_until_ms = 0;
 
 static const uint32_t DUTY_BUDGET_OK_MS    = 12000;
@@ -78,13 +86,26 @@ static void sample_task(void *arg) {
         ns = state_from_celsius(s_last_c);
         s_state = ns;
         if (ns != old && ns != THERMAL_OK) {
-            /* hot: cancel continuous camera mode at once, the camera task polls
-               thermal_cam_allowed() and parks the sensor on its next cycle */
-            s_continuous = false;
+            /* hot: park the camera at once. Keep s_continuous in sync with the
+               user's camera mode; clearing it left mode 2 running unaccounted
+               after the cooldown (it never re-armed continuous accounting). */
+            if (s_continuous) s_continuous_since_ms = now_ms();
+            s_cont_cooldown_until_ms = 0;
             s_throttle_until_ms = now_ms() +
                 (ns == THERMAL_CRITICAL ? THROTTLE_CRITICAL_MS : THROTTLE_LIMIT_MS);
         }
-        s_active_hist[s_hist_idx] = (s_cam_active && !s_continuous) ? 1 : 0;
+        int64_t sampleNow = now_ms();
+        uint32_t activeMs = 0;
+        if (s_active_count) {
+            int64_t since = s_active_since_ms > s_last_sample_ms ? s_active_since_ms : s_last_sample_ms;
+            if (sampleNow > since) activeMs += (uint32_t)(sampleNow - since);
+            s_active_since_ms = sampleNow;
+        }
+        activeMs += s_active_pending_ms;
+        s_active_pending_ms = 0;
+        if (activeMs > 60000U) activeMs = 60000U;
+        s_active_ms_hist[s_hist_idx] = (uint16_t)activeMs;
+        s_last_sample_ms = sampleNow;
         s_hist_idx = (s_hist_idx + 1) % WINDOW_S;
         xSemaphoreGive(s_mux);
 
@@ -97,13 +118,26 @@ static void sample_task(void *arg) {
 }
 
 static TaskHandle_t s_task = NULL;
+/* Without the sampler the duty window never advances, so the guard would allow
+   unlimited captures. Stay fail-safe (camera refused) if the task is missing. */
+static bool s_sampler_ok = false;
 
 void *thermal_task_handle(void) { return (void *)s_task; }
 
 void thermal_init(void) {
     if (!s_mux) s_mux = xSemaphoreCreateMutex();
-    memset(s_active_hist, 0, sizeof(s_active_hist));
+    if (!s_mux) {
+        /* Without the mutex the sampler would dereference NULL on its first
+           take(); leaving the module uninitialised is fail-safe: the camera
+           guard refuses captures instead of rebooting. */
+        ESP_LOGE(TAG, "fara mutex: protectia termica dezactivata (camera blocata)");
+        return;
+    }
+    memset(s_active_ms_hist, 0, sizeof(s_active_ms_hist));
     s_hist_idx = 0;
+    s_last_sample_ms = now_ms();
+    s_active_pending_ms = 0;
+    s_active_since_ms = 0;
     s_last_c = NAN;
     s_state = THERMAL_OK;
 
@@ -120,8 +154,9 @@ void thermal_init(void) {
             s_sensor = NULL;
         }
     }
-    if (xTaskCreatePinnedToCore(sample_task, "thermal", 3072, NULL, 3, &s_task, 1) != pdPASS) {
-        ESP_LOGE(TAG, "thermal sample task could not be created");
+    s_sampler_ok = xTaskCreatePinnedToCore(sample_task, "thermal", 3072, NULL, 3, &s_task, 1) == pdPASS;
+    if (!s_sampler_ok) {
+        ESP_LOGE(TAG, "thermal sample task could not be created; camera guard stays closed");
     }
     if (s_sensor) ESP_LOGI(TAG, "SoC sensor on (warn %.0f / limit %.0f / critical %.0f C)",
                            (double)TEMP_WARN_C, (double)TEMP_LIMIT_C, (double)TEMP_CRITICAL_C);
@@ -160,58 +195,72 @@ void thermal_cam_set_continuous(bool on) {
     xSemaphoreTake(s_mux, portMAX_DELAY);
     if (on != s_continuous) {
         s_continuous = on;
-        memset(s_active_hist, 0, sizeof(s_active_hist));
+        memset(s_active_ms_hist, 0, sizeof(s_active_ms_hist));
         s_hist_idx = 0;
-        if (on) s_continuous_since_ms = now_ms();
+        s_active_pending_ms = 0;
+        if (s_active_count) s_active_since_ms = now_ms();  /* keep the ongoing capture counted */
+        if (on) {
+            s_continuous_since_ms = now_ms();
+            s_cont_cooldown_until_ms = 0;
+        } else {
+            s_cont_cooldown_until_ms = 0;
+        }
         ESP_LOGI(TAG, "continuous mode %s", on ? "ON" : "OFF");
     }
     xSemaphoreGive(s_mux);
 }
 
 bool thermal_cam_allowed(const char **reason) {
-    if (!s_mux) { if (reason) *reason = "thermal_uninit"; return false; }
+    if (!s_mux || !s_sampler_ok) { if (reason) *reason = "thermal_uninit"; return false; }
     xSemaphoreTake(s_mux, portMAX_DELAY);
+    bool allowed = false;
+    const char *why = "ok";
     thermal_state_t st = s_state;
-    bool     cont            = s_continuous;
-    int64_t  cont_since      = s_continuous_since_ms;
-    int64_t  throttle_until  = s_throttle_until_ms;
-    uint32_t used_s = 0;
-    for (int i = 0; i < WINDOW_S; i++) used_s += s_active_hist[i];
-    xSemaphoreGive(s_mux);
+    int64_t now = now_ms();
 
-    if (st == THERMAL_CRITICAL) { if (reason) *reason = "soc_critical"; return false; }
-    if (st == THERMAL_LIMIT)    { if (reason) *reason = "soc_limit";    return false; }
-
-    if (throttle_until != 0 && now_ms() < throttle_until) {
-        if (reason) *reason = "post_throttle_cooldown";
-        return false;
-    }
-
-    if (cont) {
-        uint32_t cap = (st == THERMAL_WARN) ? (2U * 60U * 1000U) : CONTINUOUS_MAX_MS;
-        if (now_ms() - cont_since >= (int64_t)cap) {
-            if (reason) *reason = "continuous_max";
-            return false;
+    if (st == THERMAL_CRITICAL) {
+        why = "soc_critical";
+    } else if (st == THERMAL_LIMIT) {
+        why = "soc_limit";
+    } else if (s_throttle_until_ms != 0 && now < s_throttle_until_ms) {
+        why = "post_throttle_cooldown";
+    } else if (s_continuous) {
+        if (s_cont_cooldown_until_ms != 0 && now < s_cont_cooldown_until_ms) {
+            why = "continuous_cooldown";
+        } else {
+            uint32_t cap = (st == THERMAL_WARN) ? (2U * 60U * 1000U) : CONTINUOUS_MAX_MS;
+            if (now - s_continuous_since_ms >= (int64_t)cap) {
+                /* One uninterrupted 5 min run is the cap; cool down, then a new
+                   budget window starts instead of leaving the mode dead forever. */
+                s_continuous_since_ms = now + THROTTLE_LIMIT_MS;
+                s_cont_cooldown_until_ms = now + THROTTLE_LIMIT_MS;
+                s_throttle_until_ms = now + THROTTLE_LIMIT_MS;
+                why = "continuous_max";
+            } else {
+                allowed = true;
+            }
         }
-        if (reason) *reason = "ok";
-        return true;
+    } else {
+        uint32_t used_ms = s_active_pending_ms;
+        for (int i = 0; i < WINDOW_S; i++) used_ms += s_active_ms_hist[i];
+        if (s_active_count && s_active_since_ms && now > s_active_since_ms)
+            used_ms += (uint32_t)(now - s_active_since_ms);
+        uint32_t budget = (st == THERMAL_WARN) ? DUTY_BUDGET_WARN_MS : DUTY_BUDGET_OK_MS;
+        if (used_ms >= budget) why = "duty_budget";
+        else allowed = true;
     }
-
-    uint32_t budget = (st == THERMAL_WARN) ? DUTY_BUDGET_WARN_MS : DUTY_BUDGET_OK_MS;
-    if (used_s * 1000U >= budget) {
-        if (reason) *reason = "duty_budget";
-        return false;
-    }
-    if (reason) *reason = "ok";
-    return true;
+    xSemaphoreGive(s_mux);
+    if (reason) *reason = why;
+    return allowed;
 }
 
 bool thermal_cam_mark_active(void) {
-    if (!s_mux) return false;
+    if (!s_mux || !s_sampler_ok) return false;
     xSemaphoreTake(s_mux, portMAX_DELAY);
     bool hot = (s_state == THERMAL_LIMIT || s_state == THERMAL_CRITICAL);
     if (!hot) {
-        s_cam_active = true;
+        if (s_active_count == 0) s_active_since_ms = now_ms();
+        if (s_active_count < UINT16_MAX) s_active_count++;
     } else {
         int64_t cooldown = (s_state == THERMAL_CRITICAL)
             ? THROTTLE_CRITICAL_MS
@@ -225,7 +274,17 @@ bool thermal_cam_mark_active(void) {
 void thermal_cam_mark_standby(void) {
     if (!s_mux) return;
     xSemaphoreTake(s_mux, portMAX_DELAY);
-    s_cam_active = false;
+    if (s_active_count) {
+        if (--s_active_count == 0 && s_active_since_ms) {
+            int64_t now = now_ms();
+            if (now > s_active_since_ms) {
+                uint32_t add = (uint32_t)(now - s_active_since_ms);
+                uint32_t sum = s_active_pending_ms + add;
+                s_active_pending_ms = sum < s_active_pending_ms ? 60000U : (sum > 60000U ? 60000U : sum);
+            }
+            s_active_since_ms = 0;
+        }
+    }
     if (s_state == THERMAL_LIMIT) {
         s_throttle_until_ms = now_ms() + THROTTLE_LIMIT_MS;
     } else if (s_state == THERMAL_CRITICAL) {
@@ -239,14 +298,22 @@ uint32_t thermal_cam_active_ms_recent(void) {
     xSemaphoreTake(s_mux, portMAX_DELAY);
     uint32_t result;
     if (s_continuous) {
-        int64_t run = now_ms() - s_continuous_since_ms;
-        if (run < 0) run = 0;
+        int64_t now = now_ms();
+        int64_t start = s_continuous_since_ms;
+        /* Time spent parked for heat is not camera activity. */
+        if (s_throttle_until_ms > start) start = s_throttle_until_ms;
+        if (s_cont_cooldown_until_ms > start) start = s_cont_cooldown_until_ms;
+        int64_t run = now > start ? now - start : 0;
         if (run > 60000) run = 60000;
         result = (uint32_t)run;
     } else {
-        uint32_t sum = 0;
-        for (int i = 0; i < WINDOW_S; i++) sum += s_active_hist[i];
-        result = sum * 1000U;
+        uint32_t sum = s_active_pending_ms;
+        for (int i = 0; i < WINDOW_S; i++) sum += s_active_ms_hist[i];
+        if (s_active_count && s_active_since_ms) {
+            int64_t now = now_ms();
+            if (now > s_active_since_ms) sum += (uint32_t)(now - s_active_since_ms);
+        }
+        result = sum > 60000U ? 60000U : sum;
     }
     xSemaphoreGive(s_mux);
     return result;

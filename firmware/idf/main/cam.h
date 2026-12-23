@@ -31,6 +31,9 @@ void cam_get_flip(bool *vflip, bool *hmirror);
 void cam_set_mode(int mode);
 int cam_get_mode(void);
 deskbot_presence_t cam_presence(void);
+/* One-shot: only the UI loop consumes "somebody arrived". Reading the status
+   from the web server used to clear it first, so a greeting could be lost. */
+bool cam_take_arrival(void);
 void cam_sensor_standby(void);
 
 #ifdef __cplusplus

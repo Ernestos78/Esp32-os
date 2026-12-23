@@ -10,6 +10,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -59,35 +60,58 @@ static inline int telemetry_json(const telemetry_t *t, char *out, size_t cap) {
     if (!out || cap == 0) return 0;
     out[0] = '\0';
     if (!t) return 0;
+    /* Build the complete object first: a caller with a short buffer must get
+       valid JSON (or "{}"), never a half-written object. The full payload is
+       well under 1 KB even with maximum-length numbers. */
+    char full[1024];
     size_t len = 0;
-    telemetry_append(out, cap, &len, "{\"uptime_s\":%lu", (unsigned long)t->uptime_s);
-    telemetry_append(out, cap, &len, ",\"dram_free\":%lu", (unsigned long)t->dram_free);
-    telemetry_append(out, cap, &len, ",\"dram_largest\":%lu", (unsigned long)t->dram_largest);
-    telemetry_append(out, cap, &len, ",\"dram_min\":%lu", (unsigned long)t->dram_min);
-    telemetry_append(out, cap, &len, ",\"psram_free\":%lu", (unsigned long)t->psram_free);
-    telemetry_append(out, cap, &len, ",\"psram_largest\":%lu", (unsigned long)t->psram_largest);
-    telemetry_append(out, cap, &len, ",\"psram_total\":%lu", (unsigned long)t->psram_total);
-    telemetry_append(out, cap, &len, ",\"rssi\":%d", t->rssi);
-    telemetry_append(out, cap, &len, ",\"thermal\":%d", t->thermal_state);
-    if (t->has_soc) telemetry_append(out, cap, &len, ",\"soc_c\":%.1f", (double)t->soc_c);
-    else            telemetry_append(out, cap, &len, ",\"soc_c\":null");
-    telemetry_append(out, cap, &len, ",\"fps\":%lu", (unsigned long)t->fps);
-    telemetry_append(out, cap, &len, ",\"frames\":%lu", (unsigned long)t->frames);
-    telemetry_append(out, cap, &len, ",\"frames_skipped\":%lu", (unsigned long)t->frames_skipped);
-    telemetry_append(out, cap, &len, ",\"stack_ui\":%lu", (unsigned long)t->stack_ui);
-    telemetry_append(out, cap, &len, ",\"stack_mic\":%lu", (unsigned long)t->stack_mic);
-    telemetry_append(out, cap, &len, ",\"stack_ask\":%lu", (unsigned long)t->stack_ask);
-    telemetry_append(out, cap, &len, ",\"stack_cam\":%lu", (unsigned long)t->stack_cam);
-    telemetry_append(out, cap, &len, ",\"stack_thermal\":%lu", (unsigned long)t->stack_thermal);
-    telemetry_append(out, cap, &len, ",\"cam_mode\":%u", (unsigned)t->cam_mode);
-    telemetry_append(out, cap, &len, ",\"behavior\":%u", (unsigned)t->behavior);
-    if (t->timer_left_s >= 0) telemetry_append(out, cap, &len, ",\"timer_left_s\":%ld", (long)t->timer_left_s);
-    else                      telemetry_append(out, cap, &len, ",\"timer_left_s\":null");
-    telemetry_append(out, cap, &len, ",\"brightness\":%u", (unsigned)t->brightness);
-    telemetry_append(out, cap, &len, ",\"oled_pages\":%lu}", (unsigned long)t->oled_pages);
-    return (int)strlen(out);
-}
+    full[0] = '\0';
+    telemetry_append(full, sizeof(full), &len, "{\"uptime_s\":%lu", (unsigned long)t->uptime_s);
+    telemetry_append(full, sizeof(full), &len, ",\"dram_free\":%lu", (unsigned long)t->dram_free);
+    telemetry_append(full, sizeof(full), &len, ",\"dram_largest\":%lu", (unsigned long)t->dram_largest);
+    telemetry_append(full, sizeof(full), &len, ",\"dram_min\":%lu", (unsigned long)t->dram_min);
+    telemetry_append(full, sizeof(full), &len, ",\"psram_free\":%lu", (unsigned long)t->psram_free);
+    telemetry_append(full, sizeof(full), &len, ",\"psram_largest\":%lu", (unsigned long)t->psram_largest);
+    telemetry_append(full, sizeof(full), &len, ",\"psram_total\":%lu", (unsigned long)t->psram_total);
+    telemetry_append(full, sizeof(full), &len, ",\"rssi\":%d", t->rssi);
+    telemetry_append(full, sizeof(full), &len, ",\"thermal\":%d", t->thermal_state);
+    if (t->has_soc && isfinite(t->soc_c))
+        telemetry_append(full, sizeof(full), &len, ",\"soc_c\":%.1f", (double)t->soc_c);
+    else
+        telemetry_append(full, sizeof(full), &len, ",\"soc_c\":null");
+    telemetry_append(full, sizeof(full), &len, ",\"fps\":%lu", (unsigned long)t->fps);
+    telemetry_append(full, sizeof(full), &len, ",\"frames\":%lu", (unsigned long)t->frames);
+    telemetry_append(full, sizeof(full), &len, ",\"frames_skipped\":%lu", (unsigned long)t->frames_skipped);
+    telemetry_append(full, sizeof(full), &len, ",\"stack_ui\":%lu", (unsigned long)t->stack_ui);
+    telemetry_append(full, sizeof(full), &len, ",\"stack_mic\":%lu", (unsigned long)t->stack_mic);
+    telemetry_append(full, sizeof(full), &len, ",\"stack_ask\":%lu", (unsigned long)t->stack_ask);
+    telemetry_append(full, sizeof(full), &len, ",\"stack_cam\":%lu", (unsigned long)t->stack_cam);
+    telemetry_append(full, sizeof(full), &len, ",\"stack_thermal\":%lu", (unsigned long)t->stack_thermal);
+    telemetry_append(full, sizeof(full), &len, ",\"cam_mode\":%u", (unsigned)t->cam_mode);
+    telemetry_append(full, sizeof(full), &len, ",\"behavior\":%u", (unsigned)t->behavior);
+    if (t->timer_left_s >= 0) telemetry_append(full, sizeof(full), &len, ",\"timer_left_s\":%ld", (long)t->timer_left_s);
+    else                      telemetry_append(full, sizeof(full), &len, ",\"timer_left_s\":null");
+    telemetry_append(full, sizeof(full), &len, ",\"brightness\":%u", (unsigned)t->brightness);
+    telemetry_append(full, sizeof(full), &len, ",\"oled_pages\":%lu}", (unsigned long)t->oled_pages);
 
+    const char *src = full;
+    if (len >= sizeof(full) || len == 0 || full[len - 1] != '}') {
+        /* Truncated by an unexpectedly long payload: never emit half an object. */
+        src = "{}";
+        len = 2;
+    }
+    if (len < cap) {
+        memcpy(out, src, len + 1);
+        return (int)len;
+    }
+    if (cap >= 3) {                     /* too small for the object: still valid JSON */
+        out[0] = '{';
+        out[1] = '}';
+        out[2] = '\0';
+        return 2;
+    }
+    return 0;
+}
 #ifdef __cplusplus
 }
 #endif

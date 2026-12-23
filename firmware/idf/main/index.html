@@ -1665,7 +1665,7 @@ add("info","Fără ieșire audio","Hardware-ul nu conține difuzor, DAC sau I2S 
 
 /* new: OTA + thermal diagnostics */
 add(s.ota_pending?"warn":"ok",s.ota_pending?"OTA pending verify":"OTA sănătos",
-s.ota_pending?"Firmware nou pending — rollback automat în 30 s dacă nu se confirmă.":"Rulează din slotul confirmat. Update-urile se scriu în slotul inactiv.","ota.cpp");
+s.ota_pending?"Firmware nou pending — rollback automat dacă nu se confirmă (max 4 min).":"Rulează din slotul confirmat. Update-urile se scriu în slotul inactiv.","ota.cpp");
 const ts2=s.cam_state||"ok";
 const socT2=(typeof s.soc_temp_c==="number")?s.soc_temp_c.toFixed(1)+" °C":"n/a";
 add(ts2==="critical"?"err":ts2==="limit"?"warn":"ok","Thermal "+ts2+" · SoC "+socT2,

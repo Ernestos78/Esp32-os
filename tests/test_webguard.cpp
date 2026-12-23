@@ -26,6 +26,16 @@ int main() {
   CHECK(!origin_host_ok("chrome-extension://abcdef", "deskbot.local"));
   CHECK(!origin_host_ok("http://deskbot.local", nullptr));         // no Host at all
 
+  // DNS rebinding: only an IP or our own name may be the Host
+  CHECK(host_allowed("192.168.1.50"));
+  CHECK(host_allowed("192.168.4.1:80"));
+  CHECK(host_allowed("deskbot.local"));
+  CHECK(host_allowed("DeskBot.lan:80"));
+  CHECK(!host_allowed("evil.example"));
+  CHECK(!host_allowed("deskbot.local.evil.com"));
+  CHECK(!host_allowed("192.168.1.50.nip.io"));
+  CHECK(!host_allowed("1.2.3"));
+
   printf(fails ? "test_webguard: %d FAILURES\n" : "test_webguard: ALL OK\n", fails);
   return fails ? 1 : 0;
 }

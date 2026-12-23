@@ -2813,6 +2813,15 @@ static void loadWebPin() {
   }
 }
 static esp_err_t authTrampoline(httpd_req_t *req) {
+  /* every route, GET included: a rebound domain must not read photos or status */
+  char host[128] = {0};
+  esp_err_t he = httpd_req_get_hdr_value_str(req, "Host", host, sizeof host);
+  if (he == ESP_ERR_HTTPD_RESULT_TRUNC || (he == ESP_OK && !host_allowed(host))) {
+    httpd_resp_set_status(req, "403 Forbidden");
+    httpd_resp_set_type(req, "text/plain");
+    httpd_resp_sendstr(req, "Deschide panoul cu http://deskbot.local sau cu adresa IP.");
+    return ESP_OK;
+  }
   if (req->method != HTTP_GET && crossSiteBlocked(req)) {
     httpd_resp_set_status(req, "403 Forbidden");
     httpd_resp_set_type(req, "text/plain");

@@ -728,8 +728,8 @@ class Anim {
   void rWave() {
     float t = t_;
     float in = sm(t / 220.0f) * (1 - sm((t - 1500) / 300.0f));
-    float l  = smf(1.0f, t / 90.0f);                                       // left eye wink
-    float r  = smf(1.0f, (t - 160) / 90.0f);
+    float l  = sinf(3.14159f * clamp01((t - 200) / 260.0f));              // left eye closes and reopens
+    float r  = sinf(3.14159f * clamp01((t - 700) / 260.0f));              // then the right one
     eye((38) + 3 * in, 29, 26, 34 * (1 - 0.85f * l), 13);
     eye((90) - 3 * in, 29, 26, 34 * (1 - 0.85f * r), 13);
     if (in < 0.4f) return;
@@ -765,8 +765,6 @@ class Anim {
     float k = clamp01(t / 1000.0f);
     g_.color(0); fill(12, 59, ri((w - 4) * (1 - k)), 1); g_.color(1);
   }
-  static float smf(float, float x) { x = clamp01(x); return x * x * (3 - 2 * x); }
-
   void rBored() {
     float t = t_;
     float roll = sm((t - 300) / 250.0f) * (1 - sm((t - 2600) / 400.0f));

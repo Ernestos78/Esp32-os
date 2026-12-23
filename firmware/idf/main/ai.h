@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <string>
 #include "config.h"
+#include "mem.h"
 
 typedef enum {
     VISION_SEE    = 0,
@@ -20,5 +21,5 @@ bool ai_chat(const deskbot_cfg_t *c, const std::string &user, std::string &reply
 bool ai_vision(const deskbot_cfg_t *c, const uint8_t *jpg, size_t len, const std::string &question, std::string &reply, std::string &err);
 // Boot: lists the models your keys can use and picks the best ones (falls back to safe defaults if the lists cannot be fetched).
 void ai_autodetect(const deskbot_cfg_t *c);
-bool ai_list_models(const deskbot_cfg_t *c, std::string &jsonOut);
+bool ai_list_models(const deskbot_cfg_t *c, mem::PsString &jsonOut);
 void ai_stats(int *stt, int *chat, int *vision, int *backup);

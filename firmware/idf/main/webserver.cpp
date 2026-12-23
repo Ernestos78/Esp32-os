@@ -1941,6 +1941,7 @@ const file=$("otaFile").files[0];
 if(!token){toast("OTA","Parola panoului lipsește (X-OTA-Token).","err");return;}
 if(token.length<8){toast("OTA","Parola panoului trebuie să aibă minim 8 caractere.","err");return;}
 if(!file){toast("OTA","Alege un fișier .bin.","err");return;}
+if(/merged/i.test(file.name)){toast("OTA","Folosește firmware.bin (app image), nu deskbot-merged.bin. Imaginea merged se scrie doar prin USB la 0x0.","err");return;}
 if(file.size>3*1024*1024){toast("OTA","Fișier prea mare (>3 MB pentru slotul ota_*).","err");return;}
 if(!S.live||!S.online){toast("OTA","Necesită conexiune reală la robot.","warn");return;}
 const btn=$("otaBtn");btn.disabled=true;btn.textContent="Se trimite…";
@@ -2086,7 +2087,7 @@ otaCard.className="card";
 otaCard.style.gridColumn="1/-1";
 otaCard.innerHTML=
 '<div class="ch"><h3>OTA · actualizare firmware</h3><span class="meta" id="otaStatus">—</span></div>'+
-'<p class="meta" style="margin:0 0 12px">Upload fișier <code>.bin</code> (merged sau app image). Scris în slotul inactiv (<code>ota_0</code> / <code>ota_1</code>) cu rollback automat dacă noul firmware nu pornește. Necesită parola panoului (minim 8 caractere, setată în <a href="/config" style="color:var(--ok)">/config</a>); fără parolă OTA este blocat.</p>'+
+'<p class="meta" style="margin:0 0 12px">Upload imaginea aplicației <code>firmware.bin</code> / <code>deskbot.bin</code> — <b>nu</b> <code>deskbot-merged.bin</code> (acela se scrie doar prin USB la <code>0x0</code>). Fișierul se scrie în slotul inactiv (<code>ota_0</code> / <code>ota_1</code>) cu rollback automat dacă noul firmware nu pornește. Necesită parola panoului (minim 8 caractere, setată în <a href="/config" style="color:var(--ok)">/config</a>); fără parolă OTA este blocat.</p>'+
 '<div class="compose">'+
 '<input type="password" id="otaToken" placeholder="Parola panoului (X-OTA-Token)" autocomplete="new-password" minlength="8" style="flex:1">'+
 '<input type="file" id="otaFile" accept=".bin,application/octet-stream" style="flex:2">'+
@@ -2578,7 +2579,7 @@ static esp_err_t onModelsGet(httpd_req_t *r) {
   deskbot_cfg_t c;
   if (gHooks.get_cfg) gHooks.get_cfg(&c);
   else config_load(&c);
-  std::string out;
+  mem::PsString out;
   if (!ai_list_models(&c, out)) {
     httpd_resp_set_status(r, "500 Internal Server Error");
     httpd_resp_set_type(r, "application/json");
@@ -2998,6 +2999,10 @@ bool webserver_start(const deskbot_web_hooks_t *hooks) {
   /* TLS for /api/models runs inside this task: 10 KB was too tight for the
      mbedTLS handshake on top of the HTTP parser. */
   hc.stack_size = 16384;
+  /* Each open HTTP keep-alive socket holds internal LWIP buffers. The panel
+     needs one or two; four leaves room for OTA plus a second browser tab
+     without starving the internal heap. */
+  hc.max_open_sockets = 4;
   hc.lru_purge_enable = true;
   hc.uri_match_fn = httpd_uri_match_wildcard;
   if (httpd_start(&gSrv, &hc) != ESP_OK) {

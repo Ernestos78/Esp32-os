@@ -156,6 +156,7 @@ static volatile int askVoiceSamples = 0;
 static std::string askTextReq;
 static std::string webMoodReq, webSubReq, webSubMood, webChatReq;
 static std::atomic<bool> webWakeReq{false}, webShowIpReq{false};
+static std::atomic<bool> modelDetectReq{false};
 static volatile bool webEyesDirty = false;
 static deskbot_eyes_cfg_t webEyesReq = {0.0f, 0.0f, 1.0f, 1.0f, 1.0f, true, false};
 
@@ -869,6 +870,16 @@ static void processAskVoice(int n) {
 static void askWorker(void *) {
   for (;;) {
     if (xSemaphoreTake(askSem, portMAX_DELAY) != pdTRUE) continue;
+    /* Model autodetection reuses this 16 KB TLS-capable stack instead of
+       creating a second transient task at boot (internal RAM is tight). */
+    if (modelDetectReq.exchange(false, std::memory_order_acq_rel)) {
+      setStage("AI_MODELS");
+      deskbot_cfg_t c;
+      copyCfgSafe(&c);
+      ai_autodetect(&c);
+      setStage("IDLE");
+      continue;
+    }
     behavior_on_ai_start();
     if (askIsVoice) {
       int n = askVoiceSamples;
@@ -979,7 +990,9 @@ extern "C" void app_main(void) {
   hUi = xTaskGetCurrentTaskHandle();
 
   stateMux = xSemaphoreCreateMutex();
-  askSem = xSemaphoreCreateBinary();
+  /* Counting, not binary: the boot-time model detection and a user request
+     can be queued back-to-back without one give being lost. */
+  askSem = xSemaphoreCreateCounting(4, 0);
   if (askSem) {
     if (xTaskCreate(askWorker, "ask", 16384, nullptr, 1, &hAsk) == pdPASS ||
         xTaskCreate(askWorker, "ask", 12288, nullptr, 1, &hAsk) == pdPASS) {
@@ -1136,7 +1149,23 @@ extern "C" void app_main(void) {
 
   net_start_sntp();
   net_start_mdns(DESKBOT_HOSTNAME);
-  xTaskCreate(modelDetectTask, "modeldet", 16384, nullptr, 1, nullptr);   // TLS + JSON model listing
+
+  /* Keep a contiguous internal block through the boot allocations and release
+     it afterwards. Without it, the persistent task stacks fragment the heap
+     into 8 KB pieces and a later TLS handshake has no room for its internal
+     structures. Allocated only when the ask worker can own the model probe. */
+  void *tlsBallast = nullptr;
+  if (askWorkerReady && askSem) {
+    tlsBallast = heap_caps_malloc(20 * 1024, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (tlsBallast) ESP_LOGI(TAG, "heap ballast: 20 KB rezervat pentru boot");
+    else ESP_LOGW(TAG, "heap ballast: nu am 20 KB liberi la boot");
+  }
+  if (askWorkerReady && askSem) {
+    modelDetectReq.store(true, std::memory_order_release);
+    xSemaphoreGive(askSem);
+  } else {
+    xTaskCreate(modelDetectTask, "modeldet", 16384, nullptr, 1, nullptr);   // TLS + JSON model listing
+  }
   deskbot_web_hooks_t webHooks = {
     webGetStatus,
     webSetMood,
@@ -1164,11 +1193,18 @@ extern "C" void app_main(void) {
       float l = audio_read(tmp, 320);
       if (l >= 0) noiseFloor += (l - noiseFloor) * 0.1f;
     }
-    if (xTaskCreatePinnedToCore(micTask, "mic", 16384, nullptr, 1, &hMic, 1) != pdPASS &&
-        xTaskCreatePinnedToCore(micTask, "mic", 12288, nullptr, 1, &hMic, 1) != pdPASS) {
+    if (xTaskCreatePinnedToCore(micTask, "mic", 12288, nullptr, 1, &hMic, 1) != pdPASS &&
+        xTaskCreatePinnedToCore(micTask, "mic", 10240, nullptr, 1, &hMic, 1) != pdPASS) {
       ESP_LOGE(TAG, "Nu pot porni task-ul microfonului");
       gMicReady = false;
     }
+  }
+  if (tlsBallast) {
+    heap_caps_free(tlsBallast);
+    tlsBallast = nullptr;
+    ESP_LOGI(TAG, "heap intern dupa boot: free=%u largest=%u",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
   }
   if (camReady) cam_start_presence(cfg.mirror != 0);
 

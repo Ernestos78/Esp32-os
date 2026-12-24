@@ -90,7 +90,7 @@ export function PinoutConfigView({ config, onChange }: PinoutConfigViewProps) {
         <div>
           <h1 className="text-xl font-semibold text-[#eceff3] tracking-tight">Configurator pini &amp; NVS (ESP32-S3 N16R8)</h1>
           <p className="text-sm text-[#94a0ad] mt-1">
-            Validare în timp real identică cu regulile de siguranță din <span className="font-mono text-xs text-[#c5ced8]">deskbot/firmware/idf/main/config.c</span>.
+            Validare în timp real identică cu regulile de siguranță din <span className="font-mono text-xs text-[#c5ced8]">firmware/idf/main/config.c</span>.
           </p>
         </div>
         <button

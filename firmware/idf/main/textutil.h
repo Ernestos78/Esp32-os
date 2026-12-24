@@ -74,6 +74,18 @@ inline std::string norm_text(const std::string &s) {
   return o;
 }
 
+// Whole-word match on norm_text() output: "ce ora" must not match "ce oras".
+inline bool has_words(const std::string &n, const char *phrase) {
+  return (" " + n + " ").find(std::string(" ") + phrase + " ") != std::string::npos;
+}
+
+// "noapte buna" is an order; "de ce adormim" or "cum se spune noapte buna" are questions.
+inline bool is_sleep_request(const std::string &n) {
+  size_t words = n.empty() ? 0 : 1;
+  for (char c : n) if (c == ' ') words++;
+  return words <= 4 && !has_words(n, "nu") && !has_words(n, "cum") && !has_words(n, "ce") && !has_words(n, "adormim");
+}
+
 inline void trim_str(std::string &s) {
   while (!s.empty() && (unsigned char)s.front() <= ' ') s.erase(0, 1);
   while (!s.empty() && (unsigned char)s.back()  <= ' ') s.pop_back();

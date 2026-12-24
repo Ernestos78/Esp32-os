@@ -1160,12 +1160,6 @@ extern "C" void app_main(void) {
     if (tlsBallast) ESP_LOGI(TAG, "heap ballast: 20 KB rezervat pentru boot");
     else ESP_LOGW(TAG, "heap ballast: nu am 20 KB liberi la boot");
   }
-  if (askWorkerReady && askSem) {
-    modelDetectReq.store(true, std::memory_order_release);
-    xSemaphoreGive(askSem);
-  } else {
-    xTaskCreate(modelDetectTask, "modeldet", 16384, nullptr, 1, nullptr);   // TLS + JSON model listing
-  }
   deskbot_web_hooks_t webHooks = {
     webGetStatus,
     webSetMood,
@@ -1205,6 +1199,13 @@ extern "C" void app_main(void) {
     ESP_LOGI(TAG, "heap intern dupa boot: free=%u largest=%u",
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+  }
+  /* Only now: the model probe does a TLS handshake and needs the ballast memory back. */
+  if (askWorkerReady && askSem) {
+    modelDetectReq.store(true, std::memory_order_release);
+    xSemaphoreGive(askSem);
+  } else {
+    xTaskCreate(modelDetectTask, "modeldet", 16384, nullptr, 1, nullptr);   // TLS + JSON model listing
   }
   if (camReady) cam_start_presence(cfg.mirror != 0);
 

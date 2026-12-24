@@ -110,6 +110,15 @@ static void dnsTask(void *) {
 }
 
 static esp_err_t onRoot(httpd_req_t *r) {
+  /* "/" opened under a foreign name (captive DNS): move to the IP, otherwise
+     the Host check in onSave would refuse the form with 403. */
+  char host[128] = {0};
+  esp_err_t he = httpd_req_get_hdr_value_str(r, "Host", host, sizeof host);
+  if (he == ESP_ERR_HTTPD_RESULT_TRUNC || (he == ESP_OK && !host_allowed(host))) {
+    httpd_resp_set_status(r, "302 Found");
+    httpd_resp_set_hdr(r, "Location", "http://192.168.4.1/");
+    return httpd_resp_send(r, "", 0);
+  }
   deskbot_cfg_t pcfg;
   config_load(&pcfg);
   std::string why;

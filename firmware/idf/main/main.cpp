@@ -83,8 +83,8 @@ static Anim<Gfx> anim(gfx);
    the only consumer. A critical section keeps the event + its two arguments
    from being torn or mixed when two posts land in the same frame. */
 static portMUX_TYPE animMux = portMUX_INITIALIZER_UNLOCKED;
-static volatile int pendEv = 0, pendA = 0, pendB = 0;
-static volatile bool visionBusy = false;
+static volatile int pendEv = 0, pendA = 0, pendB = 0;   // only touched under animMux
+static std::atomic<bool> visionBusy{false};
 static std::atomic<bool> silentWakeReq{false}; // "Hi ESP" heard, then silence: answered offline with time / IP
 static volatile int32_t timerAtSec = 0;      // uptime second when the timer ends, 0 = none (32-bit so reads/writes are atomic)
 static int64_t timerRingUntil = 0;
@@ -107,16 +107,17 @@ static inline bool takeAnimEvent(int *ev, int *a, int *b) {
 }
 
 // ---- API economy: noise / clicks never reach the cloud, and requests are counted per day ----
-static int quotaCount = 0, quotaDay = -1;
+static std::atomic<int> quotaCount{0};   // read by the ask worker while the UI loop writes it
+static int quotaDay = -1;
 static int quotaToday() { int d = 0, mo = 0; return net_time(nullptr, nullptr, &d, &mo, nullptr) ? mo * 40 + d : -1; }
 
 static int16_t *pcm = nullptr;
 static int maxSamples = RATE * MAX_SECONDS;
 static float noiseFloor = 400.0f;
 
-static volatile bool micListening = false;
-static volatile bool utterReady = false;
-static volatile int  utterN = 0;
+static std::atomic<bool> micListening{false};
+static std::atomic<bool> utterReady{false};
+static std::atomic<int>  utterN{0};
 /* bootListenUntil is an int64_t written by the UI loop and read by micTask:
    a 64-bit load/store is not atomic on the 32-bit core, so both sides go
    through this critical section (a torn read would make the mic record or
@@ -136,7 +137,7 @@ static inline bool bootListenActive(int64_t now) {
 }
 static inline void bootListenConsume(void) { bootListenSet(0); }
 
-static volatile bool askBusy = false, askDone = false, askFailed = false;
+static std::atomic<bool> askBusy{false}, askDone{false}, askFailed{false};
 static std::string shownText, mood = "neutral";
 static std::vector<std::string> subLines;
 static size_t subPage = 0;
@@ -151,13 +152,13 @@ static bool gMicReady = false;
 static SemaphoreHandle_t stateMux = nullptr;
 static SemaphoreHandle_t askSem = nullptr;
 static bool askWorkerReady = false;
-static volatile bool askIsVoice = false;
-static volatile int askVoiceSamples = 0;
+static std::atomic<bool> askIsVoice{false};
+static std::atomic<int>  askVoiceSamples{0};
 static std::string askTextReq;
 static std::string webMoodReq, webSubReq, webSubMood, webChatReq;
 static std::atomic<bool> webWakeReq{false}, webShowIpReq{false};
 static std::atomic<bool> modelDetectReq{false};
-static volatile bool webEyesDirty = false;
+static std::atomic<bool> webEyesDirty{false};
 static deskbot_eyes_cfg_t webEyesReq = {0.0f, 0.0f, 1.0f, 1.0f, 1.0f, true, false};
 
 #define RTC_STAGE_MAGIC 0xDB07BEEFu
@@ -188,7 +189,8 @@ static void showStatus(const char *a, const char *b = "", const char *c = "") {
   display_flush(gfx.fb, true);
 }
 
-static volatile bool subtitleFresh = false;   // a new subtitle arrived: UI loop wakes a sleeping robot so it can be read
+static std::atomic<bool> subtitleFresh{false};   // a new subtitle arrived: UI loop wakes a sleeping robot so it can be read
+static std::atomic<uint32_t> noWakeUntilMs{0};   // a sleep order's own "Noapte buna!" subtitle must not wake it (wrap-safe ms)
 static void setSubtitle(const std::string &raw) {
   subtitleFresh = !raw.empty();
   subLines = wrap_lines(raw, 21);
@@ -215,7 +217,7 @@ static void drawSubtitle(int64_t now) {
 }
 
 // WiFi animation while the robot connects at boot (the UI loop does not run yet)
-static volatile bool bootAnimRun = false, bootAnimDone = true;
+static std::atomic<bool> bootAnimRun{false}, bootAnimDone{true};
 static void bootAnimTask(void *) {
   while (bootAnimRun) {
     anim.tick((uint32_t)nowMs());
@@ -288,6 +290,8 @@ static bool bootHeld(int ms) {
   return false;
 }
 
+static void copyCfgSafe(deskbot_cfg_t *out);
+
 static void micTask(void *) {
   int chunk = wake_chunk();
   size_t wbytes = (size_t)chunk * sizeof(int16_t);
@@ -326,6 +330,8 @@ static void micTask(void *) {
     }
     if (askBusy || utterReady) { vTaskDelay(pdMS_TO_TICKS(20)); resume = true; continue; }
 
+    int wakeMode;
+    { deskbot_cfg_t c; copyCfgSafe(&c); wakeMode = c.wake; }   /* the panel task may change it at any time */
     int64_t now = nowMs();
     if (bootListenActive(now)) {
       bootListenConsume();
@@ -347,13 +353,13 @@ static void micTask(void *) {
       continue;
     }
 
-    if (cfg.wake == 1) {
+    if (wakeMode == 1) {
       vTaskDelay(pdMS_TO_TICKS(20));
       resume = true;
       continue;
     }
 
-    if (cfg.wake == 0) {
+    if (wakeMode == 0) {
       if (resume) { for (int i = 0; i < 3; i++) audio_read(wbuf, chunk); resume = false; }
       float lvl = audio_read(wbuf, chunk);
       if (lvl < 0) { vTaskDelay(pdMS_TO_TICKS(20)); continue; }
@@ -490,9 +496,15 @@ static void timerCancel(void) {
 static bool animTextHook(const std::string &heard, std::string &outText, std::string &outMood) {
   std::string n = norm_text(heard);
   bool wantTimer = n.find("timer") != std::string::npos || n.find("cronometru") != std::string::npos || n.find("temporizator") != std::string::npos ||
-                   n.find("alarma") != std::string::npos;
+                   has_words(n, "alarma");
   if (wantTimer) {
-    if (n.find("opreste") != std::string::npos || n.find("anuleaza") != std::string::npos || n.find("sterge") != std::string::npos) {
+    /* "cum se opreste alarma?" / "nu opri alarma" are questions/negations, not
+       orders; only cancel on a real imperative. */
+    bool question = has_words(n, "cum") || has_words(n, "ce") || has_words(n, "cand") ||
+                    has_words(n, "pot") || has_words(n, "stii");
+    bool negated  = has_words(n, "nu") || has_words(n, "fara");
+    if (!question && !negated &&
+        (n.find("opreste") != std::string::npos || n.find("anuleaza") != std::string::npos || n.find("sterge") != std::string::npos)) {
       timerCancel();
       outText = "Timer oprit."; outMood = "neutral"; return true;
     }
@@ -536,12 +548,18 @@ static bool animTextHook(const std::string &heard, std::string &outText, std::st
     int s = 0, ch = 0, v = 0, bk = 0;
     ai_stats(&s, &ch, &v, &bk);
     char b[64];
-    snprintf(b, sizeof b, "Azi: %d cereri API (%d voce, %d chat).", quotaCount, s, ch);
+    snprintf(b, sizeof b, "Azi: %d cereri API (%d voce, %d chat).", quotaCount.load(), s, ch);
     outText = b; outMood = "neutral";
     return true;
   }
   AnimEvent ev = animEventFromText(n.c_str());
-  if (ev == EV_SLEEP && is_sleep_request(n)) { postAnim(EV_SLEEP); outText = "Noapte buna!"; outMood = "sleepy"; return true; }
+  if (ev == EV_SLEEP && is_sleep_request(n)) {
+    postAnim(EV_SLEEP);
+    /* The reply's subtitle would otherwise be read on the next frame as "new
+       activity" and instantly wake the robot we just put to sleep. */
+    noWakeUntilMs.store((uint32_t)(nowMs() + 4000));
+    outText = "Noapte buna!"; outMood = "sleepy"; return true;
+  }
   if (ev != EV_NONE && ev != EV_TIME && ev != EV_SLEEP) postAnim(ev);     // praise / music / idea / confetti ...: it plays while the normal answer is prepared
   return false;
 }
@@ -1419,6 +1437,10 @@ extern "C" void app_main(void) {
           mood = om;
           xSemaphoreGive(stateMux);
         }
+        /* Hold the overlay's mood briefly: otherwise behavior_tick() overwrites
+           it on this very frame (e.g. the thermal-critical "surprised" alert). */
+        manualMoodUntil = now + 6000;
+        behavior_on_mood(ovl.mood);
         setSubtitle(ovl.text);
       }
 
@@ -1480,7 +1502,10 @@ extern "C" void app_main(void) {
              the robot and it would fall asleep again as soon as the anim ends */
           awayAt = 0;
           boredDone = false;
-          if (anim.sleeping()) anim.trigger(EV_WAKE);
+          /* Never wake on the subtitle that IS the sleep/night order: the robot
+             used to cancel "noapte buna"/"mod noapte" on the very next frame. */
+          bool wakeOk = (int32_t)((uint32_t)now - noWakeUntilMs.load()) >= 0;
+          if (anim.sleeping() && !paused && wakeOk) anim.trigger(EV_WAKE);
         }
         if (anim.sleeping() && ((!paused && pr.moving) || busy)) anim.trigger(EV_WAKE);
         if (timerAtSec) {                                                       // last 3 s: one big digit per second
@@ -1561,10 +1586,19 @@ extern "C" void app_main(void) {
 
       /* adaptive pacing + smooth dimming: 60 fps when reacting, 30 fps idle,
          15 fps sleepy, and the contrast follows the same curve */
+      static int pendingBright = -1;
+      static int64_t pendingBrightAt = 0;
       if (brightReq.load() >= 0) {
         int pct = brightReq.exchange(-1);
         power_set_ceiling(&s_power, 0.08f + (float)pct / 100.0f * 0.92f);
-        config_set_int("bright", pct);
+        pendingBright = pct;                  /* arm the debounce below */
+        pendingBrightAt = now;
+      }
+      /* Persist 400 ms after the slider settles instead of on every frame: an
+         NVS write on the 60 fps loop stalls the whole panel while dragging. */
+      if (pendingBright >= 0 && now - pendingBrightAt >= 400) {
+        config_set_int("bright", pendingBright);
+        pendingBright = -1;
       }
       power_tick(&s_power, now, face == "sleepy", dtS);
       display_set_contrast(power_contrast(&s_power));

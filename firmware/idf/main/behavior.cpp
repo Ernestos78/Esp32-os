@@ -29,6 +29,7 @@ static uint8_t          s_mood = M_NEUTRAL;
 static uint8_t          s_last_idle_mood = M_NEUTRAL;
 static int8_t           s_gaze_x = 0, s_gaze_y = 0;
 static int64_t          s_gaze_enter_ms = 0;
+static int64_t          s_gaze_dwell_ms = 1500;   /* latched per dwell, not re-rolled every tick */
 static int64_t          s_pause_until_ms    = 0;
 static int64_t          s_attention_until_ms = 0;
 static int64_t          s_listen_until_ms   = 0;
@@ -55,6 +56,7 @@ void behavior_init(void) {
     s_state              = BEH_IDLE_WANDER;
     s_state_enter_ms     = now_ms();
     s_gaze_enter_ms      = now_ms();
+    s_gaze_dwell_ms      = 1500 + (esp_random() % 2000);
     s_dwell_ms           = 4000;
     s_mood               = M_NEUTRAL;
     s_last_idle_mood     = M_NEUTRAL;
@@ -106,10 +108,11 @@ void behavior_tick(behavior_frame_t *out) {
             s_dwell_ms = 3000 + (esp_random() % 5000);
             s_state_enter_ms = now;
         }
-        if (now - s_gaze_enter_ms >= 1500 + (esp_random() % 2000)) {
+        if (now - s_gaze_enter_ms >= s_gaze_dwell_ms) {
             s_gaze_x = (int8_t)((int)(esp_random() % 5) - 2);
             s_gaze_y = (int8_t)((int)(esp_random() % 3) - 1);
             s_gaze_enter_ms = now;
+            s_gaze_dwell_ms = 1500 + (esp_random() % 2000);   /* latch the next dwell's random length */
         }
         break;
     case BEH_ATTENTION_TURN: s_mood = M_NEUTRAL; break;
@@ -157,7 +160,9 @@ void behavior_on_mic_trigger(void) {
 void behavior_on_ai_start(void) {
     if (!s_mux) return;
     xSemaphoreTake(s_mux, portMAX_DELAY);
-    s_was_paused = (s_state == BEH_PAUSED);
+    /* A nested start (already THINKING) must not clobber the pause flag the
+       outer call captured, or the night mode would be forgotten on done. */
+    if (s_state != BEH_THINKING) s_was_paused = (s_state == BEH_PAUSED);
     s_think_until_ms = now_ms() + 30000;
     enter_state_locked(BEH_THINKING);
     xSemaphoreGive(s_mux);

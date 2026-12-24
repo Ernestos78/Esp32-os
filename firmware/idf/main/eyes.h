@@ -146,7 +146,9 @@ public:
 
     // Gaze target (Studio-compatible poses, delta-time smoothing)
     float tx = 0.0f, ty = 0.0f;
-    if (nowMs < gazeReqUntil_) {
+    /* Deadline comparisons use (int32_t)(a - b) so they stay correct across the
+       49.7-day millis() rollover (a plain uint32_t `<` does not). */
+    if ((int32_t)(nowMs - gazeReqUntil_) < 0) {
       tx = gazeReqX_;
       ty = gazeReqY_;
     } else if (expr_ == Expr::THINK) {
@@ -168,7 +170,7 @@ public:
       tx = baseGX_;
       ty = baseGY_;
     } else {
-      if (nowMs >= nextSaccade_) {
+      if ((int32_t)(nowMs - nextSaccade_) >= 0) {
         uint32_t span = 1400u + (rng() % 2800u);
         nextSaccade_ = nowMs + (uint32_t)((float)span / blinkMul_);
         if ((rng() % 10u) < 3u) {
@@ -184,13 +186,13 @@ public:
     }
     /* Velocity-limited chase: saccades read as eye movements instead of
        instantaneous jumps, and stay frame-rate independent. */
-    float vmax = (nowMs < gazeReqUntil_) ? 7.5f : 4.2f;
+    float vmax = ((int32_t)(nowMs - gazeReqUntil_) < 0) ? 7.5f : 4.2f;
     gazeX_ = ease::chase(gazeX_, tx, vmax, dt);
     gazeY_ = ease::chase(gazeY_, ty, vmax * 0.7f, dt);
 
     /* Natural blinking: asymmetric envelope (fast close, short hold, slower
        open), occasional long "sigh" blink, double and triple chains. */
-    if (!blinking_ && nowMs >= nextBlink_) {
+    if (!blinking_ && (int32_t)(nowMs - nextBlink_) >= 0) {
       blinking_  = true;
       blinkStart_ = nowMs;
       bool sleepy = (expr_ == Expr::SLEEPY);
@@ -231,7 +233,7 @@ public:
     float ex = gazeX_ * 9.0f;
     float ey = gazeY_ * 4.5f;
     float shakeX = 0.0f;
-    if (lastNow_ < confusedUntil_) {
+    if ((int32_t)(lastNow_ - confusedUntil_) < 0) {
       shakeX = sinf(tSec * 36.0f) * 5.0f;
     } else if (expr_ == Expr::ANGRY) {
       shakeX = ((int)(rng() % 3u) - 1) * 0.7f;
@@ -358,11 +360,12 @@ public:
       }
     }
 
-    // Listening indicator in top-left corner (WakeNet 'Hi ESP' / BOOT mic window)
+    // Listening indicator just BELOW the 0..9 px HUD band (the HUD mic icon
+    // owns that corner and is drawn after the face, so a dot at y=6 was hidden).
     if (listening_) {
       int pr = (sinf(tSec * 12.0f) > 0.0f) ? 3 : 2;
       g_.color(1);
-      g_.disc(6, 6, pr);
+      g_.disc(6, 13, pr);
     }
   }
 

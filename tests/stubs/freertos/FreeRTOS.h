@@ -16,6 +16,8 @@ void host_task_enter_critical(portMUX_TYPE *m);
 void host_task_exit_critical(portMUX_TYPE *m);
 #define taskENTER_CRITICAL(m) host_task_enter_critical(m)
 #define taskEXIT_CRITICAL(m)  host_task_exit_critical(m)
+#define portENTER_CRITICAL(m) host_task_enter_critical(m)
+#define portEXIT_CRITICAL(m)  host_task_exit_critical(m)
 #ifdef __cplusplus
 }
 #endif

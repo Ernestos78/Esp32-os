@@ -33,6 +33,9 @@ static bool inited = false;
 static volatile bool wantRetry = false;
 static int s_rssiCache = 0;
 static int64_t s_rssiCacheAt = 0;
+/* s_rssiCacheAt is 64-bit and shared between the Wi-Fi event task, the UI loop
+   and httpd on a 32-bit core: a plain read can tear. Guard check+read together. */
+static portMUX_TYPE s_rssiSpin = portMUX_INITIALIZER_UNLOCKED;
 static bool sntpStarted = false;
 static bool mdnsStarted = false;
 static bool wifiHandlerAdded = false;
@@ -63,7 +66,9 @@ static void onEvent(void *arg, esp_event_base_t base, int32_t id, void *data) {
   (void)arg;
   if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
     connected = false;
+    portENTER_CRITICAL(&s_rssiSpin);
     s_rssiCacheAt = 0;
+    portEXIT_CRITICAL(&s_rssiSpin);
     wifi_event_sta_disconnected_t *d = (wifi_event_sta_disconnected_t *)data;
     lastReason = d ? d->reason : 0;
     if (wantRetry) {
@@ -79,7 +84,9 @@ static void onEvent(void *arg, esp_event_base_t base, int32_t id, void *data) {
     ipAddr = d->ip_info.ip;
     netmaskAddr = d->ip_info.netmask;
     connected = true;
+    portENTER_CRITICAL(&s_rssiSpin);
     s_rssiCacheAt = 0;
+    portEXIT_CRITICAL(&s_rssiSpin);
     wantRetry = true;
     if (eg) {
       xEventGroupClearBits(eg, RETRY);
@@ -227,12 +234,21 @@ int net_rssi(void) {
   /* The UI asks for this every frame; the Wi-Fi driver call is comparatively
      expensive, so a 2 s cache is plenty for an RSSI indicator. */
   int64_t now = esp_timer_get_time() / 1000;
-  if (s_rssiCacheAt && now - s_rssiCacheAt < 2000) return s_rssiCache;
+  int cached = 0;
+  bool fresh = false;
+  portENTER_CRITICAL(&s_rssiSpin);
+  fresh = (s_rssiCacheAt != 0 && now - s_rssiCacheAt < 2000);
+  cached = s_rssiCache;
+  portEXIT_CRITICAL(&s_rssiSpin);
+  if (fresh) return cached;
+  int val = 0;
   wifi_ap_record_t ap;
-  if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) s_rssiCache = ap.rssi;
-  else s_rssiCache = 0;
+  if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) val = ap.rssi;
+  portENTER_CRITICAL(&s_rssiSpin);
+  s_rssiCache = val;
   s_rssiCacheAt = now;
-  return s_rssiCache;
+  portEXIT_CRITICAL(&s_rssiSpin);
+  return val;
 }
 
 void net_start_mdns(const char *hostname) {

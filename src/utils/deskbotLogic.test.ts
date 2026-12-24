@@ -7,6 +7,7 @@ import {
   parseMoodReply,
   routeLocalCommand,
   validatePinConfig,
+  isForbiddenEsp32S3Pin,
   DEFAULT_PIN_CONFIG,
   parsePartitionsCsv,
   validateMacAddress,
@@ -97,11 +98,36 @@ test('validatePinConfig accepts defaults and flags forbidden/duplicate pins', ()
   assert.ok(badCam.some((i) => i.field === 'camPins'));
 });
 
+test('isForbiddenEsp32S3Pin matches firmware config.h rules exactly', () => {
+  // config_pin_valid(): -1 (unused) and safe pins are accepted.
+  for (const p of [-1, 1, 18, 21, 25, 38, 42, 47, 48]) {
+    assert.equal(isForbiddenEsp32S3Pin(p), null, `GPIO ${p} should be allowed`);
+  }
+  // Strapping pins 45/46 plus flash/PSRAM, USB and UART0 pins are forbidden.
+  for (const p of [19, 20, 26, 31, 37, 43, 44, 45, 46]) {
+    assert.notEqual(isForbiddenEsp32S3Pin(p), null, `GPIO ${p} should be forbidden`);
+  }
+  // Out of range (<1 except -1, >48) is rejected.
+  assert.notEqual(isForbiddenEsp32S3Pin(0), null);
+  assert.notEqual(isForbiddenEsp32S3Pin(49), null);
+});
+
+test('validatePinConfig allows -1 (unused) and rejects strapping pins 45/46', () => {
+  const unusedOk = validatePinConfig({ ...DEFAULT_PIN_CONFIG, sda: -1 });
+  assert.equal(unusedOk.some((i) => i.severity === 'error' && i.pin === -1), false);
+
+  const strapping = validatePinConfig({ ...DEFAULT_PIN_CONFIG, sda: 45 });
+  assert.ok(strapping.some((i) => i.severity === 'error' && i.pin === 45));
+});
+
 test('validateMacAddress validates empty optional or 12 hex digits', () => {
   assert.equal(validateMacAddress(''), true);
   assert.equal(validateMacAddress('aa:bb:cc:dd:ee:ff'), true);
   assert.equal(validateMacAddress('AA-BB-CC-DD-EE-FF'), true);
   assert.equal(validateMacAddress('aa:bb:cc'), false);
+  // Junk separators/invalid hex are rejected, not silently stripped.
+  assert.equal(validateMacAddress('aa#bb!cc:dd:ee:ff'), false);
+  assert.equal(validateMacAddress('zz aa:bb:cc:dd:ee:ff'), false);
 });
 
 test('parsePartitionsCsv calculates sequential offsets matching ESP-IDF', () => {

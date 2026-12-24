@@ -304,6 +304,10 @@ static void drive_list(const char *list, int level) {
     char *comma = strchr(p, ',');
     if (comma) *comma = '\0';
     while (*p == ' ') p++;
+    /* also drop trailing spaces: config_parse_pin() rejects "47 " and the pin
+       was silently skipped for a list like "47 , 21" */
+    char *end = p + strlen(p);
+    while (end > p && end[-1] == ' ') *--end = '\0';
     if (*p) {
       int pin = 0;
       if (!config_parse_pin(p, &pin) || pin < 1 || !config_pin_valid(pin)) {

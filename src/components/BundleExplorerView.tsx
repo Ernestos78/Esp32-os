@@ -32,9 +32,13 @@ export function BundleExplorerView({ bundle }: BundleExplorerViewProps) {
 
   const handleCopy = async () => {
     if (!activeFile) return;
-    await navigator.clipboard.writeText(activeFile.content);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1800);
+    try {
+      await navigator.clipboard?.writeText(activeFile.content);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch (err) {
+      console.error('Copiere în clipboard eșuată:', err);
+    }
   };
 
   const handleDownloadFile = () => {
@@ -45,7 +49,9 @@ export function BundleExplorerView({ bundle }: BundleExplorerViewProps) {
     a.href = url;
     a.download = activeFile.name;
     a.click();
-    URL.revokeObjectURL(url);
+    // Defer the revoke so the browser can start the download before the blob URL
+    // is released (revoking synchronously can cancel it in some browsers).
+    window.setTimeout(() => URL.revokeObjectURL(url), 0);
   };
 
   const codeLines = useMemo(() => (activeFile ? activeFile.content.split('\n') : []), [activeFile]);

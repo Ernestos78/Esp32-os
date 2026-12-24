@@ -1,4 +1,4 @@
-// anim_pack.h - 19 full-screen animations for the Deskbot OLED (128x64, 1 bit), each with the EVENT that should start it.
+// anim_pack.h - 22 full-screen animations for the Deskbot OLED (128x64, 1 bit), each with the EVENT that should start it.
 //
 // Independent of eyes.h: it only needs a graphics class G with  clear() color(int) px(x,y) line(x0,y0,x1,y1)
 // box(x,y,w,h) disc(cx,cy,r) tri(x0,y0,x1,y1,x2,y2)  - the same Gfx you already pass to Eyes<G>. C++11, no Arduino/IDF calls,
@@ -77,14 +77,31 @@ static const AnimInfo ANIM_INFO[AN_COUNT] = {
   {"countdown", 1100, "Ultimele 3 secunde din timer, cifra mare (EV_COUNTDOWN, a = secunde)"},
 };
 
-// Spoken phrase -> event. Pass text that is already lower case without diacritics (textutil.h: lowerAscii(asciiFold(x))).
+static inline bool animIsAlnum(char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+}
+
+// Whole-word occurrence of `p` in `s`: the neighbours of the match must not be
+// letters/digits, so "mersi" no longer matches "imersiune" and "canta" no
+// longer matches "incantat".
+static inline bool animPhraseAt(const char *s, const char *p) {
+  size_t pl = strlen(p);
+  if (!pl) return false;
+  for (const char *q = s; (q = strstr(q, p)) != nullptr; q++) {
+    if ((q == s || !animIsAlnum(q[-1])) && !animIsAlnum(q[pl])) return true;
+  }
+  return false;
+}
+
+// Spoken phrase -> event. Pass text that is already lower case without diacritics.
+// norm_text() turns '-' into a space, so only space-separated phrases are listed.
 inline AnimEvent animEventFromText(const char *s) {
   if (!s) return EV_NONE;
   static const struct { const char *p; AnimEvent e; } T[] = {
     {"te iubesc", EV_PRAISE}, {"bravo", EV_PRAISE}, {"esti super", EV_PRAISE}, {"esti cel mai bun", EV_PRAISE}, {"multumesc", EV_PRAISE}, {"mersi", EV_PRAISE},
     {"felicitari", EV_SUCCESS}, {"genial", EV_SUCCESS}, {"perfect", EV_SUCCESS},
-    {"noapte buna", EV_SLEEP}, {"somn usor", EV_SLEEP}, {"culca-te", EV_SLEEP}, {"adormi", EV_SLEEP},
-    {"trezeste-te", EV_WAKE}, {"trezeste te", EV_WAKE}, {"culca te", EV_SLEEP}, {"buna dimineata", EV_WAKE},
+    {"noapte buna", EV_SLEEP}, {"somn usor", EV_SLEEP}, {"adormi", EV_SLEEP},
+    {"trezeste te", EV_WAKE}, {"culca te", EV_SLEEP}, {"buna dimineata", EV_WAKE},
     {"cat e ceasul", EV_TIME}, {"ce ora e", EV_TIME}, {"cat e ora", EV_TIME},
     {"am o idee", EV_IDEA}, {"ideea", EV_IDEA},
     {"canta", EV_MUSIC}, {"muzica", EV_MUSIC}, {"danseaza", EV_MUSIC}, {"cantec", EV_MUSIC},
@@ -92,7 +109,7 @@ inline AnimEvent animEventFromText(const char *s) {
     {"ploua", EV_RAIN}, {"ploaie", EV_RAIN}, {"burnita", EV_RAIN}, {"ninsoare", EV_RAIN},
     {"salut", EV_WAVE}, {"buna seara", EV_WAVE}, {"hello", EV_WAVE},
   };
-  for (unsigned i = 0; i < sizeof T / sizeof T[0]; i++) if (strstr(s, T[i].p)) return T[i].e;
+  for (unsigned i = 0; i < sizeof T / sizeof T[0]; i++) if (animPhraseAt(s, T[i].p)) return T[i].e;
   return EV_NONE;
 }
 inline AnimId animIdFromName(const char *n) {
@@ -775,10 +792,8 @@ class Anim {
     float t = t_;
     float roll = sm((t - 300) / 250.0f) * (1 - sm((t - 2600) / 400.0f));
     float a = (t - 300) * 0.0042f;
-    float lid = 0.78f * sm(t / 400.0f) * (1 - sm((t - 3300) / 400.0f)) + 0.22f * (1 - sm(t / 400.0f)) + 0.22f * sm((t - 3300) / 400.0f);
     float sy = 1 - 0.22f * sm(t / 400.0f) * (1 - sm((t - 3300) / 400.0f));
     eyeBase(1, sy, 7 * cosf(a) * roll, 3 * sm(t / 400.0f) * (1 - sm((t - 3300) / 400.0f)) + 4 * sinf(a) * roll);
-    (void)lid;
     float mk = sm(t / 400.0f) * (1 - sm((t - 3300) / 400.0f));
     if (mk > 0.5f) fill(54, 55, 20, 2);                                                      // flat mouth
     for (int k = 0; k < 3; k++) if (t > 2400 + k * 350 && t < 3600) { int r = 1 + k; g_.disc(98 + k * 8, 14 - k * 4, r); }

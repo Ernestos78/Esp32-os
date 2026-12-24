@@ -1,5 +1,5 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Deskbot server (runs on the phone). Standard library only.
 
 ESP32 --POST /listen (raw int16 LE mono PCM, X-Rate: sample rate)--> this server
@@ -48,6 +48,7 @@ CFG = {
 SYSTEM = ("Esti un robot mic de birou, prietenos. Raspunde in romana, in maximum doua propozitii scurte, "
           "fara emoji si fara liste. Incepe raspunsul cu una din etichetele [happy] [neutral] [think] [sad].")
 HISTORY = []
+HISTORY_LOCK = threading.Lock()
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SETTINGS_PATH = os.environ.get("DESKBOT_SETTINGS", os.path.join(HERE, "settings.json"))
@@ -58,6 +59,7 @@ SECRET = ("api_key", "backup_key")
 
 MODELS_PATH = os.environ.get("DESKBOT_MODELS_FILE", os.path.join(HERE, "models.json"))
 MODEL_LOCK = threading.RLock()
+SETTINGS_LOCK = threading.Lock()
 PROC = {"name": None, "p": None, "ready": False}
 LAST_LOCAL = [None]
 
@@ -103,6 +105,20 @@ def stop_local():
         except subprocess.TimeoutExpired:
             p.kill()
             p.wait(5)
+
+
+def _shutdown_on_signal(*_):
+    # Signal handlers must not deadlock on MODEL_LOCK (another thread may hold
+    # it); make a non-blocking best-effort stop, then exit regardless.
+    if MODEL_LOCK.acquire(blocking=False):
+        try:
+            p = PROC["p"]
+            PROC.update(name=None, p=None, ready=False)
+        finally:
+            MODEL_LOCK.release()
+        if p and p.poll() is None:
+            p.terminate()
+    os._exit(0)
 
 
 def _ready(url):
@@ -184,11 +200,12 @@ def load_settings():
 
 
 def save_settings():
-    tmp = SETTINGS_PATH + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump({k: CFG[k] for k in EDITABLE + SECRET}, f, indent=2)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, SETTINGS_PATH)
+    with SETTINGS_LOCK:
+        tmp = SETTINGS_PATH + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({k: CFG[k] for k in EDITABLE + SECRET}, f, indent=2)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, SETTINGS_PATH)
 
 
 def log_event(src, heard, text, mood):
@@ -265,7 +282,8 @@ def transcribe_groq(pcm, rate):
     with tempfile.TemporaryDirectory() as d:
         wav = os.path.join(d, "in.wav")
         pcm_to_wav(pcm, rate, wav)
-        data = open(wav, "rb").read()
+        with open(wav, "rb") as f:
+            data = f.read()
     bnd = "----deskbot" + os.urandom(8).hex()
     parts = []
     for k, v in (("model", CFG["stt_model"]), ("language", CFG["whisper_lang"]), ("response_format", "json"), ("temperature", "0")):
@@ -292,13 +310,14 @@ def transcribe_gemini(pcm, rate, key=None, model=None):
     with tempfile.TemporaryDirectory() as d:
         wav = os.path.join(d, "in.wav")
         pcm_to_wav(pcm, rate, wav)
-        b64 = base64.b64encode(open(wav, "rb").read()).decode()
+        with open(wav, "rb") as f:
+            b64 = base64.b64encode(f.read()).decode()
     lang = {"ro": "romana", "en": "engleza"}.get(CFG["whisper_lang"], CFG["whisper_lang"])
     body = {"contents": [{"parts": [
         {"text": "Transcrie exact ce se spune in acest audio (limba: %s). Raspunde DOAR cu textul transcris, fara ghilimele si fara comentarii. "
                  "Daca nu se aude nicio vorbire, raspunde cu un text gol." % lang},
         {"inline_data": {"mime_type": "audio/wav", "data": b64}}]}],
-        "generationConfig": {"temperature": 0, "maxOutputTokens": 200}}
+        "generationConfig": {"maxOutputTokens": 200}}
     url = os.environ.get("DESKBOT_STT_URL") or "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent" % (model or CFG["stt_model"])
     req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json", "x-goog-api-key": key})
     with urllib.request.urlopen(req, timeout=60) as r:
@@ -310,13 +329,15 @@ def transcribe_gemini(pcm, rate, key=None, model=None):
 
 
 STATS = {"day": "", "stt": 0, "llm": 0, "backup": 0}
+STATS_LOCK = threading.Lock()
 
 
 def count(kind):
     today = time.strftime("%Y-%m-%d")
-    if STATS["day"] != today:
-        STATS.update(day=today, stt=0, llm=0, backup=0)
-    STATS[kind] += 1
+    with STATS_LOCK:
+        if STATS["day"] != today:
+            STATS.update(day=today, stt=0, llm=0, backup=0)
+        STATS[kind] += 1
 
 
 def transcribe(pcm, rate):
@@ -342,7 +363,7 @@ def transcribe(pcm, rate):
 
 def pc(action, **kw):
     if not CFG["pc_url"].startswith("http"):
-        return {"ok": False, "error": "pc_url nesetat"}
+        return False
     req = urllib.request.Request(CFG["pc_url"], json.dumps({"action": action, **kw}).encode(),
                                  {"X-Token": CFG["pc_token"], "Content-Type": "application/json"})
     try:
@@ -370,6 +391,13 @@ APPS = {"firefox": "firefox", "browser": "firefox", "internet": "firefox", "term
 
 
 MOOD_TAG = re.compile(r"\s*\[(happy|neutral|think|sad|angry|sleepy|love|surprised|wink)\]\s*")
+THINK_TAG = re.compile(r"<think>.*?(?:</think>|$)", re.S)
+
+
+def strip_think(s):
+    return THINK_TAG.sub("", s).strip()
+
+
 VISION_PROMPT = ("Descrie in romana, in maximum doua propozitii scurte, ce se vede in imagine. Daca e o piesa electronica, "
                  "un cip sau un obiect cu inscriptii, spune ce este si citeste inscriptiile.")
 READ_PROMPT = "Citeste exact textul din imagine si spune-l pe scurt. Daca nu e niciun text, spune asta."
@@ -388,7 +416,13 @@ def vision_ask(prompt):
     mode = CFG["llm_mode"]
     try:
         if mode == "api" and CFG["api_key"]:
-            out = llm_call(CFG["api_url"], dict(body, model=CFG["vision_model"] or CFG["api_model"]), CFG["api_key"], timeout=120)
+            try:
+                out = llm_call(CFG["api_url"], dict(body, model=CFG["vision_model"] or CFG["api_model"]), CFG["api_key"], timeout=120)
+            except Exception as e:
+                if not CFG["backup_key"]:
+                    raise
+                print("[vision] main API failed (%s) -> Gemini backup" % str(e)[:60], flush=True)
+                out = llm_call(PROVIDERS["gemini"]["url"], dict(body, model="gemini-3.8-flash", max_tokens=768, reasoning_effort="low"), CFG["backup_key"], timeout=120)
         else:
             ent = next((m for m in load_models() if m.get("vision")), None)
             if not ent:
@@ -479,9 +513,11 @@ def llm_call(url, body, key="", timeout=120):
 
 
 def llm(t):
-    HISTORY.append({"role": "user", "content": t})
-    del HISTORY[:-6]
-    body = {"messages": [{"role": "system", "content": SYSTEM}] + HISTORY, "max_tokens": 70, "temperature": 0.7}
+    with HISTORY_LOCK:
+        HISTORY.append({"role": "user", "content": t})
+        del HISTORY[:-6]
+        history = list(HISTORY)
+    body = {"messages": [{"role": "system", "content": SYSTEM}] + history, "max_tokens": 70, "temperature": 0.7}
     mode, out = CFG["llm_mode"], None
     if mode == "api" and CFG["api_key"]:
         try:
@@ -496,13 +532,17 @@ def llm(t):
                 except Exception as e2:
                     print("[api] Gemini backup failed too:", str(e2)[:80], flush=True)
     if out is None and mode == "api" and not os.environ.get("DESKBOT_LOCAL_FALLBACK"):
-        HISTORY.pop()
+        with HISTORY_LOCK:
+            if HISTORY:
+                HISTORY.pop()
         return "Am atins limita API de azi.", "sad"
     if out is None:
         local = mode if mode != "api" else (LAST_LOCAL[0] if LAST_LOCAL[0] in dict(parse_models()) else parse_models()[0][0])
         ensure_model(local)
         out = llm_call(dict(parse_models())[local], body)
-    HISTORY.append({"role": "assistant", "content": out})
+    out = strip_think(out)
+    with HISTORY_LOCK:
+        HISTORY.append({"role": "assistant", "content": out})
     mood = "neutral"
     m = MOOD_TAG.match(out)
     if m:
@@ -533,6 +573,10 @@ def shorten(s):
     return s if len(s) <= CFG["max_chars"] else s[: CFG["max_chars"] - 1].rsplit(" ", 1)[0] + "."
 
 
+class BadRequest(Exception):
+    pass
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -550,9 +594,14 @@ class H(BaseHTTPRequestHandler):
         return hmac.compare_digest(self.headers.get("X-Token", ""), CFG["token"])
 
     def body(self, limit=600_000):
-        n = int(self.headers.get("Content-Length", "0"))
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+        except (TypeError, ValueError):
+            raise BadRequest("bad content-length")
+        if n < 0:
+            raise BadRequest("bad content-length")
         if n > limit:
-            raise ValueError("too big")
+            raise BadRequest("too big")
         return self.rfile.read(n)
 
     def do_GET(self):
@@ -565,12 +614,14 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/state":
             with LOCK:
                 ev = list(EVENTS)
+            with STATS_LOCK:
+                stats = dict(STATS)
             return self.send(200, {"events": ev, "apps": sorted(set(APPS.values())),
                                    "pc_online": pc("ping"),
                                    "faces": list(FACES), "robot": robot_state(),
                                    "settings": {k: CFG[k] for k in EDITABLE}, "model_names": [n for n, _ in parse_models()],
                                    "model_state": {"running": PROC["name"], "ready": PROC["ready"]},
-                                   "cam": CAM.state(), "api_key_set": bool(CFG["api_key"]), "backup_key_set": bool(CFG["backup_key"]), "api_calls": dict(STATS)})
+                                   "cam": CAM.state(), "api_key_set": bool(CFG["api_key"]), "backup_key_set": bool(CFG["backup_key"]), "api_calls": stats})
         if path == "/api/cam.jpg":
             j = CAM.latest()
             return self.send(200, j, "image/jpeg") if j else self.send(404, {"error": "no frame"})
@@ -615,9 +666,19 @@ class H(BaseHTTPRequestHandler):
                     return self.send(200, {"ok": True})
                 return self.send(200, CAM.ingest(raw))
             if path == "/listen":
-                heard = transcribe(raw, int(self.headers.get("X-Rate", "16000")))
+                try:
+                    rate = int(self.headers.get("X-Rate", "16000"))
+                except (TypeError, ValueError):
+                    return self.send(400, {"error": "X-Rate invalid"})
+                if rate <= 0:
+                    return self.send(400, {"error": "X-Rate invalid"})
+                heard = transcribe(raw, rate)
                 return self.answer("voce", heard)
             data = json.loads(raw or b"{}")
+            if not isinstance(data, dict):
+                return self.send(400, {"error": "expected JSON object"})
+        except BadRequest as e:
+            return self.send(400, {"error": str(e)[:80]})
         except Exception as e:
             log_event("eroare", "", str(e)[:80], "sad")
             msg = str(e)[:80] if "cheia API" in str(e) else "Nu te-am auzit."
@@ -667,6 +728,10 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {"ok": ok})
         if path == "/api/settings":
             old_mode = CFG["llm_mode"]
+            for k in ("api_url", "pc_url"):
+                v = data.get(k)
+                if isinstance(v, str) and v.strip() and not v.strip().startswith(("http://", "https://")):
+                    return self.send(400, {"ok": False, "error": "%s trebuie sa fie http/https" % k})
             for k in EDITABLE:
                 if isinstance(data.get(k), str):
                     CFG[k] = data[k].strip()
@@ -704,7 +769,7 @@ if __name__ == "__main__":
     if CFG["token"] == "schimba-ma":
         print("WARNING: set DESKBOT_TOKEN")
     print(f"Deskbot panel: http://<ip-telefon>:{CFG['listen_port']}/")
-    signal.signal(signal.SIGTERM, lambda *a: (stop_local(), os._exit(0)))
+    signal.signal(signal.SIGTERM, _shutdown_on_signal)
     if CFG["llm_mode"] != "api" and valid_mode(CFG["llm_mode"]):
         set_mode(CFG["llm_mode"])
     ThreadingHTTPServer((CFG["listen_host"], CFG["listen_port"]), H).serve_forever()

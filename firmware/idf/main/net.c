@@ -230,7 +230,7 @@ void net_ip(char *out, size_t cap) {
 }
 
 int net_rssi(void) {
-  if (!connected) return 0;
+  if (!connected) return -127;
   /* The UI asks for this every frame; the Wi-Fi driver call is comparatively
      expensive, so a 2 s cache is plenty for an RSSI indicator. */
   int64_t now = esp_timer_get_time() / 1000;

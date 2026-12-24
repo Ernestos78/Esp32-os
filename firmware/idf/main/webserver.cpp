@@ -43,6 +43,7 @@ static std::string htmlEsc(const std::string &s) {
     else if (c == '<') o += "&lt;";
     else if (c == '>') o += "&gt;";
     else if (c == '"') o += "&quot;";
+    else if (c == '\'') o += "&#39;";
     else o.push_back(c);
   }
   return o;

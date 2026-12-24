@@ -16,7 +16,7 @@
 // numeric IPv4 address or our own name, with an optional ":port". No Host
 // header (HTTP/1.0 tools) is allowed; browsers always send one.
 inline bool host_allowed(const char *host) {
-  if (!host || !host[0]) return true;
+  if (!host || !host[0]) return false;
   size_t n = strcspn(host, ":");
   static const char *names[] = {"deskbot", "deskbot.local", "deskbot.lan", "deskbot.home"};
   for (const char *x : names)

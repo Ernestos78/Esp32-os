@@ -165,11 +165,28 @@ inline int spoken_duration_sec(const std::string &n, int *outUnitSecs = nullptr,
     if (is_hour(t[i])) { int v = count_before(i, &f); if (f) { h = v; anyCount = true; } lastUnit = 3600; }
     else if (is_min(t[i])) { int v = count_before(i, &f); if (f) { m = v; anyCount = true; } lastUnit = 60; }
     else if (is_sec(t[i])) { int v = count_before(i, &f); if (f) { s = v; anyCount = true; } lastUnit = 1; }
-    else if (bare < 0 && t[i] != "o" && t[i] != "un") {
+    /* a bare number may not start at a filler ("de"/"si" would reach a following
+       article and read "... si un cronometru" as 1 minute), and the count in
+       "trei sferturi" belongs to the fraction */
+    else if (bare < 0 && t[i] != "o" && t[i] != "un" && t[i] != "de" && t[i] != "si" &&
+             !(i + 1 < t.size() && t[i + 1] == "sferturi")) {
       int v = 0;
       if (count_at(i, &v)) bare = v;
     }
   }
+  int quarters = 1;                          /* "trei sferturi" = 3 x 1/4 */
+  bool unitSaid = false;
+  for (size_t i = 0; i < t.size(); i++) {
+    if (is_hour(t[i]) || is_min(t[i]) || is_sec(t[i])) unitSaid = true;
+    if (t[i] == "sferturi") {
+      bool f = false;
+      int v = count_before(i, &f);
+      if (f && v >= 1 && v <= 3) quarters = v;
+    }
+  }
+  /* "un sfert" / "o jumatate" with no unit word means of an hour */
+  if (!unitSaid && bare < 0) lastUnit = 3600;
+
   if (!anyCount) {
     if (bare < 0) {
       if (!half && !quart) return 0;         /* "o ora"/"ora" alone or plain chatter */
@@ -180,7 +197,7 @@ inline int spoken_duration_sec(const std::string &n, int *outUnitSecs = nullptr,
 
   int64_t total = (int64_t)h * 3600 + (int64_t)m * 60 + s;
   if (half)  total += lastUnit / 2;          /* half of the last unit mentioned */
-  if (quart) total += lastUnit / 4;
+  if (quart) total += quarters * (lastUnit / 4);
   if (total <= 0) return 0;
   if (total > 24 * 3600) return -1;
   if (outUnitSecs) *outUnitSecs = lastUnit;

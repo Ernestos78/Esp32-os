@@ -40,6 +40,14 @@ static void test_durations() {
   CHECK(secs("porneste timerul") == 0);       // nothing numeric: not a duration
   CHECK(secs("pune timer 25 ore") == -1);     // over the 24 h cap
   CHECK(secs("ce faci") == 0);
+  CHECK(secs("pune timer de o jumatate de ora") == 1800);   // was 31 min
+  CHECK(secs("pune timer trei sferturi de ora") == 2700);   // was 18 min
+  CHECK(secs("o ora si trei sferturi") == 6300);
+  CHECK(secs("pune timer un sfert") == 900);                // was 15 s
+  CHECK(secs("o jumatate de minut") == 30);
+  CHECK(secs("5 minute si jumatate") == 330);
+  CHECK(secs("cum functioneaza un timer de o data") == 0);  // was 1 min
+  CHECK(secs("ce e un timer si un cronometru") == 0);       // was 1 min
 }
 
 static void test_wrap_cap() {

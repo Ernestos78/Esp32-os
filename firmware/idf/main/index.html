@@ -254,6 +254,74 @@ kbd{font:500 10px/1 var(--font-mono);padding:4px 6px;border-radius:var(--r-sm);b
 .toast.err{border-left-color:var(--err)}.toast.warn{border-left-color:var(--warn)}
 .toast b{display:block;font:500 9.5px/1 var(--font-mono);letter-spacing:.06em;text-transform:uppercase;color:var(--ok);margin-bottom:3px}
 .toast.err b{color:var(--err)}.toast.warn b{color:var(--warn)}
+
+/* ===================== polish vizual v2 ===================== */
+/* fundal: halou ambiental discret sus + grilă puțin mai vizibilă */
+.bg::before{content:"";position:absolute;inset:0;background:radial-gradient(70% 46% at 50% -8%,rgba(77,201,148,.10),transparent 68%),radial-gradient(46% 34% at 88% 4%,rgba(91,155,217,.07),transparent 70%)}
+.bg-grid{opacity:.06}
+
+/* header: logo cu glow + linie de separare fină */
+header{box-shadow:0 1px 0 rgba(255,255,255,.025),0 10px 34px rgba(0,0,0,.38)}
+.mark{transition:opacity .15s}
+.mark:hover{opacity:.93}
+.mark svg .eye{filter:drop-shadow(0 0 5px rgba(77,201,148,.5))}
+.mark:hover svg .eye{filter:drop-shadow(0 0 9px rgba(98,213,164,.85))}
+.links a{position:relative}
+.links a.on::after{content:"";position:absolute;left:12px;right:12px;bottom:3px;height:2px;border-radius:2px;background:linear-gradient(90deg,var(--ok),var(--ok-hi))}
+
+/* carduri: adâncime + lift subtil la hover */
+.card{background:linear-gradient(180deg,var(--bg-2) 0%,var(--bg-1) 60%);box-shadow:inset 0 1px 0 rgba(255,255,255,.028),0 1px 2px rgba(0,0,0,.35);transition:border-color .18s,box-shadow .18s,transform .18s}
+.card:hover{border-color:var(--bd-2);box-shadow:inset 0 1px 0 rgba(255,255,255,.045),0 7px 24px rgba(0,0,0,.42)}
+
+/* buton principal: gradient + halo */
+.btn{transition:border-color .15s,background .15s,transform .12s,box-shadow .15s}
+.btn:hover{transform:translateY(-1px)}
+.btn:active{transform:translateY(0)}
+.btn.pri{background:linear-gradient(180deg,var(--ok-hi),var(--ok-lo));box-shadow:0 2px 14px rgba(77,201,148,.26)}
+.btn.pri:hover{background:linear-gradient(180deg,#74e0b0,var(--ok));box-shadow:0 4px 18px rgba(77,201,148,.4)}
+
+/* pastilă live: punct pulsant (nu se mai re-randează la fiecare poll) */
+.pill.live i{animation:pulselive 1.9s ease-in-out infinite}
+@keyframes pulselive{0%,100%{box-shadow:0 0 0 0 rgba(77,201,148,.55)}55%{box-shadow:0 0 0 4px rgba(77,201,148,0)}}
+@media(prefers-reduced-motion:reduce){.pill.live i{animation:none}}
+
+/* titluri de secțiune: gradient text + accent */
+.sec-head{position:relative}
+.sec-head::before{content:"";position:absolute;left:0;bottom:-1px;width:64px;height:2px;border-radius:2px;background:linear-gradient(90deg,var(--ok),transparent)}
+@supports((-webkit-background-clip:text) or (background-clip:text)){
+.sec-head h2{background:linear-gradient(180deg,var(--tx-1),#a7a7b4);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}}
+
+/* ecran OLED: adâncime CRT (vinetă fină) — doar cosmetic, nu afectează simularea */
+.bezel-wrap{background:linear-gradient(180deg,var(--bg-3),var(--bg-2));box-shadow:inset 0 1px 0 rgba(255,255,255,.045),0 12px 34px rgba(0,0,0,.45)}
+.bezel::after{content:"";position:absolute;inset:0;z-index:3;pointer-events:none;background:radial-gradient(132% 100% at 50% 42%,transparent 60%,rgba(0,0,0,.5));box-shadow:inset 0 0 0 1px rgba(255,255,255,.035),inset 0 0 24px rgba(0,0,0,.65)}
+
+/* interacțiuni: lift la hover pentru elementele „apăsabile” */
+.mood,.mode,.tg,.gp,.kvi,.tl,.ep,.stk{transition:border-color .16s,background .16s,color .16s,transform .12s,box-shadow .16s}
+.mood:hover,.mode:hover,.tg:hover{transform:translateY(-1px)}
+.kvi:hover,.tl:hover,.ep:hover{border-color:var(--bd-2)}
+.gp.use:hover,.gp.err:hover{border-color:var(--tx-2);transform:translateY(-1px)}
+.mood.on,.mode.on{box-shadow:0 0 0 1px var(--ok-bd),0 6px 18px rgba(77,201,148,.15)}
+.sw{transition:border-color .15s,transform .12s,box-shadow .15s}
+.sw:hover{transform:translateY(-1px)}
+.sw.on{box-shadow:0 0 0 2px rgba(10,10,12,.85),0 0 0 3px var(--tx-1)}
+
+/* toast: intrare animată */
+.toast{animation:toastin .26s cubic-bezier(.22,1,.36,1)}
+@keyframes toastin{from{opacity:0;transform:translateX(18px)}to{opacity:1;transform:none}}
+@media(prefers-reduced-motion:reduce){.toast{animation:none}}
+
+/* bare de progres fluide */
+.gauge b,.bar i,.hfill i{transition:width .45s cubic-bezier(.22,1,.36,1)}
+
+/* scrollbar global subțire */
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--bd-2);border-radius:6px;border:2px solid transparent;background-clip:padding-box}
+::-webkit-scrollbar-thumb:hover{background:var(--bd-3);border:2px solid transparent;background-clip:padding-box}
+
+/* footer: fără dublă linie */
+footer .fin{border-top:0}
+
 @media(max-width:1180px){:root{--rail:300px}.tele{grid-template-columns:repeat(3,1fr)}.vision,.brain,.pins,.audit{grid-template-columns:1fr}.fin{grid-template-columns:1fr}}
 @media(max-width:900px){.links{display:none}.burger{display:inline-flex}.console{grid-template-columns:1fr}.rail{position:static;max-height:none;overflow:visible}.moods{grid-template-columns:repeat(3,1fr)}.grid7{grid-template-columns:repeat(4,1fr)}.gpio{grid-template-columns:repeat(6,1fr)}.mobmenu{position:fixed;top:var(--nav);left:0;right:0;z-index:59;display:none;flex-direction:column;background:var(--bg-1);border-bottom:1px solid var(--bd-1);padding:8px 16px 12px}.mobmenu.on{display:flex}.mobmenu a{padding:12px 6px;color:var(--tx-2);text-decoration:none;font-weight:500;font-size:14px;border-bottom:1px solid var(--bd-1)}.mobmenu a.on{color:var(--tx-1)}}
 @media(max-width:620px){main{padding-left:16px;padding-right:16px}.tele{grid-template-columns:repeat(2,1fr)}.grid3,.grid2{grid-template-columns:1fr 1fr}.grid7{grid-template-columns:repeat(3,1fr)}.moods{grid-template-columns:repeat(3,1fr)}.modes{grid-template-columns:1fr}.seg{grid-template-columns:1fr}.kv{grid-template-columns:1fr}.nav{gap:10px;padding:0 16px}.mark i{display:none}.li{grid-template-columns:52px 1fr;gap:6px}.li em{grid-column:2;font-size:8.5px}.li span{grid-column:2}}
@@ -916,7 +984,7 @@ function useDemo(){S.live=false;S.online=false;S.demo=true;S.base="";
 try{localStorage.removeItem("deskbot.base");}catch(e){}
 setPill("demo");$("conn").classList.remove("on");S.cfg=Object.assign({},DEMO_CFG);fillPins(S.cfg);
 toast("Mod demo","Telemetrie simulată, toate comenzile răspund local.","warn");}
-function setPill(k){const p=$("pill");p.className="pill "+k;
+function setPill(k){const p=$("pill");if(p.dataset.k===k)return;p.dataset.k=k;p.className="pill "+k;
 p.innerHTML='<i></i><span>'+(k==="live"?"LIVE":k==="demo"?"DEMO":"OFFLINE")+"</span>";}
 function toggleConn(){$("conn").classList.toggle("on");}
 
@@ -1478,7 +1546,7 @@ $("camPh").style.display="none";
 if(S.demo||!S.live||!S.online){
 if(S.demo){const cv=demoFrame();cv.style.display="block";$("camImg").style.display="none";applyCamFx();
 $("camTime").textContent=new Date().toLocaleTimeString("ro-RO");$("camStamp").textContent="cadru simulat";}
-else{$("camStamp").textContent="robot offline — fără cadru";toast("Camera","Robotul nu răspunde.","warn");}
+else{$("camPh").style.display="grid";$("camStamp").textContent="robot offline — fără cadru";toast("Camera","Robotul nu răspunde.","warn");}
 return;}
 const im=$("camImg");
 $("camStamp").textContent="se capturează…";

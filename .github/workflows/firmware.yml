@@ -223,6 +223,16 @@ jobs:
           name: deskbot-esp32s3-idf
           path: dist-bin
 
+      # action-gh-release does not move an existing tag, so "latest" would keep
+      # pointing at the first commit it was created on.
+      - name: Move the "latest" tag to this commit
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/latest" -f sha="$GITHUB_SHA" -F force=true \
+            || gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref=refs/tags/latest -f sha="$GITHUB_SHA"
+
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:

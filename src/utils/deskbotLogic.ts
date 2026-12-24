@@ -157,7 +157,10 @@ export function parseMoodReply(raw: string): { mood: DeskbotMood; text: string }
 export function validateMacAddress(mac: string): boolean {
   const trimmed = mac.trim();
   if (!trimmed) return true; // optional field
-  const hex = trimmed.replace(/[^0-9a-fA-F]/g, '');
+  // Mirror firmware wol_parse_mac(): only ':', '-', '.' and whitespace separators
+  // are allowed and nothing is silently ignored — junk means an invalid MAC.
+  if (!/^[0-9a-fA-F:.\s-]+$/.test(trimmed)) return false;
+  const hex = trimmed.replace(/[:.\s-]/g, '');
   return hex.length === 12;
 }
 
@@ -242,8 +245,10 @@ export function routeLocalCommand(
 }
 
 export function isForbiddenEsp32S3Pin(pin: number): string | null {
+  // Mirror firmware/idf/main/config.h config_pin_valid(): -1 means "unused".
+  if (pin === -1) return null;
   if (!Number.isInteger(pin) || pin < 1 || pin > 48) {
-    return `GPIO ${pin} este în afara intervalului valid (1–48).`;
+    return `GPIO ${pin} este în afara intervalului valid (1–48, sau -1 pentru nefolosit).`;
   }
   if (pin >= 26 && pin <= 37) {
     return `GPIO ${pin} este rezervat pentru Flash / Octal PSRAM (config.c îl refuză).`;
@@ -253,6 +258,9 @@ export function isForbiddenEsp32S3Pin(pin: number): string | null {
   }
   if (pin === 43 || pin === 44) {
     return `GPIO ${pin} este UART0 (serial / monitor).`;
+  }
+  if (pin === 45 || pin === 46) {
+    return `GPIO ${pin} este un pin strapping (config.c îl refuză).`;
   }
   return null;
 }

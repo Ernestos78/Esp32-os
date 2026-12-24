@@ -122,15 +122,63 @@ static size_t jsonValuePos(const std::string &body, const char *key) {
 static std::string jsonGetStr(const std::string &body, const char *key) {
   size_t pos = jsonValuePos(body, key);
   if (pos == std::string::npos || pos >= body.size() || body[pos] != '"') return "";
+  /* Reads 4 hex digits at body[at..at+3]; false if any is not a hex digit. */
+  auto hex4 = [&](size_t at, unsigned &cp) -> bool {
+    cp = 0;
+    for (int i = 0; i < 4; i++) {
+      if (at + (size_t)i >= body.size()) return false;
+      char h = body[at + i];
+      unsigned v;
+      if (h >= '0' && h <= '9') v = (unsigned)(h - '0');
+      else if (h >= 'a' && h <= 'f') v = (unsigned)(h - 'a' + 10);
+      else if (h >= 'A' && h <= 'F') v = (unsigned)(h - 'A' + 10);
+      else return false;
+      cp = (cp << 4) | v;
+    }
+    return true;
+  };
   pos++;
   std::string out;
   while (pos < body.size() && body[pos] != '"') {
     if (body[pos] == '\\' && pos + 1 < body.size()) {
-      pos++;
-      if (body[pos] == 'n') out.push_back(' ');
-      else if (body[pos] == 'r') out.push_back(' ');
-      else if (body[pos] == 't') out.push_back(' ');
-      else out.push_back(body[pos]);
+      char e = body[++pos];
+      /* Whitespace escapes collapse to a single space, as before; \b and \f used
+         to leak through as the literal letters 'b' / 'f'. */
+      if (e == 'n' || e == 'r' || e == 't' || e == 'b' || e == 'f') {
+        out.push_back(' ');
+      } else if (e == 'u' && pos + 4 < body.size()) {
+        unsigned cp = 0;
+        if (!hex4(pos + 1, cp)) {
+          out.push_back('u');           /* not a valid escape: keep the literal */
+        } else {
+          pos += 4;
+          if (cp >= 0xD800 && cp <= 0xDBFF && pos + 6 < body.size() &&
+              body[pos + 1] == '\\' && body[pos + 2] == 'u') {
+            unsigned lo = 0;
+            if (hex4(pos + 3, lo) && lo >= 0xDC00 && lo <= 0xDFFF) {
+              cp = 0x10000u + ((cp - 0xD800u) << 10) + (lo - 0xDC00u);
+              pos += 6;
+            }
+          }
+          if (cp < 0x80) {
+            out.push_back((char)cp);
+          } else if (cp < 0x800) {
+            out.push_back((char)(0xC0 | (cp >> 6)));
+            out.push_back((char)(0x80 | (cp & 0x3F)));
+          } else if (cp < 0x10000) {
+            out.push_back((char)(0xE0 | (cp >> 12)));
+            out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back((char)(0x80 | (cp & 0x3F)));
+          } else {
+            out.push_back((char)(0xF0 | (cp >> 18)));
+            out.push_back((char)(0x80 | ((cp >> 12) & 0x3F)));
+            out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back((char)(0x80 | (cp & 0x3F)));
+          }
+        }
+      } else {
+        out.push_back(e);
+      }
     } else {
       out.push_back(body[pos]);
     }
@@ -139,16 +187,37 @@ static std::string jsonGetStr(const std::string &body, const char *key) {
   return out;
 }
 
-static std::string readBody(httpd_req_t *r, size_t maxLen) {
-  if (r->content_len <= 0 || (size_t)r->content_len > maxLen) return "";
-  std::string body(r->content_len, '\0');
-  int got = 0;
-  while ((size_t)got < (size_t)r->content_len) {
+/* A JSON body (object/array) must never be parsed as a form: otherwise a string
+   value like "x&mode=2" could spoof a parameter that was omitted/empty. */
+static bool bodyIsJson(const std::string &body) {
+  size_t i = 0;
+  while (i < body.size() && (body[i] == ' ' || body[i] == '\t' || body[i] == '\r' || body[i] == '\n')) i++;
+  return i < body.size() && (body[i] == '{' || body[i] == '[');
+}
+
+/* Reads the request body into `body`. When `ok` is given it is set to false if
+   the body was truncated or the socket failed, so a state-changing handler can
+   answer 400 instead of pretending the write succeeded. A request with no body
+   (content_len == 0) is not an error. HTTPD_SOCK_ERR_TIMEOUT is transient, so a
+   slow client gets a few retries before we give up. */
+static std::string readBody(httpd_req_t *r, size_t maxLen, bool *ok = nullptr) {
+  if (ok) *ok = true;
+  if (r->content_len == 0) return "";
+  if ((size_t)r->content_len > maxLen) { if (ok) *ok = false; return ""; }
+  std::string body((size_t)r->content_len, '\0');
+  size_t got = 0;
+  int timeouts = 0;
+  while (got < (size_t)r->content_len) {
     int n = httpd_req_recv(r, &body[got], r->content_len - got);
-    if (n <= 0) break;
-    got += n;
+    if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+      if (++timeouts <= 10) { vTaskDelay(1); continue; }
+      if (ok) *ok = false;
+      return "";
+    }
+    if (n <= 0) { if (ok) *ok = false; return ""; }
+    timeouts = 0;
+    got += (size_t)n;
   }
-  if ((size_t)got != (size_t)r->content_len) return "";   /* never parse a truncated body */
   body.resize(got);
   return body;
 }
@@ -156,6 +225,7 @@ static std::string readBody(httpd_req_t *r, size_t maxLen) {
 static std::string getParam(const std::string &body, const char *key) {
   std::string v = jsonGetStr(body, key);
   if (!v.empty()) return v;
+  if (bodyIsJson(body)) return "";   /* JSON body: never fall back to form parsing */
   auto f = parseForm(body);
   return f.count(key) ? f[key] : "";
 }
@@ -170,6 +240,7 @@ static bool getBoolParam(const std::string &body, const char *key, bool fallback
     if (body[pos] == '1') return true;
     if (body[pos] == '0') return false;
   }
+  if (bodyIsJson(body)) return fallback;
   auto f = parseForm(body);
   if (f.count(key)) return (f[key] == "1" || f[key] == "true" || f[key] == "on");
   return fallback;
@@ -183,6 +254,7 @@ static int getIntParam(const std::string &body, const char *key, int fallback) {
       (body[pos] == '-' || (body[pos] >= '0' && body[pos] <= '9'))) {
     return (int)strtol(body.c_str() + pos, nullptr, 10);
   }
+  if (bodyIsJson(body)) return fallback;
   auto f = parseForm(body);
   if (f.count(key) && !f[key].empty()) return (int)strtol(f[key].c_str(), nullptr, 10);
   return fallback;
@@ -196,6 +268,7 @@ static float getFloatParam(const std::string &body, const char *key, float fallb
       (body[pos] == '-' || body[pos] == '.' || (body[pos] >= '0' && body[pos] <= '9'))) {
     return strtof(body.c_str() + pos, nullptr);
   }
+  if (bodyIsJson(body)) return fallback;
   auto f = parseForm(body);
   if (f.count(key) && !f[key].empty()) return strtof(f[key].c_str(), nullptr);
   return fallback;
@@ -209,6 +282,7 @@ static int64_t getInt64Param(const std::string &body, const char *key, int64_t f
       (body[pos] == '-' || (body[pos] >= '0' && body[pos] <= '9'))) {
     return strtoll(body.c_str() + pos, nullptr, 10);
   }
+  if (bodyIsJson(body)) return fallback;
   auto f = parseForm(body);
   if (f.count(key) && !f[key].empty()) return strtoll(f[key].c_str(), nullptr, 10);
   return fallback;
@@ -1017,6 +1091,7 @@ const DEF_OPT={gx:0,gy:0,scale:1,breath:1,blink:1,glow:.7,trail:.18,zoom:1,phos:
 grid:false,scan:false,auto:true,cursor:true,sh:false,mirror:false,spark:true,compact:false};
 let opt=Object.assign({},DEF_OPT);
 try{const s=localStorage.getItem("deskbot.optics");if(s)opt=Object.assign(opt,JSON.parse(s));}catch(e){}
+if(!PHOS[opt.phos])opt.phos=DEF_OPT.phos;   /* valoare veche/necunoscută în localStorage nu mai blochează bucla */
 const saveOptics=()=>{try{localStorage.setItem("deskbot.optics",JSON.stringify(opt));}catch(e){}};
 
 /* live = a robot address is configured (we WANT real telemetry)
@@ -1312,7 +1387,9 @@ else if(m==="cyber"&&h>4){
 const sc=Math.round((Math.sin(t*7)*.5+.5)*(w-8))+4;
 COL=0;gbox(x,y+(h>>1)-1,w,3);COL=1;gdisc(x+sc,y+(h>>1),3);}
 else if(h>18&&p[3]<.20&&p[5]<.10&&E.blink<.20&&m!=="sleepy"){
-COL=0;grbox(x+(w>>2)-Math.round(E.gX*2),y+(h>>2)-Math.round(E.gY*1.5),4,4,1);}
+const sx2=x+(w>>2)-Math.round(E.gX*2),sy2=y+(h>>2)-Math.round(E.gY*1.5);
+COL=0;grbox(sx2,sy2,5,5,2);            /* elev, puțin mai mare (ca eyes.h) */
+COL=1;grbox(sx2+1,sy2+1,2,2,1);}       /* catchlight */
 if(m==="shy"){COL=1;for(let b=-1;b<=1;b++)gline(cx+b*4-1,y+h+5,cx+b*4+1,y+h+3);}
 }
 if(opt.spark&&!compact&&(m==="excited"||m==="party"||m==="dizzy")){
@@ -1326,7 +1403,7 @@ if(E.cur[18]>.25){const mr=Math.round(2+E.cur[18]*2.5);gdisc(mx,my,mr);COL=0;gdi
 else{const hw=Math.round(E.cur[16]*.5),drop=Math.round(E.cur[17]*4);
 gline(mx-hw,my-(drop>>1),mx,my+drop);gline(mx,my+drop,mx+hw,my-(drop>>1));}}
 const st=S.st||{};
-if(st.listening||now<wakeUntil){COL=1;gdisc(6+shift,6,Math.sin(t*12)>0?3:2);}
+if(st.listening||now<wakeUntil){COL=1;gdisc(6+shift,13,Math.sin(t*12)>0?3:2);}
 if(sub.on){
 if(now-sub.t0>4000){sub.t0=now;sub.page++;
 if(sub.page*2>=sub.lines.length){sub.on=false;$("subMeta").textContent="";}}
@@ -1377,9 +1454,15 @@ if(typeof st.timer_left_s==="number"&&st.timer_left_s>=0){
 const m=Math.floor(st.timer_left_s/60),sc=st.timer_left_s%60;
 const txt=String(Math.min(99,m)).padStart(2,"0")+":"+String(sc).padStart(2,"0");
 gtext(64-((txt.length*6-1)>>1),0,txt);}
-/* termic */
+/* termic: exclamarea doar la limit/critical (ca hud.h thermometer) */
 if(st.cam_state&&st.cam_state!=="ok"){COL=1;grbox(106,1,3,8,1);gdisc(107,9,2);
-px(107,3);px(107,5);}
+if(st.cam_state==="limit"||st.cam_state==="critical"){px(107,3);px(107,5);}}
+/* puncte "busy" + Zzz (ca hud.h draw()) */
+if(st.busy&&!(typeof st.timer_left_s==="number"&&st.timer_left_s>=0)){
+const ph=Math.floor(performance.now()/220)%3;
+for(let i=0;i<3;i++){const bx=58+i*6;COL=1;if(i===ph)gdisc(bx,4,2);else{px(bx,4);px(bx+1,4);}}}
+if(st.away){const o=Math.floor(performance.now()/700)%3;
+px(100+o,4+o);px(102+o,4+o);px(101+o,5+o);px(100+o,6+o);px(102+o,6+o);}
 }
 
 function loop(ts){
@@ -1505,7 +1588,7 @@ function askInput(){const v=$("askIn").value.trim();if(!v)return;$("askIn").valu
 async function quick(t){
 lastSub="";
 const n=normCmd(t);
-if(S.online&&(n==="ceas"||n==="ora"||n.indexOf("ceas")>=0||n.indexOf("ora")>=0)){
+if(S.online&&(n.indexOf("ceas")>=0||/\bora\b/.test(n)||/\bore\b/.test(n))){
 await syncClock();
 }
 holdMood("think",9000);setSub("Gândesc…");log("ai","→ "+t);
@@ -1737,7 +1820,7 @@ $("provSeg").addEventListener("click",e=>{const b=e.target.closest("[data-p]");i
 S.prov=b.dataset.p;syncProv();fillSelects();});
 function syncProv(){document.querySelectorAll("#provSeg [data-p]").forEach(b=>b.classList.toggle("on",b.dataset.p===S.prov));}
 const DEFCAT={groq:["openai/gpt-oss-120b","openai/gpt-oss-20b","qwen/qwen3.8-27b"],
-gemini:["gemini-3.8-flash","gemini-3.5-flash-lite","gemini-3.8-flash"]};
+gemini:["gemini-3.8-flash","gemini-3.5-flash-lite"]};
 S.cat={groq:DEFCAT.groq.slice(),gemini:DEFCAT.gemini.slice()};
 function fillSelects(){
 [["selChat",S.model],["selVis",S.vis]].forEach(([id,cur])=>{
@@ -1786,10 +1869,12 @@ $("tagChips").addEventListener("click",e=>{const b=e.target.closest("[data-mood]
 $("camPins").innerHTML=CAMLBL.map((l,i)=>
 '<div><label>'+l+'</label><input id="cp'+i+'" type="number" inputmode="numeric"></div>').join("");
 function forbid(p){
+if(p===-1)return null;                              /* -1 = pin nefolosit (ca config.h) */
 if(!Number.isInteger(p)||p<1||p>48)return "GPIO "+p+" în afara intervalului 1–48";
 if(p>=26&&p<=37)return "GPIO "+p+" rezervat Flash / Octal PSRAM";
 if(p===19||p===20)return "GPIO "+p+" USB D-/D+";
 if(p===43||p===44)return "GPIO "+p+" UART0 (serial)";
+if(p===45||p===46)return "GPIO "+p+" strapping (interzis la boot)";
 return null;}
 const parseList=s=>String(s||"").split(",").map(x=>x.trim()).filter(Boolean).map(Number);
 function readPins(){
@@ -1827,12 +1912,13 @@ if(user&&S.online)toast("NVS","Configurație recitită din robot.","ok");
 function renderPins(){
 const c=readPins(),used=new Map(),errs=[],warns=[];
 const reg=(p,l)=>{const f=forbid(p);if(f)errs.push(l+": "+f);
-if(Number.isInteger(p)){const a=used.get(p)||[];a.push(l);used.set(p,a);}};
+if(Number.isInteger(p)&&p>=0){const a=used.get(p)||[];a.push(l);used.set(p,a);}};
 reg(c.sda,"OLED SDA");reg(c.scl,"OLED SCL");reg(c.sck,"Mic SCK");reg(c.ws,"Mic WS");reg(c.sd,"Mic SD");
 parseList(c.low).forEach(p=>reg(p,"LOW"));parseList(c.high).forEach(p=>reg(p,"HIGH"));
 c.cam.forEach((p,i)=>reg(p,CAMLBL[i]));
 used.forEach((o,p)=>{if(o.length>1)errs.push("Conflict GPIO "+p+": "+o.join(" și "));});
-if(c.mac.trim()&&c.mac.replace(/[^0-9a-fA-F]/g,"").length!==12)warns.push("MAC invalid (12 caractere hex necesare).");
+const mraw=c.mac.trim();
+if(mraw&&!(/^[0-9a-fA-F:\-.\s]+$/.test(mraw)&&/^[0-9a-fA-F]{12}$/.test(mraw.replace(/[:\-.\s]/g,""))))warns.push("MAC invalid (12 cifre hex, separator „:” sau „-”).");
 const al=$("pinAlert");al.className="alert "+(errs.length?"err":warns.length?"warn":"ok");
 $("pinAlertT").textContent=errs.length?errs.length+" erori de pini":warns.length?"Valid cu avertisment":"Configurație validă — niciun conflict GPIO";
 $("pinAlertL").innerHTML=errs.concat(warns).map(x=>"<li>"+esc(x)+"</li>").join("");
@@ -1918,7 +2004,7 @@ s.ota_pending?"Firmware nou pending — rollback automat dacă nu se confirmă (
 const ts2=s.cam_state||"ok";
 const socT2=(typeof s.soc_temp_c==="number")?s.soc_temp_c.toFixed(1)+" °C":"n/a";
 add(ts2==="critical"?"err":ts2==="limit"?"warn":"ok","Thermal "+ts2+" · SoC "+socT2,
-"Duty "+(s.cam_active_ms_60s||0)+" ms / 60 s · cam_mode "+(s.cam_mode||0)+". Guard aplică limite la 65 / 75 / 82 °C.","thermal.cpp");
+"Duty "+(s.cam_active_ms_60s||0)+" ms / 60 s · cam_mode "+(s.cam_mode||0)+". Guard aplică limite la 65 / 75 / 79 °C.","thermal.cpp");
 
 const ok=items.filter(i=>i.k==="ok").length,wn=items.filter(i=>i.k==="warn").length,er=items.filter(i=>i.k==="err").length;
 $("auditSum").textContent=ok+" ok · "+wn+" atenție · "+er+" erori";
@@ -2063,7 +2149,7 @@ flashBar.innerHTML=
 '<i style="width:18.75%;background:#5b9bd9">ota_1 3 MB</i>'+
 '<i style="width:25%;background:#9b7bff">model 4 MB</i>'+
 '<i style="width:6.25%;background:#e0b567">1 MB</i>'+
-'<i style="flex:1;background:transparent;color:var(--tx-3)">liber ~4.7 MB</i>';
+'<i style="flex:1;background:transparent;color:var(--tx-3)">liber ~4.88 MB</i>';
 }
 const flashLegend=$("flashLegend");
 if(flashLegend){
@@ -2076,7 +2162,7 @@ flashLegend.innerHTML=
 '<span><s style="background:#e0b567"></s>storage 1 MB</span>';
 }
 const fm=$("flashMeta");
-if(fm)fm.textContent="10.99 MB alocat · 5.01 MB liber";
+if(fm)fm.textContent="11.13 MB alocat · 4.88 MB liber";
 
 const robotCard=document.querySelector("#console .rail .card:last-child .kv");
 if(robotCard){
@@ -2113,7 +2199,6 @@ requestAnimationFrame(loop);
 spy();
 if(hosted||saved!==null)setTimeout(connect,350);
 setTimeout(()=>{if(S.demo)toast("Mod demo","Previzualizare locală. Deschide pagina de pe robot pentru telemetrie reală.","warn");},1200);
-setTimeout(()=>loadModels(false),900);
 })();
 </script>
 </body>
@@ -2284,7 +2369,12 @@ static esp_err_t onSave(httpd_req_t *r) {
        which silently left the panel OPEN. Cap it at the readable size. */
     config_set_str_batch("webpin", cap(f["webpin"], CFG_STR_MAX - 1).c_str());
   }
-  if (f.count("mac")) config_set_str_batch("mac", cap(f["mac"], sizeof(oldc.mac) - 1).c_str());
+  /* "-" (or empty) clears the MAC, exactly like the config portal; storing the
+     literal "-" left WoL sending to an invalid address. */
+  if (f.count("mac")) {
+    if (f["mac"].empty() || f["mac"] == "-") config_erase_key("mac");
+    else config_set_str_batch("mac", cap(f["mac"], sizeof(oldc.mac) - 1).c_str());
+  }
   if (f.count("wake")) {
     int w = atoi(f["wake"].c_str());
     if (w < 0 || w > WMAX) w = 0;
@@ -2440,9 +2530,20 @@ static esp_err_t onStatus(httpd_req_t *r) {
   return ESP_OK;
 }
 
+/* A state-changing handler whose body could not be read must not answer
+   {"ok":true}: the client would think the command ran. */
+static esp_err_t bodyError(httpd_req_t *r) {
+  httpd_resp_set_status(r, "400 Bad Request");
+  httpd_resp_set_type(r, "application/json");
+  httpd_resp_sendstr(r, "{\"ok\":false,\"error\":\"corp incomplet\"}");
+  return ESP_OK;
+}
+
 static esp_err_t onMood(httpd_req_t *r) {
   addCors(r);
-  std::string body = readBody(r, 512);
+  bool ok = false;
+  std::string body = readBody(r, 512, &ok);
+  if (!ok) return bodyError(r);
   std::string m = getParam(body, "mood");
   if (!m.empty() && gHooks.set_mood) gHooks.set_mood(m.c_str());
   httpd_resp_set_type(r, "application/json");
@@ -2452,7 +2553,9 @@ static esp_err_t onMood(httpd_req_t *r) {
 
 static esp_err_t onSay(httpd_req_t *r) {
   addCors(r);
-  std::string body = readBody(r, 1024);
+  bool ok = false;
+  std::string body = readBody(r, 1024, &ok);
+  if (!ok) return bodyError(r);
   std::string text = getParam(body, "text");
   std::string mood = getParam(body, "mood");
   if (gHooks.set_subtitle) gHooks.set_subtitle(text.c_str(), mood.empty() ? "happy" : mood.c_str());
@@ -2567,7 +2670,9 @@ static esp_err_t onCamFlipPost(httpd_req_t *r) {
   addCors(r);
   bool vf = false, hm = false;
   cam_get_flip(&vf, &hm);
-  std::string body = readBody(r, 256);
+  bool ok = false;
+  std::string body = readBody(r, 256, &ok);
+  if (!ok) return bodyError(r);
   vf = getBoolParam(body, "vflip", vf);
   hm = getBoolParam(body, "hmirror", hm);
   cam_set_flip(vf, hm);
@@ -2586,7 +2691,9 @@ static esp_err_t onModelsGet(httpd_req_t *r) {
   if (gHooks.get_cfg) gHooks.get_cfg(&c);
   else config_load(&c);
   mem::PsString out;
-  if (!ai_list_models(&c, out)) {
+  /* Never run the blocking model-list TLS fetch inside the single-threaded
+     httpd task (it would freeze /api/status): serve the boot-time cache. */
+  if (!ai_models_cached(&c, out)) {
     httpd_resp_set_status(r, "500 Internal Server Error");
     httpd_resp_set_type(r, "application/json");
     httpd_resp_sendstr(r, "{\"ok\":false}");
@@ -2600,7 +2707,9 @@ static esp_err_t onModelsGet(httpd_req_t *r) {
 
 static esp_err_t onModelPost(httpd_req_t *r) {
   addCors(r);
-  std::string body = readBody(r, 512);
+  bool ok = false;
+  std::string body = readBody(r, 512, &ok);
+  if (!ok) return bodyError(r);
   std::string prov = getParam(body, "provider");
   std::string mod  = getParam(body, "model");
   std::string vis  = getParam(body, "vis_model");
@@ -2624,7 +2733,9 @@ static esp_err_t onModelPost(httpd_req_t *r) {
 
 static esp_err_t onCamModePost(httpd_req_t *r) {
   addCors(r);
-  std::string body = readBody(r, 256);
+  bool ok = false;
+  std::string body = readBody(r, 256, &ok);
+  if (!ok) return bodyError(r);
   int mode = getIntParam(body, "mode", cam_get_mode());
   if (mode < 0 || mode > 2) mode = 0;
   if (gHooks.set_cam_mode) {
@@ -2674,7 +2785,9 @@ static esp_err_t onBrightness(httpd_req_t *r) {
 
 static esp_err_t onEyes(httpd_req_t *r) {
   addCors(r);
-  std::string body = readBody(r, 512);
+  bool ok = false;
+  std::string body = readBody(r, 512, &ok);
+  if (!ok) return bodyError(r);
   deskbot_eyes_cfg_t ec = {0.0f, 0.0f, 1.0f, 1.0f, 1.0f, true, false};
   ec.gx      = getFloatParam(body, "gx", 0.0f);
   ec.gy      = getFloatParam(body, "gy", 0.0f);
@@ -2704,6 +2817,7 @@ static esp_err_t onReboot(httpd_req_t *r) {
 }
 
 static esp_err_t thermal_handler(httpd_req_t *req) {
+  addCors(req);   /* Cache-Control: no-store (live sensor reading) */
   char buf[160];
   float soc_c = thermal_soc_celsius();
   if (std::isfinite(soc_c)) {
@@ -2993,7 +3107,11 @@ static esp_err_t authTrampoline(httpd_req_t *req) {
     bool ok = httpd_req_get_hdr_value_str(req, "Authorization", hdr, sizeof hdr) == ESP_OK &&
               strncmp(hdr, "Basic ", 6) == 0 && secure_equals(hdr + 6, expected.c_str());
     if (!ok) {
-      auth_lock_fail(s_webAuthLock, esp_timer_get_time() / 1000, 8, 10 * 60 * 1000LL, 30 * 1000LL);
+      /* Only a wrong *supplied* password is a failed attempt. A browser's first
+         request (no Authorization header) and the panel's own 401 polls after a
+         password change carry no credentials and must not lock everyone out. */
+      if (hdr[0] != '\0')
+        auth_lock_fail(s_webAuthLock, esp_timer_get_time() / 1000, 8, 10 * 60 * 1000LL, 30 * 1000LL);
       httpd_resp_set_status(req, "401 Unauthorized");
       httpd_resp_set_hdr(req, "WWW-Authenticate", "Basic realm=\"Deskbot\"");
       httpd_resp_set_type(req, "text/plain; charset=utf-8");

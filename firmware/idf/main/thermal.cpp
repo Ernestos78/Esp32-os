@@ -91,8 +91,11 @@ static void sample_task(void *arg) {
                after the cooldown (it never re-armed continuous accounting). */
             if (s_continuous) s_continuous_since_ms = now_ms();
             s_cont_cooldown_until_ms = 0;
-            s_throttle_until_ms = now_ms() +
+            int64_t until = now_ms() +
                 (ns == THERMAL_CRITICAL ? THROTTLE_CRITICAL_MS : THROTTLE_LIMIT_MS);
+            /* only ever extend: cooling from CRITICAL to LIMIT used to cut an
+               active 60 s throttle down to 30 s */
+            if (until > s_throttle_until_ms) s_throttle_until_ms = until;
         }
         int64_t sampleNow = now_ms();
         uint32_t activeMs = 0;
@@ -265,7 +268,7 @@ bool thermal_cam_mark_active(void) {
         int64_t cooldown = (s_state == THERMAL_CRITICAL)
             ? THROTTLE_CRITICAL_MS
             : THROTTLE_LIMIT_MS;
-        s_throttle_until_ms = now_ms() + cooldown;
+        if (now_ms() + cooldown > s_throttle_until_ms) s_throttle_until_ms = now_ms() + cooldown;
     }
     xSemaphoreGive(s_mux);
     return !hot;
@@ -286,9 +289,9 @@ void thermal_cam_mark_standby(void) {
         }
     }
     if (s_state == THERMAL_LIMIT) {
-        s_throttle_until_ms = now_ms() + THROTTLE_LIMIT_MS;
+        if (now_ms() + THROTTLE_LIMIT_MS > s_throttle_until_ms) s_throttle_until_ms = now_ms() + THROTTLE_LIMIT_MS;
     } else if (s_state == THERMAL_CRITICAL) {
-        s_throttle_until_ms = now_ms() + THROTTLE_CRITICAL_MS;
+        if (now_ms() + THROTTLE_CRITICAL_MS > s_throttle_until_ms) s_throttle_until_ms = now_ms() + THROTTLE_CRITICAL_MS;
     }
     xSemaphoreGive(s_mux);
 }

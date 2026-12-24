@@ -774,6 +774,7 @@ const DEF_OPT={gx:0,gy:0,scale:1,breath:1,blink:1,glow:.7,trail:.18,zoom:1,phos:
 grid:false,scan:false,auto:true,cursor:true,sh:false,mirror:false,spark:true,compact:false};
 let opt=Object.assign({},DEF_OPT);
 try{const s=localStorage.getItem("deskbot.optics");if(s)opt=Object.assign(opt,JSON.parse(s));}catch(e){}
+if(!PHOS[opt.phos])opt.phos=DEF_OPT.phos;   /* valoare veche/necunoscută în localStorage nu mai blochează bucla */
 const saveOptics=()=>{try{localStorage.setItem("deskbot.optics",JSON.stringify(opt));}catch(e){}};
 
 /* live = a robot address is configured (we WANT real telemetry)
@@ -1069,7 +1070,9 @@ else if(m==="cyber"&&h>4){
 const sc=Math.round((Math.sin(t*7)*.5+.5)*(w-8))+4;
 COL=0;gbox(x,y+(h>>1)-1,w,3);COL=1;gdisc(x+sc,y+(h>>1),3);}
 else if(h>18&&p[3]<.20&&p[5]<.10&&E.blink<.20&&m!=="sleepy"){
-COL=0;grbox(x+(w>>2)-Math.round(E.gX*2),y+(h>>2)-Math.round(E.gY*1.5),4,4,1);}
+const sx2=x+(w>>2)-Math.round(E.gX*2),sy2=y+(h>>2)-Math.round(E.gY*1.5);
+COL=0;grbox(sx2,sy2,5,5,2);            /* elev, puțin mai mare (ca eyes.h) */
+COL=1;grbox(sx2+1,sy2+1,2,2,1);}       /* catchlight */
 if(m==="shy"){COL=1;for(let b=-1;b<=1;b++)gline(cx+b*4-1,y+h+5,cx+b*4+1,y+h+3);}
 }
 if(opt.spark&&!compact&&(m==="excited"||m==="party"||m==="dizzy")){
@@ -1083,7 +1086,7 @@ if(E.cur[18]>.25){const mr=Math.round(2+E.cur[18]*2.5);gdisc(mx,my,mr);COL=0;gdi
 else{const hw=Math.round(E.cur[16]*.5),drop=Math.round(E.cur[17]*4);
 gline(mx-hw,my-(drop>>1),mx,my+drop);gline(mx,my+drop,mx+hw,my-(drop>>1));}}
 const st=S.st||{};
-if(st.listening||now<wakeUntil){COL=1;gdisc(6+shift,6,Math.sin(t*12)>0?3:2);}
+if(st.listening||now<wakeUntil){COL=1;gdisc(6+shift,13,Math.sin(t*12)>0?3:2);}
 if(sub.on){
 if(now-sub.t0>4000){sub.t0=now;sub.page++;
 if(sub.page*2>=sub.lines.length){sub.on=false;$("subMeta").textContent="";}}
@@ -1134,9 +1137,15 @@ if(typeof st.timer_left_s==="number"&&st.timer_left_s>=0){
 const m=Math.floor(st.timer_left_s/60),sc=st.timer_left_s%60;
 const txt=String(Math.min(99,m)).padStart(2,"0")+":"+String(sc).padStart(2,"0");
 gtext(64-((txt.length*6-1)>>1),0,txt);}
-/* termic */
+/* termic: exclamarea doar la limit/critical (ca hud.h thermometer) */
 if(st.cam_state&&st.cam_state!=="ok"){COL=1;grbox(106,1,3,8,1);gdisc(107,9,2);
-px(107,3);px(107,5);}
+if(st.cam_state==="limit"||st.cam_state==="critical"){px(107,3);px(107,5);}}
+/* puncte "busy" + Zzz (ca hud.h draw()) */
+if(st.busy&&!(typeof st.timer_left_s==="number"&&st.timer_left_s>=0)){
+const ph=Math.floor(performance.now()/220)%3;
+for(let i=0;i<3;i++){const bx=58+i*6;COL=1;if(i===ph)gdisc(bx,4,2);else{px(bx,4);px(bx+1,4);}}}
+if(st.away){const o=Math.floor(performance.now()/700)%3;
+px(100+o,4+o);px(102+o,4+o);px(101+o,5+o);px(100+o,6+o);px(102+o,6+o);}
 }
 
 function loop(ts){
@@ -1262,7 +1271,7 @@ function askInput(){const v=$("askIn").value.trim();if(!v)return;$("askIn").valu
 async function quick(t){
 lastSub="";
 const n=normCmd(t);
-if(S.online&&(n==="ceas"||n==="ora"||n.indexOf("ceas")>=0||n.indexOf("ora")>=0)){
+if(S.online&&(n.indexOf("ceas")>=0||/\bora\b/.test(n)||/\bore\b/.test(n))){
 await syncClock();
 }
 holdMood("think",9000);setSub("Gândesc…");log("ai","→ "+t);
@@ -1494,7 +1503,7 @@ $("provSeg").addEventListener("click",e=>{const b=e.target.closest("[data-p]");i
 S.prov=b.dataset.p;syncProv();fillSelects();});
 function syncProv(){document.querySelectorAll("#provSeg [data-p]").forEach(b=>b.classList.toggle("on",b.dataset.p===S.prov));}
 const DEFCAT={groq:["openai/gpt-oss-120b","openai/gpt-oss-20b","qwen/qwen3.8-27b"],
-gemini:["gemini-3.8-flash","gemini-3.5-flash-lite","gemini-3.8-flash"]};
+gemini:["gemini-3.8-flash","gemini-3.5-flash-lite"]};
 S.cat={groq:DEFCAT.groq.slice(),gemini:DEFCAT.gemini.slice()};
 function fillSelects(){
 [["selChat",S.model],["selVis",S.vis]].forEach(([id,cur])=>{
@@ -1543,10 +1552,12 @@ $("tagChips").addEventListener("click",e=>{const b=e.target.closest("[data-mood]
 $("camPins").innerHTML=CAMLBL.map((l,i)=>
 '<div><label>'+l+'</label><input id="cp'+i+'" type="number" inputmode="numeric"></div>').join("");
 function forbid(p){
+if(p===-1)return null;                              /* -1 = pin nefolosit (ca config.h) */
 if(!Number.isInteger(p)||p<1||p>48)return "GPIO "+p+" în afara intervalului 1–48";
 if(p>=26&&p<=37)return "GPIO "+p+" rezervat Flash / Octal PSRAM";
 if(p===19||p===20)return "GPIO "+p+" USB D-/D+";
 if(p===43||p===44)return "GPIO "+p+" UART0 (serial)";
+if(p===45||p===46)return "GPIO "+p+" strapping (interzis la boot)";
 return null;}
 const parseList=s=>String(s||"").split(",").map(x=>x.trim()).filter(Boolean).map(Number);
 function readPins(){
@@ -1584,12 +1595,13 @@ if(user&&S.online)toast("NVS","Configurație recitită din robot.","ok");
 function renderPins(){
 const c=readPins(),used=new Map(),errs=[],warns=[];
 const reg=(p,l)=>{const f=forbid(p);if(f)errs.push(l+": "+f);
-if(Number.isInteger(p)){const a=used.get(p)||[];a.push(l);used.set(p,a);}};
+if(Number.isInteger(p)&&p>=0){const a=used.get(p)||[];a.push(l);used.set(p,a);}};
 reg(c.sda,"OLED SDA");reg(c.scl,"OLED SCL");reg(c.sck,"Mic SCK");reg(c.ws,"Mic WS");reg(c.sd,"Mic SD");
 parseList(c.low).forEach(p=>reg(p,"LOW"));parseList(c.high).forEach(p=>reg(p,"HIGH"));
 c.cam.forEach((p,i)=>reg(p,CAMLBL[i]));
 used.forEach((o,p)=>{if(o.length>1)errs.push("Conflict GPIO "+p+": "+o.join(" și "));});
-if(c.mac.trim()&&c.mac.replace(/[^0-9a-fA-F]/g,"").length!==12)warns.push("MAC invalid (12 caractere hex necesare).");
+const mraw=c.mac.trim();
+if(mraw&&!(/^[0-9a-fA-F:\-.\s]+$/.test(mraw)&&/^[0-9a-fA-F]{12}$/.test(mraw.replace(/[:\-.\s]/g,""))))warns.push("MAC invalid (12 cifre hex, separator „:” sau „-”).");
 const al=$("pinAlert");al.className="alert "+(errs.length?"err":warns.length?"warn":"ok");
 $("pinAlertT").textContent=errs.length?errs.length+" erori de pini":warns.length?"Valid cu avertisment":"Configurație validă — niciun conflict GPIO";
 $("pinAlertL").innerHTML=errs.concat(warns).map(x=>"<li>"+esc(x)+"</li>").join("");
@@ -1675,7 +1687,7 @@ s.ota_pending?"Firmware nou pending — rollback automat dacă nu se confirmă (
 const ts2=s.cam_state||"ok";
 const socT2=(typeof s.soc_temp_c==="number")?s.soc_temp_c.toFixed(1)+" °C":"n/a";
 add(ts2==="critical"?"err":ts2==="limit"?"warn":"ok","Thermal "+ts2+" · SoC "+socT2,
-"Duty "+(s.cam_active_ms_60s||0)+" ms / 60 s · cam_mode "+(s.cam_mode||0)+". Guard aplică limite la 65 / 75 / 82 °C.","thermal.cpp");
+"Duty "+(s.cam_active_ms_60s||0)+" ms / 60 s · cam_mode "+(s.cam_mode||0)+". Guard aplică limite la 65 / 75 / 79 °C.","thermal.cpp");
 
 const ok=items.filter(i=>i.k==="ok").length,wn=items.filter(i=>i.k==="warn").length,er=items.filter(i=>i.k==="err").length;
 $("auditSum").textContent=ok+" ok · "+wn+" atenție · "+er+" erori";
@@ -1820,7 +1832,7 @@ flashBar.innerHTML=
 '<i style="width:18.75%;background:#5b9bd9">ota_1 3 MB</i>'+
 '<i style="width:25%;background:#9b7bff">model 4 MB</i>'+
 '<i style="width:6.25%;background:#e0b567">1 MB</i>'+
-'<i style="flex:1;background:transparent;color:var(--tx-3)">liber ~4.7 MB</i>';
+'<i style="flex:1;background:transparent;color:var(--tx-3)">liber ~4.88 MB</i>';
 }
 const flashLegend=$("flashLegend");
 if(flashLegend){
@@ -1833,7 +1845,7 @@ flashLegend.innerHTML=
 '<span><s style="background:#e0b567"></s>storage 1 MB</span>';
 }
 const fm=$("flashMeta");
-if(fm)fm.textContent="10.99 MB alocat · 5.01 MB liber";
+if(fm)fm.textContent="11.13 MB alocat · 4.88 MB liber";
 
 const robotCard=document.querySelector("#console .rail .card:last-child .kv");
 if(robotCard){
@@ -1870,7 +1882,6 @@ requestAnimationFrame(loop);
 spy();
 if(hosted||saved!==null)setTimeout(connect,350);
 setTimeout(()=>{if(S.demo)toast("Mod demo","Previzualizare locală. Deschide pagina de pe robot pentru telemetrie reală.","warn");},1200);
-setTimeout(()=>loadModels(false),900);
 })();
 </script>
 </body>

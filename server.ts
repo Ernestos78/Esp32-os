@@ -361,7 +361,13 @@ async function createServer() {
   } else {
     const distPath = path.join(__dirname, 'dist');
     app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
+      // Unknown API routes must never fall through to the SPA HTML: API
+      // consumers would get a 200 + index.html for a missing endpoint.
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({ error: 'Endpoint API inexistent.' });
+        return;
+      }
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

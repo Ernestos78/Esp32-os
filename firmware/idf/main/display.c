@@ -135,8 +135,17 @@ bool display_init(int sda, int scl, bool sh1106) {
     0x81, 0xCF, 0xD9, 0xF1, 0xDB, 0x40, 0xA4, 0xA6, 0xAF
   };
   if (busMux) xSemaphoreTake(busMux, portMAX_DELAY);
-  for (size_t i = 0; i < sizeof(initSeq); i++) (void)cmd(initSeq[i]);
+  bool seqOk = true;
+  for (size_t i = 0; i < sizeof(initSeq); i++) {
+    if (!cmd(initSeq[i])) { seqOk = false; break; }
+  }
   if (busMux) xSemaphoreGive(busMux);
+  if (!seqOk) {
+    /* A dead I2C bus during the init sequence must not leave ok = true, or the
+       UI loop would keep pushing frames to a panel that never came up. */
+    ESP_LOGW(TAG, "secventa de init OLED a esuat (I2C)");
+    return false;
+  }
   ok = true;
   shadowOk = false;
   contrastNow = 0xCF;

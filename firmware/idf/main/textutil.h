@@ -27,7 +27,16 @@ inline std::string ascii_fold(const std::string &t) {
       if (i + k >= t.size() || ((uint8_t)t[i + k] & 0xC0) != 0x80) { extra = k - 1; break; }
     }
     if (r) o.push_back(r);
-    else if (c == 0xE2 && extra == 2) o.push_back('-');
+    else if (c == 0xE2 && extra == 2) {
+      /* 0xE2 0x80 xx punctuation: map the common ones to ASCII, drop the rest.
+         Emitting '-' for every 0xE2 sequence turned quotes, ellipses and the
+         euro sign into a dash. */
+      uint8_t e1 = (uint8_t)t[i + 1], e2 = (uint8_t)t[i + 2];
+      if (e1 == 0x80 && (e2 == 0x93 || e2 == 0x94 || e2 == 0x95)) o.push_back('-');   // en/em dash, bullet
+      else if (e1 == 0x80 && (e2 == 0x98 || e2 == 0x99)) o.push_back('\'');           // curly single quotes
+      else if (e1 == 0x80 && (e2 == 0x9C || e2 == 0x9D)) o.push_back('"');            // curly double quotes
+      else if (e1 == 0x80 && e2 == 0xA6) o.push_back('.');                           // ellipsis
+    }
     i += extra;
   }
   return o;
@@ -188,6 +197,7 @@ inline int spoken_duration_sec(const std::string &n, int *outUnitSecs = nullptr,
   }
   int quarters = 1;                          /* "trei sferturi" = 3 x 1/4 */
   bool unitSaid = false;
+  int halfUnit = 0, quartUnit = 0;
   for (size_t i = 0; i < t.size(); i++) {
     if (is_hour(t[i]) || is_min(t[i]) || is_sec(t[i])) unitSaid = true;
     if (t[i] == "sferturi") {
@@ -195,6 +205,23 @@ inline int spoken_duration_sec(const std::string &n, int *outUnitSecs = nullptr,
       int v = count_before(i, &f);
       if (f && v >= 1 && v <= 3) quarters = v;
     }
+  }
+  /* A fraction belongs to the unit NEAREST to it, not the last unit in the
+     sentence: "trei sferturi de ora si 5 minute" is 45 min + 5 min, but reading
+     the last unit ("minute") turned the three quarters into 45 seconds. */
+  auto nearest_unit = [&](size_t fi) -> int {
+    int best = 0, bestd = 1 << 30;
+    for (size_t k = 0; k < t.size(); k++) {
+      int u = is_hour(t[k]) ? 3600 : is_min(t[k]) ? 60 : is_sec(t[k]) ? 1 : 0;
+      if (!u) continue;
+      int d = (int)k > (int)fi ? (int)k - (int)fi : (int)fi - (int)k;
+      if (d < bestd) { bestd = d; best = u; }
+    }
+    return best;
+  };
+  for (size_t i = 0; i < t.size(); i++) {
+    if (t[i] == "jumatate" || t[i] == "jumate") { int u = nearest_unit(i); if (u) halfUnit = u; }
+    else if (t[i] == "sfert" || t[i] == "sferturi") { int u = nearest_unit(i); if (u) quartUnit = u; }
   }
   /* "un sfert" / "o jumatate" with no unit word means of an hour */
   if (!unitSaid && bare < 0) lastUnit = 3600;
@@ -208,8 +235,8 @@ inline int spoken_duration_sec(const std::string &n, int *outUnitSecs = nullptr,
   }
 
   int64_t total = (int64_t)h * 3600 + (int64_t)m * 60 + s;
-  if (half)  total += lastUnit / 2;          /* half of the last unit mentioned */
-  if (quart) total += quarters * (lastUnit / 4);
+  if (half)  total += (halfUnit  ? halfUnit  : lastUnit) / 2;         /* half of the nearest unit */
+  if (quart) total += (int64_t)quarters * ((quartUnit ? quartUnit : lastUnit) / 4);
   if (total <= 0) return 0;
   if (total > 24 * 3600) return -1;
   if (outUnitSecs) *outUnitSecs = lastUnit;

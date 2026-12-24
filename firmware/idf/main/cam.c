@@ -26,8 +26,8 @@ static void *cam_alloc(size_t n) {
 }
 static bool ok = false;
 static TaskHandle_t presHandle = NULL;
-static bool camVFlip = false;
-static bool camHMirror = false;
+static volatile bool camVFlip = false;
+static volatile bool camHMirror = false;
 static volatile int camMode = 0; // 0=Eco (duty-cycle standby), 1=Doar la poza (0C standby), 2=Continuu (10MHz)
 static volatile bool camSleeping = false;
 static SemaphoreHandle_t camMtx = NULL;
@@ -125,6 +125,11 @@ bool presence_update(const uint8_t *y_plane, int w, int h) {
   if (should_trigger) {
     int8_t gx = (int8_t)(((int)g_presence.centroid_x * 5) / 16 - 2);
     int8_t gy = (int8_t)(((int)g_presence.centroid_y * 3) / 12 - 1);
+    /* The frame is already hardware-flipped, so mirror the gaze into real-world
+       space exactly like presTask does; otherwise the behaviour gaze and the
+       reported pres.x/pres.y move in opposite directions when flip/mirror is on. */
+    if (camHMirror) gx = (int8_t)(-gx);
+    if (camVFlip)   gy = (int8_t)(-gy);
     behavior_trigger_attention(gx, gy);
     g_presence.last_trigger_ms = now;
   }
@@ -356,7 +361,10 @@ bool cam_photo(uint8_t **jpg, size_t *len) {
     apply_sensor_flip(sn);
   }
   if (photoMarked) thermal_cam_mark_standby();
-  if (camMode != 2) {
+  /* Use the mode snapshotted at entry: re-reading camMode here could disagree
+     with photoContinuous if cam_set_mode() ran concurrently, leaving the sensor
+     streaming (or parked) out of step with the thermal accounting. */
+  if (!photoContinuous) {
     cam_sensor_standby();
   } else {
     for (int i = 0; i < 2; i++) {
@@ -573,17 +581,15 @@ void cam_get_flip(bool *vflip, bool *hmirror) {
 
 void cam_set_mode(int mode) {
   if (mode < 0 || mode > 2) mode = 0;
-  int old_mode = camMode;
-  camMode = mode;
   thermal_cam_set_continuous(mode == 2);
-  if (old_mode == 2 && mode != 2) {
-    if (ok && camMtx && xSemaphoreTake(camMtx, pdMS_TO_TICKS(400)) == pdTRUE) {
-      cam_sensor_standby();
-      xSemaphoreGive(camMtx);
-    }
-  } else if (ok && camMtx && xSemaphoreTake(camMtx, pdMS_TO_TICKS(400)) == pdTRUE) {
+  bool locked = (ok && camMtx && xSemaphoreTake(camMtx, pdMS_TO_TICKS(400)) == pdTRUE);
+  int old_mode = camMode;
+  camMode = mode;   /* published while holding camMtx: a concurrent capture must not see a half-applied change */
+  if (locked) {
     sensor_t *sn = esp_camera_sensor_get();
-    if (mode == 2) {
+    if (old_mode == 2 && mode != 2) {
+      cam_sensor_standby();
+    } else if (mode == 2) {
       const char *why = NULL;
       /* never wake a hot sensor just because the mode changed; the presence
          task will park it again, but that still adds heat at the limit */

@@ -217,9 +217,14 @@ template <typename S>
 struct StringSink : BodySink {
   explicit StringSink(S &s) : s_(s) {}
   void put(const char *d, size_t n) override {
-    if (s_.size() + n <= 131072u) s_.append(d, n);   /* hard cap: never OOM on a rogue server */
+    /* Hard cap: never OOM on a rogue server. Once the cap is hit, latch it so a
+       later small chunk (e.g. the closing '}') cannot be appended after a
+       dropped middle one and hand back corrupt JSON. */
+    if (truncated_ || s_.size() + n > 131072u) { truncated_ = true; return; }
+    s_.append(d, n);
   }
   S &s_;
+  bool truncated_ = false;
 };
 
 static esp_err_t onHttp(esp_http_client_event_t *e) {
@@ -324,7 +329,9 @@ static bool sttGroq(const char *key, const int16_t *pcm, int n, std::string &tex
   if (cJSON_IsString(t)) text = t->valuestring;
   cJSON_Delete(j);
   trim_str(text);
-  return true;
+  /* An empty transcription (missing/"text":null) must let the caller fall back
+     to the other provider instead of reporting a silent success. */
+  return !text.empty();
 }
 
 static bool sttGemini(const char *url, const char *key, const int16_t *pcm, int n, std::string &text, int &code) {
@@ -334,7 +341,9 @@ static bool sttGemini(const char *url, const char *key, const int16_t *pcm, int 
   wavHeader(wav, (uint32_t)dl);
   memcpy(wav + 44, pcm, dl);
   /* A 12 s clip is 384 KB of PCM -> 512 KB of base64. Keep both in PSRAM:
-     an internal-DRAM string here aborts the firmware under -fno-exceptions. */
+     an internal-DRAM string here aborts the firmware under -fno-exceptions.
+     Check first, so exhaustion degrades to "Memorie insuficienta" (code -2). */
+  if (!mem::can_alloc(b64::encoded_len(wlen))) { mem::release(wav); code = -2; return false; }
   mem::PsString b64 = b64::encode<mem::PsString>(wav, wlen);
   mem::release(wav);
 
@@ -384,7 +393,8 @@ static bool sttGemini(const char *url, const char *key, const int16_t *pcm, int 
     cJSON_Delete(j);
   }
   trim_str(text);
-  return true;
+  /* Empty/safety-blocked response: fall back to Groq instead of "succeeding". */
+  return !text.empty();
 }
 
 bool ai_stt(const deskbot_cfg_t *c, const int16_t *pcm, int n, std::string &text, std::string &err) {
@@ -464,6 +474,7 @@ static std::string cleanModelId(const char *raw) {
 
 static bool openaiChatAttempt(const char *url, const char *key, const char *model,
                               cJSON *msgs, std::string &reply, int &code, bool isGroq, bool useReasoning) {
+  reply.clear();   /* a stale reply must never make an empty/null 200 body look like success */
   cJSON *req = cJSON_CreateObject();
   if (!req) { code = -2; return false; }
   cJSON_AddStringToObject(req, "model", model);
@@ -610,7 +621,9 @@ bool ai_vision(const deskbot_cfg_t *c, const uint8_t *jpg, size_t len, const std
   if (!c->groq_key[0] && !c->gemini_key[0]) { err = "Lipseste cheia API"; return false; }
   if (!jpg || len == 0) { err = "Poza invalida"; return false; }
   /* The JPEG is already in PSRAM (cam_photo), so its base64 copy must live
-     there too: an SVGA frame is ~100 KB -> ~133 KB of text. */
+     there too: an SVGA frame is ~100 KB -> ~133 KB of text. Check first so an
+     exhausted pool returns "Memorie insuficienta" instead of aborting. */
+  if (!mem::can_alloc(23 + b64::encoded_len(len))) { err = "Memorie insuficienta"; return false; }
   mem::PsString dataUrl("data:image/jpeg;base64,");
   {
     mem::PsString b64 = b64::encode<mem::PsString>(jpg, len);
@@ -624,7 +637,11 @@ bool ai_vision(const deskbot_cfg_t *c, const uint8_t *jpg, size_t len, const std
   cJSON *content = cJSON_AddArrayToObject(u, "content");
   cJSON *p1 = cJSON_CreateObject();
   cJSON_AddStringToObject(p1, "type", "text");
-  std::string q = question + " Raspunde in romana in 1-2 propozitii scurte si incepe cu [happy] [neutral] [think] sau [sad].";
+  /* The built-in VISION_PROMPTS already end with the mood hint; only add it for
+     a caller-supplied question, so VISION_COUNT is not contradicted. */
+  std::string q = question;
+  if (q.find("[happy]") == std::string::npos)
+    q += " Raspunde in romana in 1-2 propozitii scurte si incepe cu [happy] [neutral] [think] sau [sad].";
   cJSON_AddStringToObject(p1, "text", q.c_str());
   cJSON_AddItemToArray(content, p1);
   cJSON *p2 = cJSON_CreateObject();
@@ -689,9 +706,78 @@ static void addUnique(Vec &v, const char *id) {
   v.emplace_back(id);
 }
 
+/* /api/models builds this JSON, but the fetch behind it is blocking TLS that
+   must never run inside the single-threaded HTTP server task (it would freeze
+   /api/status). The boot model task computes it once and caches it here. */
+static mem::PsString s_modelsCache;
+static SemaphoreHandle_t s_modelsCacheMux = NULL;
+
+static void aiModelsCacheStore(const mem::PsString &j) {
+  if (s_modelsCacheMux && xSemaphoreTake(s_modelsCacheMux, portMAX_DELAY) == pdTRUE) {
+    s_modelsCache = j;
+    xSemaphoreGive(s_modelsCacheMux);
+  }
+}
+
 void ai_mem_init(void) {
   if (!s_modelMux) s_modelMux = xSemaphoreCreateMutex();
+  if (!s_modelsCacheMux) s_modelsCacheMux = xSemaphoreCreateMutex();
   mem::cjson_use_psram();   /* every JSON tree we parse or print is transient + big */
+}
+
+static bool composeModelsJson(const deskbot_cfg_t *c, bool fetchedGroq, bool fetchedGem,
+                              std::vector<mem::PsString, mem::PsramAllocator<mem::PsString>> &groqList,
+                              std::vector<mem::PsString, mem::PsramAllocator<mem::PsString>> &gemList,
+                              const std::vector<mem::PsString, mem::PsramAllocator<mem::PsString>> &groqLive,
+                              const std::vector<mem::PsString, mem::PsramAllocator<mem::PsString>> &gemLive,
+                              mem::PsString &jsonOut) {
+  std::sort(groqList.begin(), groqList.end());
+  std::sort(gemList.begin(), gemList.end());
+
+  cJSON *root = cJSON_CreateObject();
+  if (!root) return false;
+  cJSON_AddBoolToObject(root, "ok", true);
+  cJSON_AddBoolToObject(root, "has_groq", c->groq_key[0] != '\0');
+  cJSON_AddBoolToObject(root, "has_gemini", c->gemini_key[0] != '\0');
+  cJSON_AddBoolToObject(root, "fetched_groq", fetchedGroq);
+  cJSON_AddBoolToObject(root, "fetched_gemini", fetchedGem);
+  cJSON_AddStringToObject(root, "provider", c->ai_provider[0] ? c->ai_provider : "auto");
+  cJSON_AddStringToObject(root, "model", c->ai_model);
+  cJSON_AddStringToObject(root, "vis_model", c->vis_model);
+
+  cJSON *ga = cJSON_AddArrayToObject(root, "groq");
+  for (const auto &mm : groqList) cJSON_AddItemToArray(ga, cJSON_CreateString(mm.c_str()));
+  cJSON *ma = cJSON_AddArrayToObject(root, "gemini");
+  for (const auto &mm : gemList) cJSON_AddItemToArray(ma, cJSON_CreateString(mm.c_str()));
+  cJSON *gl = cJSON_AddArrayToObject(root, "groq_live");
+  for (const auto &mm : groqLive) cJSON_AddItemToArray(gl, cJSON_CreateString(mm.c_str()));
+  cJSON *ml = cJSON_AddArrayToObject(root, "gemini_live");
+  for (const auto &mm : gemLive) cJSON_AddItemToArray(ml, cJSON_CreateString(mm.c_str()));
+
+  char *raw = cJSON_PrintUnformatted(root);
+  cJSON_Delete(root);
+  if (!raw) return false;
+  jsonOut = raw;
+  cJSON_free(raw);
+  return true;
+}
+
+bool ai_models_cached(const deskbot_cfg_t *c, mem::PsString &jsonOut) {
+  if (!c) return false;
+  if (s_modelsCacheMux && xSemaphoreTake(s_modelsCacheMux, portMAX_DELAY) == pdTRUE) {
+    bool have = !s_modelsCache.empty();
+    if (have) jsonOut = s_modelsCache;
+    xSemaphoreGive(s_modelsCacheMux);
+    if (have) return true;
+  }
+  /* Not detected yet: answer instantly from the built-in defaults instead of
+     running blocking TLS inside the HTTP server task. */
+  ModelSnap m;
+  modelSnapshot(m);
+  std::vector<mem::PsString, mem::PsramAllocator<mem::PsString>> groqList, gemList, groqLive, gemLive;
+  addUnique(groqList, m.chat); addUnique(groqList, m.fast); addUnique(groqList, m.vision);
+  addUnique(gemList, m.gemMain); addUnique(gemList, m.gemLite); addUnique(gemList, "gemini-3.8-flash");
+  return composeModelsJson(c, false, false, groqList, gemList, groqLive, gemLive, jsonOut);
 }
 
 bool ai_list_models(const deskbot_cfg_t *c, mem::PsString &jsonOut) {
@@ -776,35 +862,9 @@ bool ai_list_models(const deskbot_cfg_t *c, mem::PsString &jsonOut) {
   addUnique(gemList, m.gemLite);
   addUnique(gemList, "gemini-3.8-flash");
 
-  std::sort(groqList.begin(), groqList.end());
-  std::sort(gemList.begin(), gemList.end());
-
-  cJSON *root = cJSON_CreateObject();
-  if (!root) return false;
-  cJSON_AddBoolToObject(root, "ok", true);
-  cJSON_AddBoolToObject(root, "has_groq", c->groq_key[0] != '\0');
-  cJSON_AddBoolToObject(root, "has_gemini", c->gemini_key[0] != '\0');
-  cJSON_AddBoolToObject(root, "fetched_groq", fetchedGroq);
-  cJSON_AddBoolToObject(root, "fetched_gemini", fetchedGem);
-  cJSON_AddStringToObject(root, "provider", c->ai_provider[0] ? c->ai_provider : "auto");
-  cJSON_AddStringToObject(root, "model", c->ai_model);
-  cJSON_AddStringToObject(root, "vis_model", c->vis_model);
-
-  cJSON *ga = cJSON_AddArrayToObject(root, "groq");
-  for (const auto &m : groqList) cJSON_AddItemToArray(ga, cJSON_CreateString(m.c_str()));
-  cJSON *ma = cJSON_AddArrayToObject(root, "gemini");
-  for (const auto &m : gemList) cJSON_AddItemToArray(ma, cJSON_CreateString(m.c_str()));
-  cJSON *gl = cJSON_AddArrayToObject(root, "groq_live");
-  for (const auto &m : groqLive) cJSON_AddItemToArray(gl, cJSON_CreateString(m.c_str()));
-  cJSON *ml = cJSON_AddArrayToObject(root, "gemini_live");
-  for (const auto &m : gemLive) cJSON_AddItemToArray(ml, cJSON_CreateString(m.c_str()));
-
-  char *raw = cJSON_PrintUnformatted(root);
-  cJSON_Delete(root);
-  if (!raw) return false;
-  jsonOut = raw;
-  cJSON_free(raw);
-  return true;
+  bool ok = composeModelsJson(c, fetchedGroq, fetchedGem, groqList, gemList, groqLive, gemLive, jsonOut);
+  if (ok) aiModelsCacheStore(jsonOut);
+  return ok;
 }
 
 // ---- boot: read the keys, ask both APIs which models they offer, pick the best free-tier-friendly ones ----
@@ -812,24 +872,38 @@ template <class Vec>
 static bool inList(const Vec &v, const char *id) { for (const auto &x : v) if (x == id) return true; return false; }
 
 // highest "gemini-<ver><suffix>"; preferExact wins, a stable model beats "-preview-*"/"-exp"
+/* Gemini ids are "gemini-<major>.<minor>...". strtof() reads "3.10" as 3.1 and
+   would rank it BELOW 3.8; compare the dotted components numerically instead. */
+static bool gemVerGreater(const char *a, const char *b) {
+  for (;;) {
+    if (*a == '.') a++;
+    if (*b == '.') b++;
+    if (*a < '0' || *a > '9' || *b < '0' || *b > '9') return false;
+    char *ea = nullptr, *eb = nullptr;
+    long va = strtol(a, &ea, 10), vb = strtol(b, &eb, 10);
+    if (va != vb) return va > vb;
+    a = ea; b = eb;
+    if (*a != '.' && *b != '.') return false;   /* both versions ended: equal */
+  }
+}
+
 static mem::PsString bestGeminiFlash(const std::vector<mem::PsString, mem::PsramAllocator<mem::PsString>> &v, const char *suffix, const char *preferExact) {
   if (preferExact && inList(v, preferExact)) return mem::PsString(preferExact);
   mem::PsString bestStable, bestPreview;
-  float bestStableV = -1.0f, bestPreviewV = -1.0f;
   for (const auto &id : v) {
     if (id.compare(0, 7, "gemini-") != 0) continue;
     char *end = nullptr;
-    float ver = strtof(id.c_str() + 7, &end);
+    strtof(id.c_str() + 7, &end);   /* only to locate where the version ends */
     if (end == id.c_str() + 7) continue;
     size_t slen = strlen(suffix);
     if (strncmp(end, suffix, slen) != 0) continue;
     const char *rest = end + slen;
     if (*rest == '\0') {
-      if (ver > bestStableV) { bestStableV = ver; bestStable = id; }
+      if (bestStable.empty() || gemVerGreater(id.c_str() + 7, bestStable.c_str() + 7)) bestStable = id;
     } else if (strncmp(rest, "-preview", 8) == 0 || strncmp(rest, "-exp", 4) == 0) {
       /* Only real preview/experimental tags may compete as a fallback:
          "gemini-3.5-flash-lite" must never be picked as the *main* Flash. */
-      if (ver > bestPreviewV) { bestPreviewV = ver; bestPreview = id; }
+      if (bestPreview.empty() || gemVerGreater(id.c_str() + 7, bestPreview.c_str() + 7)) bestPreview = id;
     }
   }
   return !bestStable.empty() ? bestStable : bestPreview;
@@ -890,15 +964,19 @@ void ai_autodetect(const deskbot_cfg_t *c) {
       if (!vis.empty()) break;
     }
     if (!vis.empty()) modelSet(gGroqVision, sizeof gGroqVision, vis.c_str());
-    else ESP_LOGW(TAG, "Niciun model Vision in lista Groq; ramane %s", gGroqVision);
+    else { ModelSnap s0; modelSnapshot(s0); ESP_LOGW(TAG, "Niciun model Vision in lista Groq; ramane %s", s0.vision); }
   }
 
   if (fm && !gemLive.empty()) {
     mem::PsString mainM = bestGeminiFlash(gemLive, "-flash", "gemini-3.8-flash");
     mem::PsString lite  = bestGeminiFlash(gemLive, "-flash-lite", "gemini-3.5-flash-lite");
+    ModelSnap s0; modelSnapshot(s0);   /* current ids, read under the mutex */
     if (!mainM.empty()) modelSet(gGemMain, sizeof gGemMain, mainM.c_str());
-    else ESP_LOGW(TAG, "Niciun model Gemini Flash in lista; ramane %s", gGemMain);
-    modelSet(gGemLite, sizeof gGemLite, !lite.empty() ? lite.c_str() : gGemMain);
+    else ESP_LOGW(TAG, "Niciun model Gemini Flash in lista; ramane %s", s0.gemMain);
+    /* lite falls back to the (possibly just-updated) main flash */
+    const char *flash = mainM.empty() ? s0.gemMain : mainM.c_str();
+    if (!lite.empty()) modelSet(gGemLite, sizeof gGemLite, lite.c_str());
+    else modelSet(gGemLite, sizeof gGemLite, flash);
   }
 
   ModelSnap snap;

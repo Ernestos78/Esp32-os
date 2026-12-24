@@ -310,7 +310,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p pkg
-          cp -a . pkg/ 2>/dev/null || true
+          # Copy the repo into pkg/ but never the output dir itself or .git
+          # (a plain `cp -a . pkg/` would recurse pkg into itself and bundle .git).
+          rsync -a --exclude '/pkg' --exclude '/.git' ./ pkg/
           cp -a dist-bin pkg/
           cd pkg
           zip -r ../deskbot-esp32s3-full.zip .

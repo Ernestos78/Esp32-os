@@ -77,9 +77,13 @@ export function PinoutConfigView({ config, onChange }: PinoutConfigViewProps) {
   }, [config]);
 
   const handleCopy = async () => {
-    await navigator.clipboard.writeText(exportedSnippet);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1800);
+    try {
+      await navigator.clipboard?.writeText(exportedSnippet);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch (err) {
+      console.error('Copiere în clipboard eșuată:', err);
+    }
   };
 
   const gpioNumbers = Array.from({ length: 48 }, (_, i) => i + 1);

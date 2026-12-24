@@ -22,4 +22,8 @@ bool ai_vision(const deskbot_cfg_t *c, const uint8_t *jpg, size_t len, const std
 // Boot: lists the models your keys can use and picks the best ones (falls back to safe defaults if the lists cannot be fetched).
 void ai_autodetect(const deskbot_cfg_t *c);
 bool ai_list_models(const deskbot_cfg_t *c, mem::PsString &jsonOut);
+/* Same JSON as ai_list_models() but never blocks on the network: it returns the
+   cache filled by the boot detection, or the built-in defaults. Safe to call
+   from the HTTP server task. */
+bool ai_models_cached(const deskbot_cfg_t *c, mem::PsString &jsonOut);
 void ai_stats(int *stt, int *chat, int *vision, int *backup);

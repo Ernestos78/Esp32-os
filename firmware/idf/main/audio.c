@@ -130,17 +130,21 @@ bool wake_init(void) {
     ESP_LOGW(TAG, "Partitia 'model' lipseste -> wake word dezactivat");
     return false;
   }
+  /* Every failure past this point must free srModels, or the model partition
+     handle leaks on each failed re-init. */
   char *name = esp_srmodel_filter(srModels, ESP_WN_PREFIX, "hiesp");
   if (!name) name = esp_srmodel_filter(srModels, ESP_WN_PREFIX, NULL);
   if (!name) {
     ESP_LOGW(TAG, "Niciun model WakeNet in partitie");
+    esp_srmodel_deinit(srModels); srModels = NULL;
     return false;
   }
   wn = esp_wn_handle_from_name(name);
-  if (!wn) return false;
+  if (!wn) { esp_srmodel_deinit(srModels); srModels = NULL; return false; }
   wnData = wn->create(name, DET_MODE_95);
   if (!wnData) {
     ESP_LOGW(TAG, "WakeNet create(%s) a esuat", name);
+    esp_srmodel_deinit(srModels); srModels = NULL;
     return false;
   }
   wnChunk = wn->get_samp_chunksize(wnData);
@@ -150,6 +154,7 @@ bool wake_init(void) {
     wnData = NULL;
     wn = NULL;
     wnChunk = 0;
+    esp_srmodel_deinit(srModels); srModels = NULL;
     return false;
   }
   ESP_LOGI(TAG, "WakeNet gata: %s (chunk=%d samples)", name, wnChunk);
@@ -184,7 +189,9 @@ float audio_last_level(void) { return gLastLvl; }
 int audio_record(int16_t *pcm, int maxSamples, int waitMs, float *noise) {
   const int BLK = 320;
   if (!pcm || !noise || maxSamples < BLK * 2) return 0;
-  static int16_t prev[320], cur[320];
+  /* Stack, not static: the recording loop must stay re-entrant if it is ever
+     driven from more than one task. micTask's stack (12 KB) has room. */
+  int16_t prev[320], cur[320];
   memset(prev, 0, sizeof(prev));
   int64_t t0 = esp_timer_get_time() / 1000;
   bool triggered = (waitMs <= 0);

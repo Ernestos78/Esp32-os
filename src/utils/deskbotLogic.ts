@@ -395,9 +395,13 @@ export function buildPatchAudit(files: BundleFile[]): AuditFinding[] {
     });
   }
 
-  // 2. Check deskcam import in Python server
+  // 2. Check deskcam import in Python server (optional since the fallback stub)
   const serverPy = byPath.get('deskbot/phone/deskbot_server.py') || '';
-  if (serverPy.includes('import deskcam') && !byPath.has('deskbot/phone/deskcam.py')) {
+  if (
+    serverPy.includes('import deskcam') &&
+    !serverPy.includes('except ImportError') &&
+    !byPath.has('deskbot/phone/deskcam.py')
+  ) {
     findings.push({
       id: 'missing-deskcam-py',
       severity: 'warn',
@@ -447,7 +451,7 @@ export function buildPatchAudit(files: BundleFile[]): AuditFinding[] {
       severity: 'pass',
       title: 'Partiții Flash 16 MB dimensionate pentru WakeNet „Hi ESP”',
       file: 'deskbot/firmware/idf/partitions.csv',
-      detail: `factory = ${factoryPart?.sizeLabel ?? 'N/A'}, model = ${modelPart.sizeLabel} (model WN9 Hi ESP încorporat în flash).`,
+      detail: `${factoryPart ? `factory = ${factoryPart.sizeLabel}, ` : 'OTA dual (ota_0/ota_1), '}model = ${modelPart.sizeLabel} (model WN9 Hi ESP încorporat în flash).`,
     });
   }
 

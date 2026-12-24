@@ -22,6 +22,34 @@ inline bool ci_starts_with(const char *hay, const char *needle) {
   return strncasecmp(hay, needle, strlen(needle)) == 0;
 }
 
+// Sliding-window lockout for password attempts (OTA token and panel Basic
+// auth). Pure state + pure functions so the policy is host-testable; the
+// caller supplies `now` in milliseconds (esp_timer_get_time()/1000).
+struct auth_lock_t {
+  int fails = 0;
+  long long window_start_ms = 0;
+  long long locked_until_ms = 0;
+};
+
+inline bool auth_lock_active(const auth_lock_t &l, long long now_ms) {
+  return now_ms < l.locked_until_ms;
+}
+
+// Record one wrong-password attempt. After `max_fails` attempts inside
+// `window_ms`, the route is locked for `lock_ms`; the counter restarts.
+inline void auth_lock_fail(auth_lock_t &l, long long now_ms, int max_fails,
+                           long long window_ms, long long lock_ms) {
+  if (now_ms - l.window_start_ms > window_ms) l.fails = 0;
+  if (l.fails == 0) l.window_start_ms = now_ms;
+  if (++l.fails >= max_fails) {
+    l.locked_until_ms = now_ms + lock_ms;
+    l.fails = 0;
+    l.window_start_ms = now_ms;
+  }
+}
+
+inline void auth_lock_reset(auth_lock_t &l) { l = auth_lock_t{}; }
+
 // A short or well-known password must never unlock firmware flashing.
 inline bool panel_pin_is_weak(const char *pin) {
   if (!pin || strlen(pin) < 8) return true;

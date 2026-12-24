@@ -96,7 +96,10 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
   if (msg.includes('401') || msg.includes('403') || msg.includes('PERMISSION_DENIED') || msg.includes('API_KEY_INVALID')) {
     return { status: 403, message: 'Cheia API a serverului nu este validă sau nu are permisiuni.' };
   }
-  return { status: 502, message: `Eroare comunicare AI: ${msg.slice(0, 140)}` };
+  // Never echo upstream error text to callers (it can carry key/quota details);
+  // keep it in the server log for debugging instead.
+  console.error('[deskbot-ai]', msg);
+  return { status: 502, message: 'Eroare comunicare AI; încearcă din nou mai târziu.' };
 }
 
 function classifyFile(filePath: string): { category: string; language: string } {
@@ -142,6 +145,29 @@ function classifyFile(filePath: string): { category: string; language: string } 
 async function createServer() {
   const app = express();
   app.use(express.json({ limit: '8mb' }));
+
+  // Simple per-IP sliding-window limiter for the AI proxy endpoints: they spend
+  // the server's GEMINI_API_KEY quota, so a runaway tab (or a LAN neighbour)
+  // must not drain it. 20 requests/minute/IP is generous for a human demo.
+  function rateLimit(windowMs: number, max: number) {
+    const hits = new Map<string, number[]>();
+    return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+      const now = Date.now();
+      const ip = req.ip || 'unknown';
+      const arr = (hits.get(ip) || []).filter((t) => now - t < windowMs);
+      if (arr.length >= max) {
+        res.status(429).json({ error: 'Prea multe cereri AI; încearcă peste un minut.' });
+        return;
+      }
+      arr.push(now);
+      hits.set(ip, arr);
+      if (hits.size > 512) {
+        for (const [k, v] of hits) if (v.every((t) => now - t >= windowMs)) hits.delete(k);
+      }
+      next();
+    };
+  }
+  const aiLimiter = rateLimit(60_000, 20);
 
   app.get('/api/bundle', (_req, res) => {
     try {
@@ -233,7 +259,7 @@ async function createServer() {
 
   app.get('/api/preview-html', (_req, res) => {
     try {
-      const diskHtmlPath = path.join(__dirname, 'deskbot', 'firmware', 'idf', 'main', 'index.html');
+      const diskHtmlPath = path.join(__dirname, 'firmware', 'idf', 'main', 'index.html');
       const html = fs.existsSync(diskHtmlPath)
         ? fs.readFileSync(diskHtmlPath, 'utf8')
         : getPatch().files['deskbot/firmware/idf/main/index.html'] ?? '';
@@ -255,7 +281,7 @@ async function createServer() {
     }
   });
 
-  app.post('/api/deskbot/chat', async (req, res) => {
+  app.post('/api/deskbot/chat', aiLimiter, async (req, res) => {
     const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
     const historyRaw = Array.isArray(req.body?.history) ? req.body.history : [];
     if (!message) {
@@ -300,7 +326,7 @@ async function createServer() {
     }
   });
 
-  app.post('/api/deskbot/vision', async (req, res) => {
+  app.post('/api/deskbot/vision', aiLimiter, async (req, res) => {
     const imageBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.trim() : '';
     const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim() : 'image/jpeg';
     const mode = req.body?.mode === 'read' ? 'read' : 'see';

@@ -1,0 +1,17 @@
+{
+  "status": "Actualizat: pachet generat automat din repo-ul viu (tools/build_patch.py) — firmware/idf + phone/ + CI",
+  "licenta": "GPL-3.0",
+  "rezumat_ro": "Pachetul complet Deskbot ESP-IDF 5.4 (panou web embedded, ochi OLED, wake word „Hi ESP”, cameră OV5640, AI Groq → Gemini, OTA cu parola panoului), generat automat din sursele vii ale repo-ului. Conține firmware/idf complet, serverul Python opțional pentru telefon, partițiile 16 MB cu OTA dual și workflow-ul GitHub Actions.",
+  "pasi_aplicare": [
+    "1. Pachetul oglindește repo-ul: dacă poți, clonează repo-ul direct (sursa de adevăr este firmware/idf + phone/).",
+    "2. Dacă aplici pachetul ca fișiere, salvează JSON-ul ca deskbot_patch.json în rădăcina proiectului și rulează: python3 -c \"import json,pathlib; d=json.load(open('deskbot_patch.json',encoding='utf-8')); [ (pathlib.Path(k).parent.mkdir(parents=True,exist_ok=True), pathlib.Path(k).write_text(v,encoding='utf-8')) for k,v in d['files'].items() ]; print('Scris',len(d['files']),'fisiere!')\"",
+    "3. Construiește din noul tree: cd deskbot/firmware/idf && idf.py set-target esp32s3 && idf.py build (sau doar `cd firmware/idf` în repo-ul clonez).",
+    "4. Verifică înainte de commit: bash tests/run.sh (teste host + panou + documentație)."
+  ],
+  "cum_compilezi_si_flashezi": {
+    "gitlab_ci": "Nu mai există .gitlab-ci.yml — build-ul rulează pe GitHub Actions (.github/workflows/firmware.yml).",
+    "github_actions": "Fiecare push/PR compilează firmware-ul ESP-IDF 5.4.3 (joburile verify-structure, host-tests, frontend, build-idf); binarele sunt în Artifacts, iar pe tag v* apar automat în Releases.",
+    "scriere_pe_placa": "esptool.py --chip esp32s3 --port PORT_COM write_flash 0x0 deskbot-merged.bin (sau din browser: esptool-js, offset 0x0)",
+    "local_esp_idf": "cd firmware/idf && idf.py set-target esp32s3 && idf.py build && idf.py -p PORT_COM flash monitor"
+  }
+}

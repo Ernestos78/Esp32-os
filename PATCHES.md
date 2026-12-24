@@ -1,3 +1,5 @@
+> **Arhivă istorică** — înregistrarea unor runde vechi de lucru; nu mai descrie starea curentă a repo-ului. Pentru instrucțiunile actuale vezi `README.md` și `AGENTS.md`.
+
 # Deskbot ESP32-S3 — Applied Patches Log (`PATCHES.md`)
 
 All **13 complete files** from the manifest plus `index.html` were placed verbatim without changing their logic, and all **7 patches** below were merged into the existing ESP-IDF 5.4.x firmware files using the real repository symbols.

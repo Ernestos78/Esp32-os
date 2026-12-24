@@ -3,7 +3,7 @@
 Sursa de adevăr pentru verificări locale este scriptul de teste:
 
 ```bash
-bash tests/run.sh        # sintaxă + teste unitare + panou + documentație (419 verificări)
+bash tests/run.sh        # sintaxă + teste unitare + panou + documentație + bundle + python
 ```
 
 Ce face, pe scurt:
@@ -13,11 +13,25 @@ Ce face, pe scurt:
    antetele ESP-IDF înlocuite de `tools/idf_stubs` + `tests/stubs`.
 2. **Unitare** — `test_mem`, `test_ease`, `test_dsp`, `test_power`, `test_hud`,
    `test_motion`, `test_telemetry` plus testele de logică (`test_logic`,
-   `test_overlay`, `test_thermal`, `test_thermal_nosensor`, `test_cam`).
+   `test_overlay`, `test_thermal`, `test_thermal_nosensor`, `test_cam`,
+   `test_behavior`, `test_webguard`, `test_b64`).
 3. **Panou** — `webserver.cpp` trebuie să conțină exact `index.html`, JS-ul trece
    `node --check` și panoul nu are voie să încarce nimic din exterior.
 4. **Documentație** — fiecare rută `reg("/...")` și fiecare partiție din
    `partitions.csv` trebuie să apară în `README.md`.
+5. **Bundle** — `data/deskbot_patch.json` trebuie să corespundă repo-ului viu
+   (`python3 tools/build_patch.py --check`).
+6. **Python** — `phone/deskbot_server.py` se compilează și se importă fără
+   `deskcam.py` (camera devine stub).
+
+Verificările front-end-ului (Deskbot Studio) rulează separat:
+
+```bash
+npm install
+npm run typecheck   # tsc --noEmit
+npm test            # node --test src/utils/*.test.ts
+npm run build       # vite build
+```
 
 Animatiile (opțional, cere numpy + Pillow):
 

@@ -12,6 +12,13 @@ cd firmware/idf && idf.py set-target esp32s3 && idf.py build
 
 # teste pe PC, fără placă și fără ESP-IDF (gcc/g++/node/python3)
 bash tests/run.sh
+
+# Deskbot Studio (server.ts + src/; cere Node >= 22.18)
+npm install && npm run typecheck && npm test && npm run build
+
+# unelte de sincronizare (CI verifică ambele)
+python3 tools/build_patch.py    # regenerează data/deskbot_patch.json din repo
+bash tools/sync-panel.sh        # copiază index.html în webserver.cpp
 ```
 `tests/run.sh` compilează modulele reale (`thermal.cpp`, `cam.c`, `overlay.cpp`,
 `intent.cpp`, `textutil.h`, `ota_auth.h`) împotriva stub-urilor din `tests/stubs/`,
@@ -26,7 +33,7 @@ CI (`.github/workflows/firmware.yml`) rulează `tests/run.sh` în jobul `host-te
   fie chirurgicale.
 - `firmware/idf/main/index.html` este **oglindit octet cu octet** în `webserver.cpp`
   (raw string `R"DESKBOT_HTML(...)DESKBOT_HTML"`). După orice editare a panoului,
-  copiază conținutul în `webserver.cpp`; `tests/run.sh` eșuează dacă diferă.
+  rulează `bash tools/sync-panel.sh`; `tests/run.sh` eșuează dacă diferă.
 - Tabela de partiții (`firmware/idf/partitions.csv`): offset-uri aliniate la 4 KB,
   fără suprapuneri; `nvs` 0x9000, `otadata` 0xf000, `phy_init` 0x11000, `ota_0`
   0x20000, `ota_1` 0x320000, `model` 0x620000, `storage` 0xA20000.

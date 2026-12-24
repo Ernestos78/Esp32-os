@@ -1,3 +1,10 @@
+# Node / Deskbot Studio (bun.lock este lockfile-ul repo-ului)
+node_modules/
+dist/
+package-lock.json
+.env
+.env.local
+
 # ESP-IDF build artifacts
 build/
 sdkconfig

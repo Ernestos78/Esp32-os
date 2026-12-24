@@ -11,7 +11,7 @@ import {
   parsePartitionsCsv,
   validateMacAddress,
   buildPatchAudit,
-} from './deskbotLogic';
+} from './deskbotLogic.ts';
 
 test('asciiFold removes Romanian diacritics cleanly', () => {
   assert.equal(asciiFold('Bună dimineața, șefule! Ți-am pregătit ceva.'), 'Buna dimineata, sefule! Ti-am pregatit ceva.');

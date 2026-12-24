@@ -577,9 +577,11 @@ bool ai_chat(const deskbot_cfg_t *c, const std::string &user, std::string &reply
     } else {
       code = 401;
     }
-    if (!ok && strcmp(prov, "auto") == 0) {
+    /* 400/404 = the saved model was retired or is not offered to this key: use the
+       default one (same provider when one is forced) instead of failing forever. */
+    if (!ok && (strcmp(prov, "auto") == 0 || code == 400 || code == 404)) {
       cBackup.fetch_add(1);
-      ok = runDefaultChain(c, msgs, reply, code, src, false, "auto");
+      ok = runDefaultChain(c, msgs, reply, code, src, false, prov);
     }
   } else {
     if (strcmp(prov, "groq") == 0 && !c->groq_key[0]) { code = 401; src = "Groq"; }
@@ -652,9 +654,11 @@ bool ai_vision(const deskbot_cfg_t *c, const uint8_t *jpg, size_t len, const std
     } else {
       code = 401;
     }
-    if (!ok && strcmp(prov, "auto") == 0) {
+    /* 400/404 = the saved model was retired or is not offered to this key: use the
+       default one (same provider when one is forced) instead of failing forever. */
+    if (!ok && (strcmp(prov, "auto") == 0 || code == 400 || code == 404)) {
       cBackup.fetch_add(1);
-      ok = runDefaultChain(c, msgs, reply, code, src, true, "auto");
+      ok = runDefaultChain(c, msgs, reply, code, src, true, prov);
     }
   } else {
     if (strcmp(prov, "groq") == 0 && !c->groq_key[0]) { code = 401; src = "Groq"; }

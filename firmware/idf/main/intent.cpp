@@ -2,9 +2,37 @@
 #include "intent.h"
 #include "textutil.h"
 #include <string.h>
+#include <vector>
 
 static bool starts_with(const char *s, const char *p) {
     return s && p && strncmp(s, p, strlen(p)) == 0;
+}
+
+/* The erase verb must act on the network itself ("sterge datele wifi"), not just
+   share a sentence with it ("sterg praful de langa routerul wifi"). */
+static bool erase_wifi_order(const std::string &folded) {
+    static const char *verbs[] = {"sterge", "stergi", "sterg", "reseteaza", "reset", "resetare", "uita"};
+    static const char *fill[]  = {"mi", "datele", "date", "setarile", "setari", "parola", "conexiunea",
+                                  "de", "la", "din", "toate", "meu", "mea"};
+    std::vector<std::string> t;
+    for (size_t i = 0; i < folded.size();) {
+        size_t j = folded.find(' ', i);
+        if (j == std::string::npos) j = folded.size();
+        if (j > i) t.push_back(folded.substr(i, j - i));
+        i = j + 1;
+    }
+    auto in = [](const std::string &w, const char *const *list, size_t n) {
+        for (size_t k = 0; k < n; k++) if (w == list[k]) return true;
+        return false;
+    };
+    for (size_t i = 0; i < t.size(); i++) {
+        if (i + 1 < t.size() && (t[i] == "wifi" || t[i] == "fi") && t[i + 1] == "reset") return true;
+        if (!in(t[i], verbs, sizeof verbs / sizeof *verbs)) continue;
+        size_t j = i + 1;
+        while (j < t.size() && in(t[j], fill, sizeof fill / sizeof *fill)) j++;
+        if (j < t.size() && (t[j] == "wifi" || t[j] == "wi" || t[j] == "retea" || t[j] == "reteaua")) return true;
+    }
+    return false;
 }
 
 local_intent_t intent_classify(const char *msg, local_intent_reply_t *out) {
@@ -36,7 +64,7 @@ local_intent_t intent_classify(const char *msg, local_intent_reply_t *out) {
     }
 
     /* ---- small talk / body ---- */
-    if (strstr(lower, "ce faci")) {
+    if (has_words(folded, "ce faci")) {
         out->text = "Ma uit in jur si invat."; out->mood = 3;
         return INTENT_SMALL_TALK;
     }
@@ -56,7 +84,7 @@ local_intent_t intent_classify(const char *msg, local_intent_reply_t *out) {
         out->text = "Noapte buna."; out->mood = 6;
         return INTENT_NIGHT;
     }
-    if (strstr(lower, "cine esti") || strstr(lower, "ce esti")) {
+    if (has_words(folded, "cine esti") || has_words(folded, "ce esti")) {
         out->text = "Sunt Deskbot. Am ochi mari, dar nu am glas."; out->mood = 0;
         return INTENT_WHO_ARE_YOU;
     }
@@ -69,11 +97,7 @@ local_intent_t intent_classify(const char *msg, local_intent_reply_t *out) {
         /* "uita" alone is also the verb in "uita-te la wifi" (look at the wifi), which
            must never wipe the credentials: it only counts when followed by the object
            that is being forgotten. */
-        bool eraseVerb   = strstr(lower, "sterge") || strstr(lower, "stergi") || strstr(lower, "sterg") ||
-                           strstr(lower, "reset")  || strstr(lower, "reseteaza") ||
-                           strstr(lower, "uita wifi") || strstr(lower, "uita parola") ||
-                           strstr(lower, "uita datele") || strstr(lower, "uita reteaua") ||
-                           strstr(lower, "uita reteaua");
+        bool eraseVerb   = erase_wifi_order(folded);
         /* "nu sterge wifi", "nu vreau sa stergi wifi": a negated request is not a
            request. This is the sentence a user says when they are AFRAID of losing
            the credentials, so it must never erase them. */
@@ -110,7 +134,7 @@ local_intent_t intent_classify(const char *msg, local_intent_reply_t *out) {
         }
     }
 
-    if (strstr(lower, "care e ip") || strstr(lower, "ce ip am")) {
+    if (has_words(folded, "care e ip") || has_words(folded, "care e ipul") || has_words(folded, "ce ip am")) {
         out->mood = 0;
         return INTENT_SHOW_IP;
     }

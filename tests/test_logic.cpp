@@ -95,6 +95,18 @@ static void test_intents() {
   CHECK(intent_classify("uita wifi", &r) == INTENT_RESET_WIFI);
   CHECK(intent_classify("uita parola wifi", &r) == INTENT_RESET_WIFI);
   CHECK(intent_classify("uita datele din retea", &r) == INTENT_RESET_WIFI);
+  // the verb must act on the network, not merely share a sentence with it
+  CHECK(intent_classify("sterg praful de langa routerul wifi", &r) == INTENT_NONE);
+  CHECK(intent_classify("reteaua wifi se reseteaza singura noaptea", &r) == INTENT_NONE);
+  CHECK(intent_classify("reseteaza datele wifi", &r) == INTENT_RESET_WIFI);
+  // whole words only
+  CHECK(intent_classify("ce facilitati are hotelul", &r) == INTENT_NONE);
+  CHECK(intent_classify("ce estimare ai pentru drum", &r) == INTENT_NONE);
+  CHECK(!has_words(norm_text("ce oras e capitala frantei"), "ce ora"));
+  CHECK(!has_words(norm_text("ce iphone sa cumpar"), "ce ip"));
+  CHECK(is_sleep_request(norm_text("noapte buna")));
+  CHECK(!is_sleep_request(norm_text("de ce adormim noaptea")));
+  CHECK(!is_sleep_request(norm_text("cum se spune noapte buna in engleza")));
   // a negated request is never an order to erase the credentials
   CHECK(intent_classify("nu sterge wifi", &r) == INTENT_NONE);
   CHECK(intent_classify("nu vreau sa stergi wifi", &r) == INTENT_NONE);

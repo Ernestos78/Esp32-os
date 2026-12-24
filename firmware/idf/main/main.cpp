@@ -430,8 +430,8 @@ static bool tryInstantLocalCmd(const std::string &heard, std::string &outText, s
     return true;
   }
 
-  if (n == "ip" || n.find("care e ip") != std::string::npos || n.find("adresa ip") != std::string::npos ||
-      n.find("ce ip") != std::string::npos || n.find("ce retea") != std::string::npos ||
+  if (n == "ip" || has_words(n, "care e ip") || has_words(n, "care e ipul") || n.find("adresa ip") != std::string::npos ||
+      has_words(n, "ce ip") || has_words(n, "ce retea") ||
       n.find("show ip") != std::string::npos || n.find("arata ip") != std::string::npos) {
     char ipbuf[24] = {0};
     net_ip(ipbuf, sizeof(ipbuf));
@@ -441,7 +441,7 @@ static bool tryInstantLocalCmd(const std::string &heard, std::string &outText, s
   }
 
   if (n == "ceas" || n == "ora" || n.find("cat e ceasul") != std::string::npos ||
-      n.find("ce ora") != std::string::npos || n.find("cat este ora") != std::string::npos) {
+      has_words(n, "ce ora") || n.find("cat este ora") != std::string::npos) {
     int h = 0, m = 0;
     bool ok = net_time(&h, &m, nullptr, nullptr, nullptr);
     if (!ok && allowSntpWait) {
@@ -541,8 +541,8 @@ static bool animTextHook(const std::string &heard, std::string &outText, std::st
     return true;
   }
   AnimEvent ev = animEventFromText(n.c_str());
-  if (ev == EV_SLEEP) { postAnim(EV_SLEEP); outText = "Noapte buna!"; outMood = "sleepy"; return true; }
-  if (ev != EV_NONE && ev != EV_TIME) postAnim(ev);     // praise / music / idea / confetti ...: it plays while the normal answer is prepared
+  if (ev == EV_SLEEP && is_sleep_request(n)) { postAnim(EV_SLEEP); outText = "Noapte buna!"; outMood = "sleepy"; return true; }
+  if (ev != EV_NONE && ev != EV_TIME && ev != EV_SLEEP) postAnim(ev);     // praise / music / idea / confetti ...: it plays while the normal answer is prepared
   return false;
 }
 

@@ -190,7 +190,7 @@ export default function App() {
         <main className="flex-1 w-full flex flex-col min-h-0">
           <div className="bg-[#11151a] border-b border-[#262c33] px-4 sm:px-6 h-10 flex items-center justify-between gap-4 text-xs text-[#94a0ad]">
             <span className="truncate">
-              Preview live: <code className="text-[#eceff3]">deskbot/firmware/idf/main/index.html</code> (mod DEMO interactiv)
+              Preview live: <code className="text-[#eceff3]">firmware/idf/main/index.html</code> (oglinda din <code className="text-[#eceff3]">webserver.cpp</code>)
             </span>
             <a
               href="/api/preview-html"
@@ -251,7 +251,7 @@ export default function App() {
       {tab !== 'preview' && (
         <footer className="border-t border-[#1e242b] py-5">
           <div className="max-w-[1200px] mx-auto px-4 sm:px-6 flex flex-wrap items-center justify-between gap-2 text-xs text-[#7c8794]">
-            <span>Deskbot ESP-IDF · Licență {bundle?.licenta ?? 'GPL-3.0'} · Server local http://deskbot.local</span>
+            <span>Deskbot ESP-IDF · Licență {bundle?.licenta ?? 'GPL-3.0'} · Studio local · robot: http://deskbot.local</span>
             <span className="tabular-nums">
               {bundle ? `${bundle.totalFiles} fișiere verificate` : 'ESP32-S3 N16R8'}
             </span>

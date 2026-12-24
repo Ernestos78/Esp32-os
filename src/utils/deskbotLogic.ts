@@ -383,7 +383,7 @@ export function buildPatchAudit(files: BundleFile[]): AuditFinding[] {
       title: 'Dependință externă necesară: eyes.h',
       file: 'deskbot/firmware/idf/main/main.cpp',
       detail: `Fișierul main.cpp include "eyes.h", care nu este inclus direct în cele ${files.length} de fișiere din patch.`,
-      action: 'Rulează comanda pre_apply pentru a copia deskbot/firmware/deskbot/eyes.h în deskbot/firmware/idf/main/eyes.h înainte de build.',
+      action: 'Adaugă deskbot/firmware/idf/main/eyes.h în pachet înainte de build (în repo-ul curent fișierul există în firmware/idf/main/eyes.h).',
     });
   } else if (byPath.has('deskbot/firmware/idf/main/eyes.h')) {
     findings.push({

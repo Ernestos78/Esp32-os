@@ -1,5 +1,7 @@
 # Deskbot (ESP32-S3 N16R8 · ESP-IDF)
 
+[![firmware](https://github.com/Ernestos78/Esp32-os/actions/workflows/firmware.yml/badge.svg)](https://github.com/Ernestos78/Esp32-os/actions/workflows/firmware.yml)
+
 Robot mic de birou cu ochi expresivi pe OLED, ascultare vocală (**WakeNet „Hi ESP”**), cameră **OV5640** pentru detecție de prezență și viziune AI, **server web permanent** accesibil din rețea (desktop & telefon) și rezervă automată **Groq → Gemini**.
 
 Licență: **GNU GPL v3.0** (`LICENSE`).

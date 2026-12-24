@@ -5,6 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import JSZip from 'jszip';
 import { GoogleGenAI } from '@google/genai';
+// Single source of truth for mood-tag parsing (shared with the frontend tests).
+import { parseMoodReply } from './src/utils/deskbotLogic.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -51,39 +53,6 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
-function parseMoodReply(raw: string): { mood: string; text: string } {
-  let text = (raw || '').trim();
-  let mood = 'neutral';
-  if (text.startsWith('[')) {
-    const end = text.indexOf(']');
-    if (end > 1 && end < 14) {
-      const tag = text.slice(1, end).trim().toLowerCase();
-      if (
-        [
-          'happy',
-          'sad',
-          'think',
-          'neutral',
-          'angry',
-          'sleepy',
-          'love',
-          'surprised',
-          'wink',
-          'cool',
-          'dizzy',
-          'shy',
-          'excited',
-          'party',
-          'cyber',
-        ].includes(tag)
-      ) {
-        mood = tag;
-      }
-      text = text.slice(end + 1).trim();
-    }
-  }
-  return { mood, text };
-}
 
 function formatGeminiError(err: unknown): { status: number; message: string } {
   const msg = err instanceof Error ? err.message : String(err);
@@ -145,6 +114,13 @@ function classifyFile(filePath: string): { category: string; language: string } 
 async function createServer() {
   const app = express();
   app.use(express.json({ limit: '8mb' }));
+
+  // Baseline hardening for the Studio (it serves the bundle JSON/ZIP and proxies AI).
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    next();
+  });
 
   // Simple per-IP sliding-window limiter for the AI proxy endpoints: they spend
   // the server's GEMINI_API_KEY quota, so a runaway tab (or a LAN neighbour)

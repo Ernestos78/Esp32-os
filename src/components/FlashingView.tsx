@@ -11,9 +11,13 @@ function CommandBlock({ label, command }: { label: string; command: string }) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
-    await navigator.clipboard.writeText(command);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1800);
+    try {
+      await navigator.clipboard.writeText(command);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard API unavailable (http/non-secure context) — nothing to do.
+    }
   };
 
   return (
@@ -59,13 +63,10 @@ export function FlashingView({ bundle }: FlashingViewProps) {
   };
 
   const preApplyCmd =
-    'mkdir -p deskbot/original && cp deskbot/firmware/deskbot/deskbot.ino deskbot/original/deskbot.ino && cp deskbot/firmware/deskbot/eyes.h deskbot/original/eyes.h && cp deskbot/phone/web/index.html deskbot/original/index.html';
+    'mkdir -p deskbot/original && cp -a deskbot/firmware/idf/main deskbot/original/main-before-apply';
 
   const pythonApplyCmd =
     'python3 -c "import json,pathlib; d=json.load(open(\'deskbot_patch.json\',encoding=\'utf-8\')); [ (pathlib.Path(k).parent.mkdir(parents=True,exist_ok=True), pathlib.Path(k).write_text(v,encoding=\'utf-8\')) for k,v in d[\'files\'].items() ]; print(\'Scris\',len(d[\'files\']),\'fisiere!\')"';
-
-  const gitPushCmd =
-    "rm deskbot_patch.json && git add . && git commit -m 'Switch license to GPL-3.0 and add always-on ESP32-S3 web server + mDNS' && git push";
 
   return (
     <div className="flex flex-col gap-6">
@@ -126,21 +127,17 @@ export function FlashingView({ bundle }: FlashingViewProps) {
       {/* Step-by-step commands */}
       <section className="bg-[#15191e] border border-[#262c33] rounded-2xl p-6 flex flex-col gap-4">
         <h2 className="text-base font-semibold text-[#eceff3]">01. Pași de aplicare peste proiectul tău</h2>
-        <CommandBlock label="Backup opțional al fișierelor vechi (eyes.h este acum inclus direct)" command={preApplyCmd} />
+        <CommandBlock label="Backup opțional al versiunii curente înainte de aplicare" command={preApplyCmd} />
         <CommandBlock label={`Extragere automată pentru toate cele ${bundle.totalFiles} de fișiere`} command={pythonApplyCmd} />
-        <CommandBlock label="Curățare și push pe GitLab / GitHub" command={gitPushCmd} />
       </section>
 
       <section className="bg-[#15191e] border border-[#262c33] rounded-2xl p-6 flex flex-col gap-4">
         <h2 className="text-base font-semibold text-[#eceff3]">02. Compilare &amp; scriere pe placa ESP32-S3 N16R8</h2>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
+        <div className="grid grid-cols-1 gap-4 text-sm">
           <div className="p-4 rounded-xl bg-[#0e1114] border border-[#262c33]">
-            <h3 className="font-semibold text-[#eceff3]">GitLab CI</h3>
-            <p className="text-xs text-[#94a0ad] mt-1.5 leading-relaxed">{bundle.cum_compilezi_si_flashezi.gitlab_ci}</p>
-          </div>
-          <div className="p-4 rounded-xl bg-[#0e1114] border border-[#262c33]">
-            <h3 className="font-semibold text-[#eceff3]">GitHub Actions</h3>
+            <h3 className="font-semibold text-[#eceff3]">Build automat (GitHub Actions)</h3>
             <p className="text-xs text-[#94a0ad] mt-1.5 leading-relaxed">{bundle.cum_compilezi_si_flashezi.github_actions}</p>
+            <p className="text-xs text-[#7c8794] mt-2 leading-relaxed">{bundle.cum_compilezi_si_flashezi.gitlab_ci}</p>
           </div>
         </div>
         <CommandBlock label="Scriere pe placă (binar combinat)" command={bundle.cum_compilezi_si_flashezi.scriere_pe_placa} />

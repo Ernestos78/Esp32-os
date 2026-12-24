@@ -308,8 +308,8 @@ Dimensiuni raportate de `idf.py size`:
 10. **Modele AI retrase / autodetecție greșită** — `ai.cpp`.
     Listele de modele s-au mutat în buffere `static char[64/96]` inițializate cu
     valori valide (`openai/gpt-oss-120b`, `llama-3.3-70b-versatile`,
-    `meta-llama/llama-4-scout-17b-16e-instruct`, `gemini-2.5-flash`,
-    `gemini-2.5-flash-lite`), iar autodetecția preferă modelul exact, apoi cea
+    `qwen/qwen3.8-27b`, `gemini-3.8-flash`,
+    `gemini-3.5-flash-lite`), iar autodetecția preferă modelul exact, apoi cea
     mai nouă versiune **stabilă** (nu `-preview`/`-exp`), cu potrivire pe sufix
     (`-flash`, `-flash-lite`) — regula veche confunda `flash-lite` cu `flash`.
     Modelele Vision Groq se caută în lista live, nu după un nume fix.
@@ -376,7 +376,7 @@ Dimensiuni raportate de `idf.py size`:
 - **Ascultare mai lunga:** asteapta 5 s sa incepi sa vorbesti (era 2,5 s), se opreste dupa 1,5 s de liniste (era 0,7 s) si poate inregistra pana la 12 s (era 8 s). Daca vrei si mai mult: `audio.c` (1500), `main.cpp` (5000), `config.h` (MAX_SECONDS).
 - **Modele alese automat la pornire (nou):** dupa ce se conecteaza la WiFi, robotul citeste cheile salvate, intreaba Groq si Gemini ce modele exista (liste live) si le alege pe cele bune: Groq chat `gpt-oss-120b` -> `llama-3.3-70b-versatile` -> `gpt-oss-20b` -> `llama-3.1-8b-instant`, vision `llama-4-scout` (sau maverick / orice `vision`), Gemini cel mai nou `gemini-X-flash` stabil (preferat 2.5). Versiunile "preview" si "latest" sunt ignorate. Daca lista nu poate fi luata, ramane pe valorile sigure. Rezultatul apare in Serial Monitor ("Modele active: ..."). Alegerea ta manuala din panou (`/api/model`) are in continuare prioritate.
 - **STT (vocea -> text):** Gemini 2.5 Flash e acum primul (intelege romana mult mai bine decat Whisper); Whisper ramane rezerva. Daca nu ai cheie Gemini, merge ca inainte pe Groq.
-- **Nume de modele corectate** (cele vechi `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `qwen/qwen3.8-27b` nu cred ca exista): Gemini `gemini-2.5-flash` / `gemini-2.5-flash-lite`, vision Groq `meta-llama/llama-4-scout-17b-16e-instruct`. Chat ramane `openai/gpt-oss-120b`.
+- **Nume de modele (corectie)**: schimbarea anterioara a fost gresita. `gemini-3.8-flash`, `gemini-3.5-flash-lite` si `qwen/qwen3.8-27b` exista; `llama-4-scout` e retras de Groq din 17.07.2026, iar Gemini 2.5 e limitat la utilizatorii vechi si nu accepta `thinkingLevel`.
 - **19 animatii** (`anim_pack.h`), legate in `main.cpp` de evenimentele robotului (vezi tabelul).
 - **Timer vocal:** "pune timer 5 minute", "alarma 30 secunde", "opreste timerul". La final suna clopotelul (max 30 s sau pana vorbesti / apesi BOOT).
 

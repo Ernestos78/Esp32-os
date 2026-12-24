@@ -740,14 +740,14 @@ kbd{font:500 10px/1 var(--font-mono);padding:4px 6px;border-radius:var(--r-sm);b
 <div><label>Model vision</label><select id="selVis"></select></div>
 </div>
 <div class="grid2" style="margin-top:11px">
-<div><label>ID chat personalizat</label><input id="custChat" placeholder="ex: llama-3.3-70b-versatile" maxlength="63"></div>
+<div><label>ID chat personalizat</label><input id="custChat" placeholder="ex: openai/gpt-oss-20b" maxlength="63"></div>
 <div><label>ID vision personalizat</label><input id="custVis" placeholder="opțional" maxlength="63"></div>
 </div>
 <div class="compose" style="margin-top:13px">
 <button class="btn pri" style="flex:1" onclick="applyModel()">Aplică în NVS</button>
 <button class="btn" id="loadBtn" onclick="loadModels(true)">Încarcă catalogul</button>
 </div>
-<p class="meta" id="modelNote" style="margin:12px 0 0">Chat: openai/gpt-oss-120b → 20b. Vision: meta-llama/llama-4-scout-17b-16e-instruct. STT: Gemini 2.5 Flash (rezerva Whisper).</p>
+<p class="meta" id="modelNote" style="margin:12px 0 0">Chat: openai/gpt-oss-120b → 20b. Vision: qwen/qwen3.8-27b. STT: Gemini 3.8 Flash (rezerva Whisper).</p>
 </div>
 <div class="stage">
 <div class="card">
@@ -1730,8 +1730,8 @@ $("provSeg").innerHTML=PROVS.map(([v,l])=>'<button class="btn sm" data-p="'+v+'"
 $("provSeg").addEventListener("click",e=>{const b=e.target.closest("[data-p]");if(!b)return;
 S.prov=b.dataset.p;syncProv();fillSelects();});
 function syncProv(){document.querySelectorAll("#provSeg [data-p]").forEach(b=>b.classList.toggle("on",b.dataset.p===S.prov));}
-const DEFCAT={groq:["openai/gpt-oss-120b","openai/gpt-oss-20b","meta-llama/llama-4-scout-17b-16e-instruct","llama-3.1-8b-instant"],
-gemini:["gemini-2.5-flash","gemini-2.5-flash-lite","gemini-2.5-flash"]};
+const DEFCAT={groq:["openai/gpt-oss-120b","openai/gpt-oss-20b","qwen/qwen3.8-27b"],
+gemini:["gemini-3.8-flash","gemini-3.5-flash-lite","gemini-3.8-flash"]};
 S.cat={groq:DEFCAT.groq.slice(),gemini:DEFCAT.gemini.slice()};
 function fillSelects(){
 [["selChat",S.model],["selVis",S.vis]].forEach(([id,cur])=>{

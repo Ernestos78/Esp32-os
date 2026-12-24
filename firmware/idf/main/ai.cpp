@@ -163,9 +163,9 @@ static const char *GEM_MODELS   = "https://generativelanguage.googleapis.com/v1b
 // Active models: safe defaults here, replaced at boot by ai_autodetect() with what your keys can really use.
 static char gGroqChat[64]   = "openai/gpt-oss-120b";
 static char gGroqFast[64]   = "openai/gpt-oss-20b";
-static char gGroqVision[96] = "meta-llama/llama-4-scout-17b-16e-instruct";
-static char gGemMain[64]    = "gemini-2.5-flash";
-static char gGemLite[64]    = "gemini-2.5-flash-lite";
+static char gGroqVision[96] = "qwen/qwen3.8-27b";
+static char gGemMain[64]    = "gemini-3.8-flash";
+static char gGemLite[64]    = "gemini-3.5-flash-lite";
 
 /* ai_autodetect() rewrites these arrays while the ask worker / /api/models
    read them. Copy under a mutex so a request never sees a half-written id. */
@@ -354,10 +354,15 @@ static bool sttGemini(const char *url, const char *key, const int16_t *pcm, int 
   cJSON_AddItemToArray(parts, p2);
   cJSON_AddItemToArray(cands, item);
   cJSON *gcfg = cJSON_AddObjectToObject(root, "generationConfig");
-  cJSON_AddNumberToObject(gcfg, "temperature", 0);
   cJSON_AddNumberToObject(gcfg, "maxOutputTokens", 512);
-  cJSON *tc = cJSON_AddObjectToObject(gcfg, "thinkingConfig");
-  cJSON_AddStringToObject(tc, "thinkingLevel", "LOW");
+  /* thinkingLevel exists only from Gemini 3 on (2.x answers HTTP 400); Gemini 3
+     in turn has deprecated the sampling parameters, so send one or the other. */
+  if (strstr(url, "/gemini-2")) {
+    cJSON_AddNumberToObject(gcfg, "temperature", 0);
+  } else {
+    cJSON *tc = cJSON_AddObjectToObject(gcfg, "thinkingConfig");
+    cJSON_AddStringToObject(tc, "thinkingLevel", "LOW");
+  }
 
   char *body = cJSON_PrintUnformatted(root);
   cJSON_Delete(root);
@@ -725,7 +730,6 @@ bool ai_list_models(const deskbot_cfg_t *c, mem::PsString &jsonOut) {
   addUnique(groqList, m.chat);
   addUnique(groqList, m.fast);
   addUnique(groqList, m.vision);
-  addUnique(groqList, "llama-3.1-8b-instant");
 
   if (c->gemini_key[0]) {
     mem::PsString resp;
@@ -766,7 +770,7 @@ bool ai_list_models(const deskbot_cfg_t *c, mem::PsString &jsonOut) {
   }
   addUnique(gemList, m.gemMain);
   addUnique(gemList, m.gemLite);
-  addUnique(gemList, "gemini-2.5-flash");
+  addUnique(gemList, "gemini-3.8-flash");
 
   std::sort(groqList.begin(), groqList.end());
   std::sort(gemList.begin(), gemList.end());
@@ -820,7 +824,7 @@ static mem::PsString bestGeminiFlash(const std::vector<mem::PsString, mem::Psram
       if (ver > bestStableV) { bestStableV = ver; bestStable = id; }
     } else if (strncmp(rest, "-preview", 8) == 0 || strncmp(rest, "-exp", 4) == 0) {
       /* Only real preview/experimental tags may compete as a fallback:
-         "gemini-2.5-flash-lite" must never be picked as the *main* Flash. */
+         "gemini-3.5-flash-lite" must never be picked as the *main* Flash. */
       if (ver > bestPreviewV) { bestPreviewV = ver; bestPreview = id; }
     }
   }
@@ -874,7 +878,7 @@ void ai_autodetect(const deskbot_cfg_t *c) {
     else if (!chat.empty()) modelSet(gGroqFast, sizeof gGroqFast, chat.c_str());
 
     /* Groq retires vision models often: scan the live list instead of a fixed name */
-    static const char *visPref[] = {"llama-4-scout", "llama-4-maverick", "qwen3-vl", "qwen2.5-vl",
+    static const char *visPref[] = {"qwen3.8", "qwen3.6", "qwen3-vl", "qwen2.5-vl",
                                     "gemma-3", "pixtral", "llava", "-vl", "vision"};
     mem::PsString vis;
     for (const char *p : visPref) {
@@ -886,8 +890,8 @@ void ai_autodetect(const deskbot_cfg_t *c) {
   }
 
   if (fm && !gemLive.empty()) {
-    mem::PsString mainM = bestGeminiFlash(gemLive, "-flash", "gemini-2.5-flash");
-    mem::PsString lite  = bestGeminiFlash(gemLive, "-flash-lite", "gemini-2.5-flash-lite");
+    mem::PsString mainM = bestGeminiFlash(gemLive, "-flash", "gemini-3.8-flash");
+    mem::PsString lite  = bestGeminiFlash(gemLive, "-flash-lite", "gemini-3.5-flash-lite");
     if (!mainM.empty()) modelSet(gGemMain, sizeof gGemMain, mainM.c_str());
     else ESP_LOGW(TAG, "Niciun model Gemini Flash in lista; ramane %s", gGemMain);
     modelSet(gGemLite, sizeof gGemLite, !lite.empty() ? lite.c_str() : gGemMain);

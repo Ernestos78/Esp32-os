@@ -154,12 +154,36 @@ static void test_ota_auth() {
   CHECK(!panel_pin_is_weak("AltfelDeParola1"));
 }
 
+static void test_auth_lock() {
+  auth_lock_t l;
+  CHECK(!auth_lock_active(l, 0));
+  // 4 misses do not lock, the 5th inside the window does
+  for (int i = 0; i < 4; i++) auth_lock_fail(l, 1000 + i, 5, 600000, 60000);
+  CHECK(!auth_lock_active(l, 2000));
+  auth_lock_fail(l, 3000, 5, 600000, 60000);
+  CHECK(auth_lock_active(l, 4000));
+  CHECK(auth_lock_active(l, 62999));           // still locked before 60 s pass
+  CHECK(!auth_lock_active(l, 63001));          // lock expires
+  // a success resets the policy
+  auth_lock_reset(l);
+  CHECK(!auth_lock_active(l, 63001));
+  // misses outside the window start a fresh count (no carry-over lock)
+  auth_lock_t w;
+  auth_lock_fail(w, 0, 5, 600000, 60000);
+  auth_lock_fail(w, 700000, 5, 600000, 60000);  // >10 min later: count restarts
+  CHECK(w.fails == 1);
+  CHECK(!auth_lock_active(w, 700001));
+  for (int i = 1; i < 5; i++) auth_lock_fail(w, 700000 + i, 5, 600000, 60000);
+  CHECK(auth_lock_active(w, 700010));
+}
+
 int main() {
   test_durations();
   test_text();
   test_wrap_cap();
   test_intents();
   test_ota_auth();
+  test_auth_lock();
   printf(fails ? "test_logic: %d FAILURES\n" : "test_logic: ALL OK\n", fails);
   return fails ? 1 : 0;
 }

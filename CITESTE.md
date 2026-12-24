@@ -1,3 +1,5 @@
+> **Arhivă istorică** — înregistrarea unor runde vechi de lucru; nu mai descrie starea curentă a repo-ului. Pentru instrucțiunile actuale vezi `README.md` și `AGENTS.md`.
+
 # Audit firmware Deskbot (ESP32-S3 / ESP-IDF) — reparații aplicate
 
 Ultima actualizare: 2026-12-22. Documentul listează toate modificările făcute în

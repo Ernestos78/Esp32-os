@@ -2733,6 +2733,10 @@ static bool crossSiteBlocked(httpd_req_t *req) {
 }
 
 static std::atomic<bool> s_ota_in_progress{false};
+/* Wrong-password lockouts (ota_auth.h). httpd runs every handler in one task,
+   so plain ints are safe here; no mutex needed. */
+static auth_lock_t s_otaAuthLock;   /* bad X-OTA-Token attempts  -> 5/10 min = 60 s lock */
+static auth_lock_t s_webAuthLock;   /* bad panel Basic-auth tries -> 8/10 min = 30 s lock */
 
 /* Reads a whole NVS string, whatever its length. nvs_get_str() fails with
    ESP_ERR_NVS_INVALID_LENGTH when the caller's buffer is too small; treating
@@ -2821,6 +2825,16 @@ static esp_err_t ota_handler(httpd_req_t *req) {
       goto cleanup;
     }
   }
+  {
+    /* Online brute-force guard: a wrong token is constant-time compared but
+       still unlimited in rate; after 5 misses in 10 min the route cools down. */
+    long long nowMs = esp_timer_get_time() / 1000;
+    if (auth_lock_active(s_otaAuthLock, nowMs)) {
+      err_msg  = "too many failed OTA attempts; wait for the lockout to expire";
+      err_code = "429 Too Many Requests";
+      goto cleanup;
+    }
+  }
   if (httpd_req_get_hdr_value_str(req, "X-OTA-Token", tok, sizeof(tok)) != ESP_OK || !tok[0]) {
     err_msg  = "missing token (X-OTA-Token = panel password)";
     err_code = "401 Unauthorized";
@@ -2837,10 +2851,12 @@ static esp_err_t ota_handler(httpd_req_t *req) {
     goto cleanup;
   }
   if (!secure_equals(tok, pin)) {
+    auth_lock_fail(s_otaAuthLock, esp_timer_get_time() / 1000, 5, 10 * 60 * 1000LL, 60 * 1000LL);
     err_msg  = "bad token";
     err_code = "401 Unauthorized";
     goto cleanup;
   }
+  auth_lock_reset(s_otaAuthLock);
   ESP_LOGI(TAG, "OTA authorised (panel password)");
   if (req->content_len <= 0 || (size_t)req->content_len > (size_t)4 * 1024 * 1024) {
     err_msg = "bad content length";
@@ -2956,6 +2972,12 @@ static esp_err_t authTrampoline(httpd_req_t *req) {
     httpd_resp_sendstr(req, "Cerere din alta origine (CSRF) refuzata.");
     return ESP_OK;
   }
+  if (auth_lock_active(s_webAuthLock, esp_timer_get_time() / 1000)) {
+    httpd_resp_set_status(req, "503 Service Unavailable");
+    httpd_resp_set_type(req, "text/plain; charset=utf-8");
+    httpd_resp_sendstr(req, "Prea multe parole gresite; incearca peste 30 de secunde.");
+    return ESP_OK;
+  }
   std::string expected;
   if (s_authMux) xSemaphoreTake(s_authMux, portMAX_DELAY);
   expected = gWebAuthB64;
@@ -2965,12 +2987,14 @@ static esp_err_t authTrampoline(httpd_req_t *req) {
     bool ok = httpd_req_get_hdr_value_str(req, "Authorization", hdr, sizeof hdr) == ESP_OK &&
               strncmp(hdr, "Basic ", 6) == 0 && secure_equals(hdr + 6, expected.c_str());
     if (!ok) {
+      auth_lock_fail(s_webAuthLock, esp_timer_get_time() / 1000, 8, 10 * 60 * 1000LL, 30 * 1000LL);
       httpd_resp_set_status(req, "401 Unauthorized");
       httpd_resp_set_hdr(req, "WWW-Authenticate", "Basic realm=\"Deskbot\"");
       httpd_resp_set_type(req, "text/plain; charset=utf-8");
       httpd_resp_sendstr(req, "Parola? (utilizator: deskbot)");
       return ESP_OK;
     }
+    auth_lock_reset(s_webAuthLock);
   }
   return ((esp_err_t (*)(httpd_req_t *))req->user_ctx)(req);
 }

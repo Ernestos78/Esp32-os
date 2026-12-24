@@ -72,6 +72,9 @@ run "test_cam (capture/wake/validation)" bash -c \
    $CXX ${CXXFLAGS[*]} ${INC[*]} -c test_cam.cpp -o $OUT/test_cam.o && \
    $CXX -o $OUT/test_cam $OUT/test_cam.o $OUT/cam_host.o $OUT/host_rtos.o -lpthread && $OUT/test_cam"
 
+run "test_wol (Wake-on-LAN MAC parsing)" bash -c \
+  "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_wol test_wol.cpp && $OUT/test_wol"
+
 step "syntax: every firmware source compiles against the stubs"
 for src in "$FW"/*.c; do
   printf '  %-34s ' "$(basename "$src")"
@@ -141,6 +144,19 @@ if missing:
 print("OK: %d partitions documented with the right offsets" % len(rows))
 PY
 then :; else FAILED=1; fi
+
+step "bundle: data/deskbot_patch.json matches the live repo"
+if python3 ../tools/build_patch.py --check; then :; else FAILED=1; fi
+
+step "python: phone server compiles and imports without deskcam.py"
+if python3 -c "
+import pathlib, py_compile, sys
+py_compile.compile('../phone/deskbot_server.py', doraise=True)
+sys.path.insert(0, str(pathlib.Path('../phone').resolve()))
+import deskbot_server
+assert deskbot_server.CAM is not None and deskbot_server.CAM.enabled is False
+print('OK: deskbot_server imports, camera stub active')
+"; then :; else FAILED=1; fi
 
 step "panel: stays 100% offline (no external resources)"
 if python3 - "$FW" <<'PY'

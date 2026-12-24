@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "net.h"
+#include "wol.h"
 #include "config.h"
 #include "esp_wifi.h"
 #include "esp_event.h"
@@ -313,29 +314,7 @@ bool net_wol(const char *mac) {
     return false;
   }
   uint8_t m[6];
-  int cnt = 0, hi = -1, digits = 0;
-  bool bad = false;
-  for (const char *p = mac; *p; p++) {
-    char c = *p;
-    int v = -1;
-    if (c >= '0' && c <= '9') v = c - '0';
-    else if (c >= 'a' && c <= 'f') v = c - 'a' + 10;
-    else if (c >= 'A' && c <= 'F') v = c - 'A' + 10;
-    if (v < 0) {
-      /* only the usual MAC separators are allowed; junk used to be ignored */
-      if ((c == ':' || c == '-' || c == '.' || c == ' ' || c == '\t') && hi < 0) continue;
-      bad = true;
-      break;
-    }
-    digits++;
-    if (hi < 0) {
-      hi = v;
-    } else {
-      if (cnt < 6) m[cnt++] = (uint8_t)((hi << 4) | v);
-      hi = -1;
-    }
-  }
-  if (bad || hi >= 0 || cnt != 6 || digits != 12) {
+  if (!wol_parse_mac(mac, m)) {
     ESP_LOGW(TAG, "WoL: MAC invalid '%s'", mac);
     return false;
   }

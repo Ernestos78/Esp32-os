@@ -74,6 +74,12 @@ coincide cu `Host` (protecție CSRF: un site vizitat nu poate porni robotul sau
 șterge WiFi-ul). Panoul nu are nevoie de CORS, deci nu se mai trimite
 `Access-Control-Allow-Origin: *`.
 
+Împotriva ghicirii parolei: după **5 parole OTA greșite în 10 minute**, ruta
+`/api/ota` răspunde `429` și se blochează **60 s**; după **8 parole de panou
+greșite în 10 minute**, rutele protejate răspund `503` timp de **30 s**. Un
+succes resetează contoarele (politica e în `ota_auth.h`, testată pe host în
+`tests/test_logic.cpp`).
+
 ---
 
 ## Pinout implicit (ESP32-S3 N16R8)
@@ -186,18 +192,46 @@ notele generate din commit-uri.
 ### CI/CD automat
 
 - **GitHub Actions** (`.github/workflows/firmware.yml`), pe fiecare PR și pe `main`:
-  `verify-structure` → `host-tests` (419 verificări) → `build-idf`
+  `verify-structure` → (`host-tests` + `frontend`) → `build-idf`
   (`espressif/idf:v5.4.3`, cu ccache) → artifact cu binarele; pe tag `v*` apare și
   release-ul.
-- Workflow-ul eșuează dacă reapare copia veche `deskbot/`, dacă o rută HTTP nu e
-  documentată în acest README sau dacă panoul nu mai e identic cu `webserver.cpp`.
+  - `host-tests` rulează `tests/run.sh`: teste unitare pe host, sintaxa tuturor
+    surselor, panoul (HTML identic + JS valid), documentația (rutelor și a
+    partițiilor), bundle-ul Studio (`data/deskbot_patch.json`) și importul
+    serverului Python.
+  - `frontend` rulează `npm run typecheck`, `npm test` și `npm run build` pentru
+    Deskbot Studio (`server.ts` + `src/`).
+- Workflow-ul eșuează dacă reapare o copie veche (`deskbot/`,
+  `deskbot-esp32s3-idf-patch/`), dacă o rută HTTP nu e documentată în acest
+  README, dacă panoul nu mai e identic cu `webserver.cpp` sau dacă
+  `data/deskbot_patch.json` nu e regenerat (`python3 tools/build_patch.py`).
 
 ---
+
+## Deskbot Studio (aplicația web din repo)
+
+Front-end Vite/React (`src/`) + server Express (`server.ts`), separat de firmware:
+
+```bash
+npm install        # sau: bun install
+npm run dev        # server pe http://localhost:3000 (cere Node >= 22.18)
+```
+
+- Opțional: pune `GEMINI_API_KEY=...` în `.env` ca să meargă chatul/viziunea din
+  Studio. Endpoint-urile AI au limită de **20 de cereri / minut / IP**, ca cheia
+  să nu se consume aiurea.
+- `npm run typecheck` — verifică tipurile; `npm test` — testele de logică;
+  `npm run build` — build de producție în `dist/`.
+- Panoul embedded (`firmware/idf/main/index.html`) e oglindit octet-cu-octet în
+  `webserver.cpp`: după orice editare rulează `bash tools/sync-panel.sh`.
+- Pachetul servit în „Fișiere/Audit” (`data/deskbot_patch.json`) se regenerează
+  din repo cu `python3 tools/build_patch.py` (CI verifică cu `--check`).
 
 ## Notă pentru serverul Python opțional
 
 Dacă folosești și `phone/deskbot_server.py`:
-- Păstrează fișierul existent `phone/deskcam.py` în proiect.
+- `deskcam.py` e **opțional**: fără el serverul pornește oricum și raportează
+  camera ca dezactivată (verificat automat de `tests/run.sh`).
 - Setează variabila de mediu `DESKBOT_TOKEN` cu o valoare unică (înlocuiește tokenul implicit `"schimba-ma"`).
 
 ---

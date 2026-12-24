@@ -1,3 +1,5 @@
+> **Arhivă istorică** — înregistrarea unor runde vechi de lucru; nu mai descrie starea curentă a repo-ului. Pentru instrucțiunile actuale vezi `README.md` și `AGENTS.md`.
+
 # Deskbot - predare catre alt model (Nemotron / NIM)
 
 ## Cine e utilizatorul si cum vrea sa lucrezi

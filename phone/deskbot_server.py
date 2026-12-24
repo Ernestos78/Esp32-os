@@ -202,9 +202,35 @@ def say(text, mood="neutral"):
 
 
 load_settings()
-import deskcam
-CAM = deskcam.Cam(CFG, say, lambda: wake_pc(), lambda a: pc(a), log_event,
-                  os.environ.get("DESKBOT_SNAPS", os.path.join(HERE, "snaps")))
+try:
+    import deskcam
+    CAM = deskcam.Cam(CFG, say, lambda: wake_pc(), lambda a: pc(a), log_event,
+                      os.environ.get("DESKBOT_SNAPS", os.path.join(HERE, "snaps")))
+except ImportError:
+    # deskcam.py is optional (camera module for the phone server); without it the
+    # server still runs and every camera call reports itself as unavailable.
+    class _NoCam:
+        enabled = False
+
+        def state(self):
+            return {"ok": False, "error": "deskcam.py lipseste; camera dezactivata"}
+
+        def latest(self):
+            return None
+
+        def read_snap(self, name):
+            return None
+
+        def ingest(self, raw):
+            return {"ok": False, "error": "camera dezactivata"}
+
+        def ingest_hires(self, raw):
+            return {"ok": False, "error": "camera dezactivata"}
+
+        def save_snap(self):
+            return None
+
+    CAM = _NoCam()
 
 
 def norm(s):

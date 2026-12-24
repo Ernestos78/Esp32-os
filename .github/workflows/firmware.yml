@@ -58,6 +58,12 @@ jobs:
             "$BASE/main/intent.cpp"
             "$BASE/main/intent.h"
             "$BASE/main/ota_auth.h"
+            "$BASE/main/wol.h"
+            "data/patch_meta.json"
+            "data/deskbot_patch.json"
+            "tools/build_patch.py"
+            "tools/sync-panel.sh"
+            "phone/deskbot_server.py"
           )
           MISSING=0
           for f in "${REQUIRED[@]}"; do
@@ -76,11 +82,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ -e deskbot ]; then
-            echo "::error::deskbot/ is a legacy duplicate - keep firmware/idf and phone/ only"
-            exit 1
-          fi
-          echo "Single source of truth: firmware/idf + phone/ (no deskbot/)"
+          for legacy in deskbot deskbot-esp32s3-idf-patch; do
+            if [ -e "$legacy" ]; then
+              echo "::error::$legacy/ is a legacy duplicate - keep firmware/idf and phone/ only"
+              exit 1
+            fi
+          done
+          echo "Single source of truth: firmware/idf + phone/ (no legacy trees)"
 
       - name: Verify partition table
         shell: bash
@@ -132,6 +140,29 @@ jobs:
           OUT="$RUNNER_TEMP/host-tests"
           mkdir -p "$OUT"
           OUT="$OUT" bash tests/run.sh
+
+  # Deskbot Studio (server.ts + src/): typecheck, unit tests, production build.
+  # These never ran in CI before; a broken frontend shipped unnoticed.
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Frontend unit tests
+        run: npm test
+
+      - name: Production build
+        run: npm run build
 
   build-idf:
     needs: verify-structure

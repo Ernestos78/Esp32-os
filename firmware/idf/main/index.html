@@ -27,6 +27,7 @@ body[data-sec="vision"],body[data-sec="brain"],body[data-sec="pins"],body[data-s
 html{scroll-behavior:smooth}
 body{margin:0;background:var(--bg-0);color:var(--tx-1);font:14px/1.5 var(--font-sans);-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;letter-spacing:0;min-height:100vh;padding-bottom:env(safe-area-inset-bottom)}
 ::selection{background:var(--ok-bg);color:var(--tx-1)}
+:where(a,button,input,select,textarea,[tabindex]):focus-visible{outline:2px solid var(--ok);outline-offset:2px}
 .bg{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden}
 .bg-mesh,.bg-scan,.bg-grain{display:none}
 .bg-grid{position:absolute;inset:0;opacity:.05;background-image:linear-gradient(var(--bd-2) 1px,transparent 1px),linear-gradient(90deg,var(--bd-2) 1px,transparent 1px);background-size:64px 64px;-webkit-mask-image:radial-gradient(80% 60% at 50% 30%,#000 20%,transparent 85%);mask-image:radial-gradient(80% 60% at 50% 30%,#000 20%,transparent 85%)}
@@ -35,7 +36,10 @@ header{position:fixed;top:0;left:0;right:0;z-index:60;height:var(--nav);backgrou
 .nav{max-width:1400px;margin:0 auto;height:100%;padding:0 24px;display:flex;align-items:center;gap:24px}
 .mark{display:flex;align-items:center;gap:10px;background:none;border:0;padding:0;cursor:pointer;color:var(--tx-1);font-family:inherit}
 .mark svg{width:30px;height:20px}
-.mark .eye{fill:var(--ok)}.mark .lid{display:none}
+.mark .eye{fill:var(--ok)}
+.mark .lid{fill:#0a0a0c;transform-box:fill-box;transform-origin:center;transform:scaleY(0);animation:mkblink 5.6s infinite}
+@keyframes mkblink{0%,90%,100%{transform:scaleY(0)}93%,97%{transform:scaleY(1)}}
+@media (prefers-reduced-motion:reduce){.mark .lid{animation:none}}
 .mark b{font-size:13px;font-weight:700;letter-spacing:.02em;line-height:1}
 .mark i{display:block;font-style:normal;font-size:10px;letter-spacing:.14em;color:var(--tx-3);font-family:var(--font-mono);margin-top:3px;font-weight:500}
 .links{display:flex;gap:2px;margin-left:8px}
@@ -268,6 +272,8 @@ kbd{font:500 10px/1 var(--font-mono);padding:4px 6px;border-radius:var(--r-sm);b
 <svg viewBox="0 0 38 26" aria-hidden="true">
 <rect class="eye" x="2" y="6" width="13" height="15" rx="4"/>
 <rect class="eye" x="23" y="6" width="13" height="15" rx="4"/>
+<rect class="lid" x="2" y="6" width="13" height="15" rx="4"/>
+<rect class="lid" x="23" y="6" width="13" height="15" rx="4"/>
 <rect class="eye" x="16" y="22" width="6" height="2" rx="1"/>
 </svg>
 <span><b>DESKBOT</b><i>STUDIO</i></span>

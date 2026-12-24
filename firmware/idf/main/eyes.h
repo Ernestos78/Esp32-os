@@ -315,7 +315,9 @@ public:
         int sx = x + w / 4 - (int)lroundf(gazeX_ * 2.0f);
         int sy = y + h / 4 - (int)lroundf(gazeY_ * 1.5f);
         g_.color(0);
-        g_.rbox(sx, sy, 4, 4, 1);
+        g_.rbox(sx, sy, 5, 5, 2);          /* rounder, slightly larger pupil (matches Studio) */
+        g_.color(1);
+        g_.rbox(sx + 1, sy + 1, 2, 2, 1);  /* catchlight: the face reads as alive */
       }
 
       if (expr_ == Expr::SHY) {

@@ -27,10 +27,77 @@
     color: #eceff3;
     font-family: var(--font-sans);
     scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    /* Subtle teal/blue corner glows so the flat dark theme gains depth. */
+    background:
+      radial-gradient(900px 480px at 12% -8%, rgba(76, 194, 161, 0.07), transparent 62%),
+      radial-gradient(760px 420px at 92% -4%, rgba(91, 155, 217, 0.05), transparent 58%),
+      #0e1114;
+    background-attachment: fixed;
   }
 
   h1, h2, h3, h4 {
     font-family: var(--font-display);
+  }
+
+  /* Tailwind v4 preflight sets `cursor: default` on buttons — restore it. */
+  button:not(:disabled),
+  [role='button']:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+
+  /* Consistent, visible keyboard focus everywhere. */
+  :where(a, button, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: rgba(76, 194, 161, 0.28);
+    color: #eceff3;
+  }
+}
+
+/* Thin themed scrollbars everywhere (not just the code inspector). */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #2b333c transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background: #2b333c;
+  border-radius: 9999px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: #3d4754;
+}
+
+/* Blinking Deskbot eyes (header logo + panel mark share this motion). */
+.deskbot-eyes .lid {
+  fill: #0e1114;
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: scaleY(0);
+  animation: deskbot-blink 5.6s infinite;
+}
+@keyframes deskbot-blink {
+  0%, 90%, 100% { transform: scaleY(0); }
+  93%, 97% { transform: scaleY(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .deskbot-eyes .lid {
+    animation: none;
   }
 }
 

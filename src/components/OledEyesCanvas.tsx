@@ -381,7 +381,10 @@ export function OledEyesCanvas({
         ctx.beginPath();
         ctx.roundRect(sx - 1, sy - 1, 5, 5, 2.2);
         ctx.fill();
-        ctx.fillRect(sx + 5, sy + 4, 2, 2);
+        // Catchlight inside the pupil (was drawn black-on-black outside it).
+        ctx.fillStyle = FG;
+        ctx.fillRect(sx, sy, 2, 2);
+        ctx.fillStyle = '#000';
       }
       ctx.restore();
     };

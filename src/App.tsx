@@ -114,7 +114,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[#0e1114] text-[#eceff3] flex flex-col">
+    <div className="min-h-screen text-[#eceff3] flex flex-col">
       {/* Exact 3-zone Top Bar Contract */}
       <header className="sticky top-0 z-20 bg-[#0e1114]/95 backdrop-blur-sm border-b border-[#262c33]">
         <div className="max-w-[1200px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
@@ -122,9 +122,17 @@ export default function App() {
           <button
             type="button"
             onClick={() => handleTabChange('preview')}
-            className="text-lg font-bold tracking-tight text-[#eceff3] whitespace-nowrap shrink-0 hover:text-[#4cc2a1] transition-colors"
+            className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-[#eceff3] whitespace-nowrap shrink-0 hover:text-[#4cc2a1] transition-colors"
             style={{ fontFamily: 'var(--font-display)' }}
           >
+            {/* Ochii Deskbot care clipesc (aceeași animație ca în panoul robotului) */}
+            <svg className="deskbot-eyes shrink-0" width="27" height="19" viewBox="0 0 38 26" aria-hidden="true">
+              <rect x="2" y="6" width="13" height="15" rx="4" fill="#4cc2a1" />
+              <rect x="23" y="6" width="13" height="15" rx="4" fill="#4cc2a1" />
+              <rect className="lid" x="2" y="6" width="13" height="15" rx="4" />
+              <rect className="lid" x="23" y="6" width="13" height="15" rx="4" />
+              <rect x="16" y="22" width="6" height="2" rx="1" fill="#4cc2a1" />
+            </svg>
             Deskbot Studio
           </button>
 

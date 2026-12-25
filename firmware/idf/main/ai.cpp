@@ -762,13 +762,31 @@ static bool composeModelsJson(const deskbot_cfg_t *c, bool fetchedGroq, bool fet
   return true;
 }
 
+/* The cached lists are from boot, but the choice and the keys may have been
+   saved since: overwrite those fields with the live config. */
+static bool refreshModelsCfg(const deskbot_cfg_t *c, mem::PsString &json) {
+  cJSON *root = cJSON_Parse(json.c_str());
+  if (!root) return false;
+  cJSON_ReplaceItemInObject(root, "has_groq", cJSON_CreateBool(c->groq_key[0] != '\0'));
+  cJSON_ReplaceItemInObject(root, "has_gemini", cJSON_CreateBool(c->gemini_key[0] != '\0'));
+  cJSON_ReplaceItemInObject(root, "provider", cJSON_CreateString(c->ai_provider[0] ? c->ai_provider : "auto"));
+  cJSON_ReplaceItemInObject(root, "model", cJSON_CreateString(c->ai_model));
+  cJSON_ReplaceItemInObject(root, "vis_model", cJSON_CreateString(c->vis_model));
+  char *raw = cJSON_PrintUnformatted(root);
+  cJSON_Delete(root);
+  if (!raw) return false;
+  json = raw;
+  cJSON_free(raw);
+  return true;
+}
+
 bool ai_models_cached(const deskbot_cfg_t *c, mem::PsString &jsonOut) {
   if (!c) return false;
   if (s_modelsCacheMux && xSemaphoreTake(s_modelsCacheMux, portMAX_DELAY) == pdTRUE) {
     bool have = !s_modelsCache.empty();
     if (have) jsonOut = s_modelsCache;
     xSemaphoreGive(s_modelsCacheMux);
-    if (have) return true;
+    if (have && refreshModelsCfg(c, jsonOut)) return true;
   }
   /* Not detected yet: answer instantly from the built-in defaults instead of
      running blocking TLS inside the HTTP server task. */

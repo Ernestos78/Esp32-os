@@ -36,11 +36,10 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE"
 
 cp -a firmware "$STAGE/"
-if [ -d phone ]; then cp -a phone "$STAGE/"; fi
 rm -rf "$STAGE/firmware/idf/build" 2>/dev/null || true
 find "$STAGE" -name "*.o" -o -name "*.a" -o -name "*.elf" -o -name "*.map" 2>/dev/null | xargs -r rm -f
 
-cp -a partitions.csv sdkconfig.defaults LICENSE README.md "$STAGE/" 2>/dev/null || true
+cp -a LICENSE README.md "$STAGE/" 2>/dev/null || true
 mkdir -p "$STAGE/.github/workflows"
 cp -a .github/workflows/firmware.yml "$STAGE/.github/workflows/"
 

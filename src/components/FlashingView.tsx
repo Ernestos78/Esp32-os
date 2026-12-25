@@ -63,7 +63,7 @@ export function FlashingView({ bundle }: FlashingViewProps) {
   };
 
   const preApplyCmd =
-    'mkdir -p deskbot/original && cp -a deskbot/firmware/idf/main deskbot/original/main-before-apply';
+    'cp -a firmware/idf/main /tmp/deskbot-main-backup';
 
   const pythonApplyCmd =
     'python3 -c "import json,pathlib; d=json.load(open(\'deskbot_patch.json\',encoding=\'utf-8\')); [ (pathlib.Path(k).parent.mkdir(parents=True,exist_ok=True), pathlib.Path(k).write_text(v,encoding=\'utf-8\')) for k,v in d[\'files\'].items() ]; print(\'Scris\',len(d[\'files\']),\'fisiere!\')"';
@@ -126,7 +126,7 @@ export function FlashingView({ bundle }: FlashingViewProps) {
 
       {/* Step-by-step commands */}
       <section className="bg-[#15191e] border border-[#262c33] rounded-2xl p-6 flex flex-col gap-4">
-        <h2 className="text-base font-semibold text-[#eceff3]">01. Pași de aplicare peste proiectul tău</h2>
+        <h2 className="text-base font-semibold text-[#eceff3]">01. Pași de aplicare peste un clone al repo-ului</h2>
         <CommandBlock label="Backup opțional al versiunii curente înainte de aplicare" command={preApplyCmd} />
         <CommandBlock label={`Extragere automată pentru toate cele ${bundle.totalFiles} de fișiere`} command={pythonApplyCmd} />
       </section>
@@ -137,7 +137,6 @@ export function FlashingView({ bundle }: FlashingViewProps) {
           <div className="p-4 rounded-xl bg-[#0e1114] border border-[#262c33]">
             <h3 className="font-semibold text-[#eceff3]">Build automat (GitHub Actions)</h3>
             <p className="text-xs text-[#94a0ad] mt-1.5 leading-relaxed">{bundle.cum_compilezi_si_flashezi.github_actions}</p>
-            <p className="text-xs text-[#7c8794] mt-2 leading-relaxed">{bundle.cum_compilezi_si_flashezi.gitlab_ci}</p>
           </div>
         </div>
         <CommandBlock label="Scriere pe placă (binar combinat)" command={bundle.cum_compilezi_si_flashezi.scriere_pe_placa} />

@@ -27,3 +27,7 @@ bool ai_list_models(const deskbot_cfg_t *c, mem::PsString &jsonOut);
    from the HTTP server task. */
 bool ai_models_cached(const deskbot_cfg_t *c, mem::PsString &jsonOut);
 void ai_stats(int *stt, int *chat, int *vision, int *backup);
+/* Real inference HTTP POST attempts since boot (includes retries and 4xx answers). */
+int ai_http_requests(void);
+/* Groq x-ratelimit-remaining-day from the last response, or -1 if not seen yet. */
+int ai_groq_remaining_day(void);

@@ -30,6 +30,7 @@
 #include "webserver.h"
 #include "freertos/semphr.h"
 #include "ai.h"
+#include "intent.h"
 #include "cam.h"
 #include "thermal.h"
 #include "behavior.h"
@@ -420,9 +421,7 @@ static bool tryInstantLocalCmd(const std::string &heard, std::string &outText, s
   deskbot_cfg_t snapCfg;
   copyCfgSafe(&snapCfg);
 
-  if (n.find("trezeste pc") != std::string::npos || n.find("porneste pc") != std::string::npos ||
-      n.find("wake pc") != std::string::npos || n.find("wake on lan") != std::string::npos ||
-      n == "wol") {
+  if (wol_command_request(heard.c_str())) {
     if (!snapCfg.mac[0]) {
       outText = "Nu am MAC-ul setat.";
       outMood = "sad";
@@ -545,10 +544,10 @@ static bool animTextHook(const std::string &heard, std::string &outText, std::st
   }
   if (n.find("cate cereri") != std::string::npos || n.find("cereri azi") != std::string::npos || n.find("cat mai pot") != std::string::npos ||
       n.find("limita api") != std::string::npos || n.find("limita de cereri") != std::string::npos) {
-    int s = 0, ch = 0, v = 0, bk = 0;
-    ai_stats(&s, &ch, &v, &bk);
-    char b[64];
-    snprintf(b, sizeof b, "Azi: %d cereri API (%d voce, %d chat).", quotaCount.load(), s, ch);
+    int grem = ai_groq_remaining_day();
+    char b[96];
+    if (grem >= 0) snprintf(b, sizeof b, "Azi: %d cereri trimise. Groq mai are %d.", quotaCount.load(), grem);
+    else           snprintf(b, sizeof b, "Azi: %d cereri API trimise.", quotaCount.load());
     outText = b; outMood = "neutral";
     return true;
   }
@@ -786,12 +785,15 @@ static void webSetSubtitle(const char *text, const char *m) {
 static void webTriggerWake(void) { webWakeReq = true; webActivity = true; }
 static void webTriggerShowIp(void) { webShowIpReq = true; webActivity = true; }
 
-static void webQueueChat(const char *message) {
-  if (!message || !stateMux) return;
-  webActivity = true;
-  xSemaphoreTake(stateMux, portMAX_DELAY);
-  webChatReq = message;
+static bool webQueueChat(const char *message) {
+  if (!message || !message[0] || !stateMux) return false;
+  if (xSemaphoreTake(stateMux, portMAX_DELAY) != pdTRUE) return false;
+  /* Never overwrite a message that is still waiting for the worker, and never
+     claim a free queue slot while an AI or voice request is still running. */
+  bool freeSlot = !askBusy && !utterReady && webChatReq.empty();
+  if (freeSlot) { webChatReq = message; webActivity = true; }
   xSemaphoreGive(stateMux);
+  return freeSlot;
 }
 
 static void webGetCfg(deskbot_cfg_t *out) { copyCfgSafe(out); }
@@ -934,13 +936,13 @@ static void ota_verify_task(void *arg) {
 
     if (!hasWifi) {
       ota_mark_healthy();
-      ESP_LOGI("ota", "AP-only boot verified healthy");
+      ESP_LOGI("ota", "AP-only boot verified healthy (stiva min libera: %lu B)", (unsigned long)uxTaskGetStackHighWaterMark(NULL));
       vTaskDelete(NULL);
       return;
     }
     if (net_connected()) {
       ota_mark_healthy();
-      ESP_LOGI("ota", "verified healthy after %lld ms", (long long)elapsed);
+      ESP_LOGI("ota", "verified healthy after %lld ms (stiva min libera: %lu B)", (long long)elapsed, (unsigned long)uxTaskGetStackHighWaterMark(NULL));
       vTaskDelete(NULL);
       return;
     }
@@ -965,6 +967,28 @@ static void showLocalReply(const std::string &txt, const char *md, int64_t now) 
   manualMoodUntil = now + 6000;
   behavior_on_mood(moodIdFromName(md));
   setSubtitle(txt);
+}
+
+/* Log a task's stack high-water mark only when it reaches a NEW minimum (or drops
+   under 1 KB). Safe to call after 60 s of boot and after every AI round-trip, so
+   late TLS/vision peaks are measured too instead of missing the one-shot 60 s probe. */
+static void auditStackWatermarks(void) {
+  static uint32_t minSeen[5] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
+  struct { const char *name; TaskHandle_t h; } tasks[5] = {
+    {"ui", hUi}, {"mic", hMic}, {"ask", hAsk},
+    {"cam", (TaskHandle_t)cam_task_handle()},
+    {"soc", (TaskHandle_t)thermal_task_handle()},
+  };
+  for (int i = 0; i < 5; i++) {
+    if (!tasks[i].h) continue;
+    uint32_t wm = (uint32_t)uxTaskGetStackHighWaterMark(tasks[i].h);
+    if (wm >= minSeen[i]) continue;
+    minSeen[i] = wm;
+    if (wm < 1024)
+      ESP_LOGW(TAG, "stiva '%s': %lu B liberi la varf (minim nou) - risc de stack overflow", tasks[i].name, (unsigned long)wm);
+    else
+      ESP_LOGI(TAG, "stiva '%s': %lu B liberi la varf (minim nou)", tasks[i].name, (unsigned long)wm);
+  }
 }
 
 static void modelDetectTask(void *) {
@@ -1054,7 +1078,8 @@ extern "C" void app_main(void) {
   /* Start the verifier only after cfg is loaded: it decides from
      config_has_wifi() whether an AP-only boot is acceptable. */
   if (ota_pending_verify()) {
-    if (xTaskCreate(ota_verify_task, "ota_v", 4096, NULL, 3, NULL) != pdPASS)
+    if (xTaskCreate(ota_verify_task, "ota_v", 6144, NULL, 3, NULL) != pdPASS &&
+        xTaskCreate(ota_verify_task, "ota_v", 5120, NULL, 3, NULL) != pdPASS)
       ESP_LOGW(TAG, "nu pot porni task-ul de verificare OTA");
   }
 
@@ -1349,9 +1374,7 @@ extern "C" void app_main(void) {
       cam_pause_presence(micListening);
       {
         static int lastTotal = 0;
-        int s = 0, ch = 0, v = 0, bk = 0;
-        ai_stats(&s, &ch, &v, &bk);
-        int tot = s + ch + v + bk;
+        int tot = ai_http_requests();
         quotaAdd(tot - lastTotal);
         lastTotal = tot;
       }
@@ -1375,6 +1398,7 @@ extern "C" void app_main(void) {
       /* Also clear the old subtitle when the worker finished with empty text
          (e.g. "vizionare"): leaving the previous answer on screen is stale. */
       setSubtitle(subCopy);
+      auditStackWatermarks();
     }
 
     if (utterReady && !askBusy) {
@@ -1396,26 +1420,11 @@ extern "C" void app_main(void) {
       }
     }
 
-    /* One-shot stack audit once the system settled: a watermark under 1 KB on
-       any task is a stack overflow waiting for the worst-timed TLS packet. */
-    {
-      static bool stacksLogged = false;
-      if (!stacksLogged && now > 60000) {
-        stacksLogged = true;
-        struct { const char *name; TaskHandle_t h; } tasks[] = {
-          {"ui", hUi}, {"mic", hMic}, {"ask", hAsk},
-          {"cam", (TaskHandle_t)cam_task_handle()},
-          {"soc", (TaskHandle_t)thermal_task_handle()},
-        };
-        for (auto &t : tasks) {
-          if (!t.h) continue;
-          uint32_t wm = (uint32_t)uxTaskGetStackHighWaterMark(t.h);
-          if (wm < 1024)
-            ESP_LOGW(TAG, "stiva '%s': %lu B liberi la varf - risc de stack overflow", t.name, (unsigned long)wm);
-          else
-            ESP_LOGI(TAG, "stiva '%s': %lu B liberi la varf", t.name, (unsigned long)wm);
-        }
-      }
+    /* Boot-time stack audit (60 s) plus a fresh check after every AI request
+       (see askBusy && askDone above) so TLS/vision peaks are never missed. */
+    if (now > 60000) {
+      static bool stacksLogged60s = false;
+      if (!stacksLogged60s) { stacksLogged60s = true; auditStackWatermarks(); }
     }
 
     if (now >= nextFrame) {
@@ -1508,6 +1517,11 @@ extern "C" void app_main(void) {
           if (anim.sleeping() && !paused && wakeOk) anim.trigger(EV_WAKE);
         }
         if (anim.sleeping() && ((!paused && pr.moving) || busy)) anim.trigger(EV_WAKE);
+        if (timerAtSec && now / 1000 >= timerAtSec) {                                   // timer finished: bell rings until you speak / press BOOT (max 30 s)
+          timerCancel(); timerRingUntil = now + 30000;
+          anim.trigger(EV_TIMER, 1);
+          setSubtitle("Timer gata!");
+        }
         if (timerAtSec) {                                                       // last 3 s: one big digit per second
           static int32_t lastLeft = -1;
           static int64_t lastTimerFlush = 0;
@@ -1524,11 +1538,6 @@ extern "C" void app_main(void) {
             lastTimerFlush = now;
             timerPersist(left > 0 ? left : 0);
           }
-        }
-        if (timerAtSec && now / 1000 >= timerAtSec) {                                   // timer finished: bell rings until you speak / press BOOT (max 30 s)
-          timerCancel(); timerRingUntil = now + 30000;
-          anim.trigger(EV_TIMER, 1);
-          setSubtitle("Timer gata!");
         }
         if (timerRingUntil && (now >= timerRingUntil || (anim.id() == AN_ALARM && busy))) { timerRingUntil = 0; if (anim.id() == AN_ALARM) anim.stop(); }
         if (askBusy) {                                                         // waiting for the cloud

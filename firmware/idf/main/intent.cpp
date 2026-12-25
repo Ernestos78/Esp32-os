@@ -121,14 +121,15 @@ local_intent_t intent_classify(const char *msg, local_intent_reply_t *out) {
         }
     }
 
-    /* ---- temperature: "ce temperatura e afara" is weather, not the SoC sensor ---- */
+    /* ---- temperature: report the SoC sensor ONLY when the chip/board itself is
+       asked about. Room temperature ("temperatura camerei"), weather, water or a
+       device temperature must reach the AI instead of quoting SoC heat. ---- */
     if (strstr(lower, "temperatur") || strstr(lower, "temp ")) {
-        bool asksOutside = strstr(lower, "afara") || strstr(lower, "vreme") || strstr(lower, "meteo") ||
-                           strstr(lower, "exterior") || strstr(lower, "grade") || strstr(lower, "prognoz");
-        bool asksChip    = strstr(lower, "cip") || strstr(lower, "soc") || strstr(lower, "placa") ||
-                           strstr(lower, "procesor") || strstr(lower, "intern") || strstr(lower, "esp") ||
-                           strstr(lower, "propriu");
-        if (!(asksOutside && !asksChip)) {
+        bool asksChip = strstr(lower, "cip") || strstr(lower, "soc") || strstr(lower, "placa") ||
+                        strstr(lower, "procesor") || strstr(lower, "intern") || strstr(lower, "esp") ||
+                        strstr(lower, "propriu") ||
+                        has_words(folded, "ce temperatura ai");
+        if (asksChip) {
             out->mood = 3;
             return INTENT_TEMP;
         }
@@ -139,4 +140,14 @@ local_intent_t intent_classify(const char *msg, local_intent_reply_t *out) {
         return INTENT_SHOW_IP;
     }
     return INTENT_NONE;
+}
+
+bool wol_command_request(const char *msg) {
+    std::string n = norm_text(msg ? msg : "");
+    if (n.empty()) return false;
+    /* "nu porneste pc-ul" or "cum trezesc pc-ul?" are not power-on orders. */
+    if (has_words(n, "nu") || has_words(n, "fara") || has_words(n, "cum") ||
+        has_words(n, "cand") || has_words(n, "de ce") || has_words(n, "poti") || has_words(n, "ce")) return false;
+    return has_words(n, "trezeste pc") || has_words(n, "porneste pc") ||
+           has_words(n, "wake pc") || has_words(n, "wake on lan") || n == "wol";
 }

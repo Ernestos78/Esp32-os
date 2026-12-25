@@ -581,25 +581,29 @@ void cam_get_flip(bool *vflip, bool *hmirror) {
 
 void cam_set_mode(int mode) {
   if (mode < 0 || mode > 2) mode = 0;
+  /* Publish the logical mode FIRST, unconditionally: the web handler persists the
+     same value in cfg and NVS, and cam_photo()/cam_get_mode() must agree with it
+     even when a long capture holds camMtx and delays the sensor register write. */
+  camMode = mode;
+  thermal_cam_set_continuous(mode == 2);
   bool needLock = (ok && camMtx != NULL);
   if (needLock && xSemaphoreTake(camMtx, pdMS_TO_TICKS(2000)) != pdTRUE) {
-    ESP_LOGW(TAG, "cam_set_mode(%d) skipped: camera busy", mode);
+    ESP_LOGW(TAG, "cam_set_mode(%d): mutex ocupat; presTask aplica starea senzorului", mode);
+    taskENTER_CRITICAL(&presSpin);
+    pres.mode = mode;
+    taskEXIT_CRITICAL(&presSpin);
     return;
   }
-  int old_mode = camMode;
-  camMode = mode;   /* published while holding camMtx: a concurrent capture must not see a half-applied change */
-  thermal_cam_set_continuous(mode == 2);
   if (needLock) {
     sensor_t *sn = esp_camera_sensor_get();
-    if (old_mode == 2 && mode != 2) {
-      cam_sensor_standby();
-    } else if (mode == 2) {
+    if (mode == 2) {
       const char *why = NULL;
       /* never wake a hot sensor just because the mode changed; the presence
          task will park it again, but that still adds heat at the limit */
       if (thermal_cam_allowed(&why) && camSleeping) sensor_sleep_locked(sn, false);
     } else {
-      sensor_sleep_locked(sn, true);
+      /* modes 0 and 1 both park between uses; presTask keeps it parked */
+      cam_sensor_standby();
     }
     xSemaphoreGive(camMtx);
   }

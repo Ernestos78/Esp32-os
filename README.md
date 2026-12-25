@@ -24,7 +24,7 @@ Licență: **GNU GPL v3.0** (`LICENSE`).
   - `2` — Mereu ascult
 - **Cameră OV5640 cu moduri de răcire** (`cam.c`): clock `10 MHz` + standby hardware `0x3008` între cadre în modul **Eco** (implicit), **Doar la poză (0°C)** (standby permanent până la captură) sau **Continuu 10 MHz**, fără conflict I2C cu OLED-ul (`I2C_NUM_0` pentru OLED, `PORT1`/SCCB pentru cameră).
 - **AI cu fallback automat Groq → Gemini & selector live de modele** (`ai.cpp`):
-  - **STT (transcriere vocală)**: `whisper-large-v3-turbo` (Groq) → `gemini-3.8-flash` (Gemini)
+  - **STT (transcriere vocală)**: Gemini (`gemini-3.8-flash` → `gemini-3.5-flash-lite`, preferat pentru română și pentru economisirea limitei zilnice Groq) → Groq `whisper-large-v3-turbo` (rezervă, sau primul când lipsește cheia Gemini)
   - **Chat**: implicit `openai/gpt-oss-120b` → `gemini-3.8-flash`, sau **orice model** disponibil pe cheile Groq / Gemini încărcat live din Panou (`GET /api/models`, `POST /api/model`, salvat în NVS fără repornire).
   - **Vision**: implicit `qwen/qwen3.8-27b` → `gemini-3.8-flash` (sau model Vision ales manual).
   - Cheile API pot fi schimbate oricând din panoul web `/config` (salvate în NVS; `-` șterge cheia).
@@ -48,7 +48,7 @@ Licență: **GNU GPL v3.0** (`LICENSE`).
 | `/api/model` | `POST` | Schimbă instant în NVS și RAM provider-ul și modelele Chat / Vision fără repornire |
 | `/api/mood` | `POST` | Schimbă expresia ochilor (`{"mood":"happy"}`) |
 | `/api/say` | `POST` | Afișează text pe OLED (`{"text":"Salut!","mood":"happy"}`) |
-| `/api/chat` | `POST` | Trimite o comandă locală sau întrebare AI (`{"message":"..."}`) |
+| `/api/chat` | `POST` | Trimite o comandă locală sau întrebare AI (`{"message":"..."}`); răspunde `409` `{"ok":false,"busy":true}` dacă robotul e ocupat (nu suprascrie cererea în curs) |
 | `/api/wake` | `POST` | Declanșează ascultarea microfonului |
 | `/api/show-ip` | `POST` | Afișează IP-ul și `deskbot.local` pe ecranul OLED |
 | `/api/cam` | `GET` | Captură JPEG live de la camera OV5640 |
@@ -190,6 +190,8 @@ git push origin v1.0.0
 Workflow-ul rulează structura + testele de host + build-ul ESP-IDF; dacă toate trec,
 jobul `release` creează automat release-ul `Deskbot v1.0.0` cu binarele atașate și
 notele generate din commit-uri.
+În plus, fiecare push pe `main` care trece de CI actualizează automat tag-ul și
+release-ul **`latest`** cu binarele acelui commit.
 
 ### CI/CD automat
 
@@ -201,7 +203,8 @@ notele generate din commit-uri.
     surselor, panoul (HTML identic + JS valid), documentația (rutelor și a
     partițiilor), bundle-ul Studio (`data/deskbot_patch.json`) și importul
     serverului Python.
-  - `frontend` rulează `npm run typecheck`, `npm test` și `npm run build` pentru
+  - `frontend` rulează `npm ci` (cu `package-lock.json` comis, pentru build-uri
+    reproductibile), apoi `npm run typecheck`, `npm test` și `npm run build` pentru
     Deskbot Studio (`server.ts` + `src/`).
 - Workflow-ul eșuează dacă reapare o copie veche (`deskbot/`,
   `deskbot-esp32s3-idf-patch/`), dacă o rută HTTP nu e documentată în acest
@@ -228,13 +231,6 @@ npm run dev        # server pe http://localhost:3000 (cere Node >= 22.18)
   `webserver.cpp`: după orice editare rulează `bash tools/sync-panel.sh`.
 - Pachetul servit în „Fișiere/Audit” (`data/deskbot_patch.json`) se regenerează
   din repo cu `python3 tools/build_patch.py` (CI verifică cu `--check`).
-
-## Notă pentru serverul Python opțional
-
-Dacă folosești și `phone/deskbot_server.py`:
-- `deskcam.py` e **opțional**: fără el serverul pornește oricum și raportează
-  camera ca dezactivată (verificat automat de `tests/run.sh`).
-- Setează variabila de mediu `DESKBOT_TOKEN` cu o valoare unică (înlocuiește tokenul implicit `"schimba-ma"`).
 
 ---
 

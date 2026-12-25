@@ -178,6 +178,8 @@ export function routeLocalCommand(
 ): LocalRouteResult {
   const n = normText(input);
   if (!n) return { handled: true, text: 'Te ascult.', mood: 'happy', source: 'local' };
+  // Whole-phrase match identical to firmware has_words(): "ce ora" never matches "ce oras".
+  const hasPhrase = (phrase: string) => ` ${n} `.includes(` ${phrase} `);
 
   if (n.includes('ce vezi') || n.includes('ce e asta') || n.includes('ce este asta') || n.includes('ce i asta') || n.includes('what is this') || n.includes('what do you see')) {
     return { handled: true, requiresVision: 'see' };
@@ -186,7 +188,9 @@ export function routeLocalCommand(
     return { handled: true, requiresVision: 'read' };
   }
 
-  if (n.includes('trezeste pc') || n.includes('porneste pc') || n.includes('wake pc')) {
+  // Mirrors firmware wol_command_request(): affirmative imperative only.
+  const negatedOrQuestion = ['nu', 'fara', 'cum', 'cand', 'de ce', 'poti', 'ce'].some(hasPhrase);
+  if (!negatedOrQuestion && (hasPhrase('trezeste pc') || hasPhrase('porneste pc') || hasPhrase('wake pc') || hasPhrase('wake on lan') || n === 'wol')) {
     const hex = (opts.mac || '').replace(/[^0-9a-fA-F]/g, '');
     if (hex.length === 12) {
       return { handled: true, text: 'Trezesc PC-ul.', mood: 'happy', source: 'pc' };
@@ -194,53 +198,23 @@ export function routeLocalCommand(
     return { handled: true, text: 'Nu am MAC-ul setat.', mood: 'sad', source: 'local' };
   }
 
-  if (n.includes('care e ip') || n.includes('adresa ip') || n.includes('ce ip') || n.includes('ce retea')) {
+  if (n === 'ip' || hasPhrase('care e ip') || hasPhrase('care e ipul') || n.includes('adresa ip') || hasPhrase('ce ip') || hasPhrase('ce retea') || n.includes('arata ip')) {
     return { handled: true, text: 'IP: 192.168.x.x (http://deskbot.local)', mood: 'happy', source: 'local' };
   }
 
-  if (n.includes('cat e ceasul') || n.includes('ce ora') || n === 'ora') {
+  if (n === 'ceas' || n === 'ora' || n.includes('cat e ceasul') || hasPhrase('ce ora') || n.includes('cat este ora')) {
     const now = opts.now ?? new Date();
     const hh = String(now.getHours()).padStart(2, '0');
     const mm = String(now.getMinutes()).padStart(2, '0');
     return { handled: true, text: `Este ora ${hh}:${mm}.`, mood: 'neutral', source: 'local' };
   }
 
-  const apps: Record<string, string> = {
-    firefox: 'firefox',
-    browser: 'firefox',
-    internet: 'firefox',
-    terminal: 'terminal',
-    consola: 'terminal',
-    fisiere: 'fisiere',
-    discord: 'discord',
-    spotify: 'spotify',
-    muzica: 'spotify',
-  };
-  const openMatch = n.match(/\b(?:deschide|porneste|open|start|lanseaza)\s+(\w+)/);
-  if (openMatch) {
-    const target = openMatch[1];
-    const key = Object.keys(apps).find((k) => target.startsWith(k));
-    if (key) {
-      return { handled: true, text: `Deschid ${apps[key]} (simulare PC).`, mood: 'happy', source: 'pc' };
-    }
+  if (hasPhrase('cine esti') || hasPhrase('ce esti')) {
+    return { handled: true, text: 'Sunt Deskbot. Am ochi mari, dar nu am glas.', mood: 'neutral', source: 'local' };
   }
 
-  if (/\b(?:blocheaza|lock)\b/.test(n)) {
-    return { handled: true, text: 'Blochez ecranul PC (simulare).', mood: 'neutral', source: 'pc' };
-  }
-  if (/\b(?:somn|sleep|suspend|adormi)\b/.test(n)) {
-    return { handled: true, text: 'PC-ul adoarme (simulare).', mood: 'sleepy', source: 'pc' };
-  }
-  if (/volum.*\b(?:sus|mai tare|up|creste)\b/.test(n) || n.includes('mai tare')) {
-    return { handled: true, text: 'Volum sus (simulare PC).', mood: 'neutral', source: 'pc' };
-  }
-  if (/volum.*\b(?:jos|mai incet|down|scade)\b/.test(n) || n.includes('mai incet')) {
-    return { handled: true, text: 'Volum jos (simulare PC).', mood: 'neutral', source: 'pc' };
-  }
-  if (/\b(?:mute|taci|fara sunet)\b/.test(n)) {
-    return { handled: true, text: 'Sunet oprit (simulare PC).', mood: 'neutral', source: 'pc' };
-  }
-
+  // Lock/sleep/volume/open-app belonged to the removed phone/ PC-agent server and
+  // are NOT firmware commands, so they fall through to the AI chat like on the board.
   return { handled: false };
 }
 
@@ -282,6 +256,9 @@ export function validatePinConfig(cfg: PinConfigState): PinIssue[] {
     if (err) {
       issues.push({ severity: 'error', field, pin, message: `${label}: ${err}` });
     }
+    // -1 means "unused" and may be shared by any number of unconnected pins
+    // (matches the embedded panel and firmware cam.c / config.c).
+    if (pin === -1) return;
     const existing = usedBy.get(pin) ?? [];
     existing.push(label);
     usedBy.set(pin, existing);
@@ -381,75 +358,60 @@ export function parsePartitionsCsv(csv: string): PartitionEntry[] {
 export function buildPatchAudit(files: BundleFile[]): AuditFinding[] {
   const byPath = new Map(files.map((f) => [f.path, f.content]));
   const findings: AuditFinding[] = [];
+  const FW = 'firmware/idf/main/';
 
-  // 1. Check eyes.h include vs bundle presence
-  const mainCpp = byPath.get('deskbot/firmware/idf/main/main.cpp') || '';
-  if (mainCpp.includes('#include "eyes.h"') && !byPath.has('deskbot/firmware/idf/main/eyes.h')) {
+  const mainCpp = byPath.get(`${FW}main.cpp`) || '';
+  if (mainCpp.includes('#include "eyes.h"') && !byPath.has(`${FW}eyes.h`)) {
     findings.push({
       id: 'missing-eyes-h',
       severity: 'warn',
       title: 'Dependință externă necesară: eyes.h',
-      file: 'deskbot/firmware/idf/main/main.cpp',
-      detail: `Fișierul main.cpp include "eyes.h", care nu este inclus direct în cele ${files.length} de fișiere din patch.`,
-      action: 'Adaugă deskbot/firmware/idf/main/eyes.h în pachet înainte de build (în repo-ul curent fișierul există în firmware/idf/main/eyes.h).',
+      file: `${FW}main.cpp`,
+      detail: `Fișierul main.cpp include "eyes.h", care nu este inclus direct în cele ${files.length} fișiere din pachet.`,
+      action: `Adaugă ${FW}eyes.h în pachet înainte de build.`,
     });
-  } else if (byPath.has('deskbot/firmware/idf/main/eyes.h')) {
+  } else if (byPath.has(`${FW}eyes.h`)) {
     findings.push({
       id: 'eyes-h-included',
       severity: 'pass',
       title: 'Header-ul eyes.h inclus direct pentru compilare',
-      file: 'deskbot/firmware/idf/main/eyes.h',
-      detail: 'Motorul de ochi expresivi (15 expresii, clipit, privire, mod compact pentru subtitrări, indicator ascultare) este inclus complet în pachet — nu mai trebuie copiat separat.',
+      file: `${FW}eyes.h`,
+      detail: 'Motorul de ochi expresivi (clipit, privire, mod compact pentru subtitrări, indicator ascultare) este inclus complet în pachet — nu trebuie copiat separat.',
     });
   }
 
-  // 2. Check deskcam import in Python server (optional since the fallback stub)
-  const serverPy = byPath.get('deskbot/phone/deskbot_server.py') || '';
-  if (
-    serverPy.includes('import deskcam') &&
-    !serverPy.includes('except ImportError') &&
-    !byPath.has('deskbot/phone/deskcam.py')
-  ) {
+  const ciYml = byPath.get('.github/workflows/firmware.yml') || '';
+  if (ciYml.includes('build-idf') && ciYml.includes('host-tests')) {
     findings.push({
-      id: 'missing-deskcam-py',
+      id: 'github-actions-ci',
+      severity: 'pass',
+      title: 'CI GitHub Actions prezent (build ESP-IDF + teste host)',
+      file: '.github/workflows/firmware.yml',
+      detail: 'Pachetul include workflow-ul activ care compilează firmware-ul real și rulează testele pe PC la fiecare PR.',
+    });
+  } else {
+    findings.push({
+      id: 'github-actions-ci',
       severity: 'warn',
-      title: 'Modul Python extern: deskcam.py',
-      file: 'deskbot/phone/deskbot_server.py',
-      detail: 'Serverul Python importă deskcam pentru gestionarea camerei; trebuie să existe deja în folderul deskbot/phone/ al repo-ului tău.',
-      action: 'Păstrează fișierul deskbot/phone/deskcam.py existent când aplici patch-ul peste proiect.',
+      title: 'Workflow GitHub Actions lipsă sau incomplet',
+      file: '.github/workflows/firmware.yml',
+      detail: 'Nu am găsit joburile build-idf / host-tests în pachet.',
     });
   }
 
-  // 3. Check GitLab CI zip list references
-  const gitlabYml = byPath.get('.gitlab-ci.yml') || '';
-  const referencedPaths = ['deskbot/DIRECT_MODE.md', 'deskbot/DIRECT_FLOW.md', 'deskbot/original', 'deskbot/README.md', 'deskbot/docs', 'deskbot/firmware/deskbot', 'deskbot/firmware/hwtest'];
-  const externalPresent = referencedPaths.filter((p) => gitlabYml.includes(p));
-  if (externalPresent.length > 0) {
-    findings.push({
-      id: 'gitlab-zip-refs',
-      severity: 'info',
-      title: 'Referințe la foldere pre-existente în pipeline-ul GitLab',
-      file: '.gitlab-ci.yml',
-      detail: `Job-ul package arhivează și folderele/fișierele existente din repo: ${externalPresent.join(', ')}.`,
-      action: 'Dacă faci push într-un repo gol (nu peste cel existent), elimină din comanda zip căile care nu există încă.',
-    });
-  }
-
-  // 4. I2C driver conflict protection check
-  const displayC = byPath.get('deskbot/firmware/idf/main/display.c') || '';
-  const sdkDefaults = byPath.get('deskbot/firmware/idf/sdkconfig.defaults') || '';
+  const displayC = byPath.get(`${FW}display.c`) || '';
+  const sdkDefaults = byPath.get('firmware/idf/sdkconfig.defaults') || '';
   if (displayC.includes('CONFIG_SCCB_HARDWARE_I2C_DRIVER_NEW') && sdkDefaults.includes('CONFIG_SCCB_HARDWARE_I2C_PORT1=y')) {
     findings.push({
       id: 'i2c-safe',
       severity: 'pass',
       title: 'Protecție conflict I2C OLED vs Cameră activă',
-      file: 'deskbot/firmware/idf/main/display.c',
+      file: `${FW}display.c`,
       detail: 'OLED folosește I2C_NUM_0 (cu suport dual driver i2c_master.h / legacy), iar camera OV5640 este alocată separat pe PORT1 (SCCB).',
     });
   }
 
-  // 5. WakeNet partition & model check
-  const partitionsCsv = byPath.get('deskbot/firmware/idf/partitions.csv') || '';
+  const partitionsCsv = byPath.get('firmware/idf/partitions.csv') || '';
   const partitions = parsePartitionsCsv(partitionsCsv);
   const modelPart = partitions.find((p) => p.name === 'model');
   const factoryPart = partitions.find((p) => p.name === 'factory');
@@ -458,21 +420,20 @@ export function buildPatchAudit(files: BundleFile[]): AuditFinding[] {
       id: 'wakenet-partition',
       severity: 'pass',
       title: 'Partiții Flash 16 MB dimensionate pentru WakeNet „Hi ESP”',
-      file: 'deskbot/firmware/idf/partitions.csv',
+      file: 'firmware/idf/partitions.csv',
       detail: `${factoryPart ? `factory = ${factoryPart.sizeLabel}, ` : 'OTA dual (ota_0/ota_1), '}model = ${modelPart.sizeLabel} (model WN9 Hi ESP încorporat în flash).`,
     });
   }
 
-  // 6. Check Gemini model consistency between firmware and server
-  const aiCpp = byPath.get('deskbot/firmware/idf/main/ai.cpp') || '';
-  const camC = byPath.get('deskbot/firmware/idf/main/cam.c') || '';
+  const aiCpp = byPath.get(`${FW}ai.cpp`) || '';
+  const camC = byPath.get(`${FW}cam.c`) || '';
   if (aiCpp.includes('api.groq.com') && aiCpp.includes('generativelanguage.googleapis.com')) {
     findings.push({
       id: 'ai-fallback',
       severity: 'pass',
-      title: 'Selector live modele AI & fallback Groq → Gemini',
-      file: 'deskbot/firmware/idf/main/ai.cpp',
-      detail: 'Listează live toate modelele din conturile Groq & Gemini (/api/models) și permite comutarea instant fără repornire (/api/model), cu fallback automat Groq → Gemini.',
+      title: 'Selector live modele AI & fallback automat Groq / Gemini',
+      file: `${FW}ai.cpp`,
+      detail: 'Listează live modelele din conturile Groq & Gemini (/api/models) și permite comutarea instant fără repornire (/api/model), cu fallback automat.',
     });
   }
   if (camC.includes('0x3008') && camC.includes('10000000')) {
@@ -480,24 +441,11 @@ export function buildPatchAudit(files: BundleFile[]): AuditFinding[] {
       id: 'cam-cool',
       severity: 'pass',
       title: 'Răcire cameră OV5640 activă (10 MHz + standby 0x3008)',
-      file: 'deskbot/firmware/idf/main/cam.c',
-      detail: 'Mod Eco (duty-cycle ~5% cu standby între verificări), Doar la poză (0°C standby permanent) sau Continuu 10 MHz.',
+      file: `${FW}cam.c`,
+      detail: 'Mod Eco (standby între verificări), Doar la poză (standby permanent) sau Continuu 10 MHz, cu protecție termică SoC.',
     });
   }
 
-  // 7. Check default token security note
-  const configC = byPath.get('deskbot/firmware/idf/main/config.c') || '';
-  if (configC.includes('"schimba-ma"') || serverPy.includes('"schimba-ma"')) {
-    findings.push({
-      id: 'default-token',
-      severity: 'info',
-      title: 'Token implicit „schimba-ma” prezent',
-      file: 'deskbot/phone/deskbot_server.py',
-      detail: 'Pentru modul cu server Python pe telefon, setează variabila de mediu DESKBOT_TOKEN cu o valoare unică înainte de utilizare.',
-    });
-  }
-
-  // 8. Verify GPLv3 license file presence & integrity
   const licenseTxt = byPath.get('LICENSE') || '';
   if (licenseTxt.includes('GNU GENERAL PUBLIC LICENSE') && licenseTxt.includes('Version 3')) {
     findings.push({
@@ -517,11 +465,10 @@ export function buildPatchAudit(files: BundleFile[]): AuditFinding[] {
     });
   }
 
-  // 9. Verify always-on ESP32-S3 HTTP server + mDNS
-  const webCpp = byPath.get('deskbot/firmware/idf/main/webserver.cpp') || '';
-  const webH = byPath.get('deskbot/firmware/idf/main/webserver.h') || '';
-  const idfComp = byPath.get('deskbot/firmware/idf/main/idf_component.yml') || '';
-  const netC = byPath.get('deskbot/firmware/idf/main/net.c') || '';
+  const webCpp = byPath.get(`${FW}webserver.cpp`) || '';
+  const webH = byPath.get(`${FW}webserver.h`) || '';
+  const idfComp = byPath.get(`${FW}idf_component.yml`) || '';
+  const netC = byPath.get(`${FW}net.c`) || '';
   if (
     webH &&
     webCpp.includes('/api/status') &&
@@ -536,7 +483,7 @@ export function buildPatchAudit(files: BundleFile[]): AuditFinding[] {
       id: 'always-on-webserver',
       severity: 'pass',
       title: 'Server web permanent pe port 80 + mDNS activ',
-      file: 'deskbot/firmware/idf/main/webserver.cpp',
+      file: `${FW}webserver.cpp`,
       detail: 'După conectarea la WiFi, robotul menține deschis panoul web la http://<IP-rețea> și http://deskbot.local (/config, /api/status, /api/mood, /api/say, /api/cam, /license).',
     });
   } else {
@@ -544,7 +491,7 @@ export function buildPatchAudit(files: BundleFile[]): AuditFinding[] {
       id: 'always-on-webserver',
       severity: 'warn',
       title: 'Serverul web permanent sau mDNS lipsește parțial',
-      file: 'deskbot/firmware/idf/main/webserver.cpp',
+      file: `${FW}webserver.cpp`,
       detail: 'Verifică existența webserver.h/.cpp, dependența espressif/mdns și apelul webserver_start() din main.cpp.',
     });
   }

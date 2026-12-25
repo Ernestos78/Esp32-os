@@ -36,6 +36,8 @@ typedef struct {
 
 /* Returns INTENT_NONE when the message must go to the cloud AI. */
 local_intent_t intent_classify(const char *msg, local_intent_reply_t *out);
+/* Wake-on-LAN fires only on an affirmative imperative, never on negations or questions. */
+bool wol_command_request(const char *msg);
 
 #ifdef __cplusplus
 }

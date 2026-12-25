@@ -173,8 +173,6 @@ void config_load(deskbot_cfg_t *out) {
   cfg_lock();
   migrate_nvs();
   memset(out, 0, sizeof(*out));
-  copy_str(out->server, CFG_STR_MAX, "");
-  copy_str(out->token, CFG_STR_MAX, "");   /* legacy field: never ship a default secret */
   copy_str(out->cam_pins, CFG_PINS_MAX, "15,4,5,11,9,8,10,12,18,17,16,6,7,13");
   copy_str(out->low_pins, CFG_PINS_MAX, "47,21");
   copy_str(out->high_pins, CFG_PINS_MAX, "3");
@@ -199,8 +197,6 @@ void config_load(deskbot_cfg_t *out) {
   }
   get_str(h, "ssid", out->ssid, CFG_STR_MAX, "");
   get_str(h, "pass", out->pass, CFG_STR_MAX, "");
-  get_str(h, "server", out->server, CFG_STR_MAX, "");
-  get_str(h, "token", out->token, CFG_STR_MAX, "");
   get_str(h, "groqkey", out->groq_key, CFG_STR_MAX, "");
   get_str(h, "geminikey", out->gemini_key, CFG_STR_MAX, "");
   get_str(h, "mac", out->mac, sizeof(out->mac), "");

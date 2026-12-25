@@ -177,6 +177,14 @@ int main() {
     CHECK(g_fb_returns == g_fb_get_calls);
   }
 
+  // cam_set_mode always publishes the logical mode immediately
+  cam_set_mode(2);
+  CHECK(cam_get_mode() == 2);
+  cam_set_mode(1);
+  CHECK(cam_get_mode() == 1 && cam_presence().mode == 1);
+  cam_set_mode(0);
+  CHECK(cam_get_mode() == 0 && cam_presence().mode == 0);
+
   printf(fails ? "test_cam: %d FAILURES\n" : "test_cam: ALL OK\n", fails);
   return fails ? 1 : 0;
 }

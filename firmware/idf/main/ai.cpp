@@ -18,6 +18,7 @@
 #include <esp_system.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <stdlib.h>
 #include <algorithm>
 #include <atomic>
@@ -154,6 +155,10 @@ void ai_stats(int *a, int *b, int *c, int *d) {
     if (c) *c = cVision.load();
     if (d) *d = cBackup.load();
 }
+static std::atomic<int> cHttpPosts{0};
+static std::atomic<int> s_groqRemainingDay{-1};
+int ai_http_requests(void) { return cHttpPosts.load(); }
+int ai_groq_remaining_day(void) { return s_groqRemainingDay.load(); }
 
 static const char *GROQ_CHAT   = "https://api.groq.com/openai/v1/chat/completions";
 static const char *GROQ_STT    = "https://api.groq.com/openai/v1/audio/transcriptions";
@@ -228,6 +233,12 @@ struct StringSink : BodySink {
 };
 
 static esp_err_t onHttp(esp_http_client_event_t *e) {
+  /* Groq reports the official daily quota left; Gemini does not send this header. */
+  if (e->event_id == HTTP_EVENT_ON_HEADER && e->header_key && e->header_value &&
+      strcasecmp(e->header_key, "x-ratelimit-remaining-day") == 0) {
+    int rem = atoi(e->header_value);
+    if (rem >= 0 && rem <= 100000000) s_groqRemainingDay.store(rem);
+  }
   if (e->event_id == HTTP_EVENT_ON_DATA && e->user_data && e->data_len > 0) {
     static_cast<BodySink *>(e->user_data)->put((const char *)e->data, (size_t)e->data_len);
   }
@@ -265,6 +276,7 @@ static int httpReq(esp_http_client_method_t method, const char *url, const char 
   }
 
   esp_err_t e = esp_http_client_perform(cl);
+  if (method == HTTP_METHOD_POST) cHttpPosts.fetch_add(1);   /* real request attempted, even on 4xx/5xx */
   int code = (e == ESP_OK) ? esp_http_client_get_status_code(cl) : -1;
   esp_http_client_cleanup(cl);
   return code;

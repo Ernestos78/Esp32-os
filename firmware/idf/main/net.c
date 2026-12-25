@@ -139,7 +139,7 @@ void net_init(void) {
   esp_wifi_set_max_tx_power(52);
   esp_wifi_set_ps(WIFI_PS_NONE);
   if (!retryTaskHandle &&
-      xTaskCreate(netRetryTask, "netretry", 2048, NULL, 1, &retryTaskHandle) != pdPASS) {
+      xTaskCreate(netRetryTask, "netretry", 4096, NULL, 1, &retryTaskHandle) != pdPASS) {
     retryTaskHandle = NULL;
     ESP_LOGW(TAG, "fara task de reconectare; folosesc retry direct in event");
   }
@@ -262,6 +262,7 @@ void net_start_mdns(const char *hostname) {
   esp_err_t he = mdns_hostname_set(hn);
   if (he != ESP_OK) {
     ESP_LOGW(TAG, "mDNS hostname esuat: %s", esp_err_to_name(he));
+    mdns_free();
     return;
   }
   mdns_instance_name_set("Deskbot ESP32-S3");
@@ -272,6 +273,7 @@ void net_start_mdns(const char *hostname) {
   esp_err_t se = mdns_service_add("Deskbot Web", "_http", "_tcp", 80, txt, 2);
   if (se != ESP_OK) {
     ESP_LOGW(TAG, "mDNS service esuat: %s", esp_err_to_name(se));
+    mdns_free();
     return;
   }
   mdnsStarted = true;

@@ -581,11 +581,15 @@ void cam_get_flip(bool *vflip, bool *hmirror) {
 
 void cam_set_mode(int mode) {
   if (mode < 0 || mode > 2) mode = 0;
-  thermal_cam_set_continuous(mode == 2);
-  bool locked = (ok && camMtx && xSemaphoreTake(camMtx, pdMS_TO_TICKS(400)) == pdTRUE);
+  bool needLock = (ok && camMtx != NULL);
+  if (needLock && xSemaphoreTake(camMtx, pdMS_TO_TICKS(2000)) != pdTRUE) {
+    ESP_LOGW(TAG, "cam_set_mode(%d) skipped: camera busy", mode);
+    return;
+  }
   int old_mode = camMode;
   camMode = mode;   /* published while holding camMtx: a concurrent capture must not see a half-applied change */
-  if (locked) {
+  thermal_cam_set_continuous(mode == 2);
+  if (needLock) {
     sensor_t *sn = esp_camera_sensor_get();
     if (old_mode == 2 && mode != 2) {
       cam_sensor_standby();

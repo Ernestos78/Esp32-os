@@ -141,8 +141,14 @@ bool display_init(int sda, int scl, bool sh1106) {
   }
   if (busMux) xSemaphoreGive(busMux);
   if (!seqOk) {
-    /* A dead I2C bus during the init sequence must not leave ok = true, or the
-       UI loop would keep pushing frames to a panel that never came up. */
+    /* A dead I2C bus during the init sequence must not leave ok = true or leak
+       the bus handles, so the next init attempt can start cleanly. */
+#ifdef CONFIG_SCCB_HARDWARE_I2C_DRIVER_NEW
+    if (dev) { i2c_master_bus_rm_device(dev); dev = NULL; }
+    if (bus) { i2c_del_master_bus(bus); bus = NULL; }
+#else
+    if (oledAddr) { i2c_driver_delete(I2C_NUM_0); oledAddr = 0; }
+#endif
     ESP_LOGW(TAG, "secventa de init OLED a esuat (I2C)");
     return false;
   }

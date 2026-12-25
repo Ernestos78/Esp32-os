@@ -390,7 +390,7 @@ APPS = {"firefox": "firefox", "browser": "firefox", "internet": "firefox", "term
         "muzica": "spotify"}
 
 
-MOOD_TAG = re.compile(r"\s*\[(happy|neutral|think|sad|angry|sleepy|love|surprised|wink)\]\s*")
+MOOD_TAG = re.compile(r"\s*\[(happy|neutral|think|sad|angry|sleepy|love|surprised|wink|cool|dizzy|shy|excited|party|cyber)\]\s*", re.I)
 THINK_TAG = re.compile(r"<think>.*?(?:</think>|$)", re.S)
 
 
@@ -439,8 +439,9 @@ def vision_ask(prompt):
     except Exception as e:
         print("[vision] failed:", str(e)[:100], flush=True)
         return ("Nu pot analiza imaginea.", "sad")
+    out = strip_think(out)
     m = MOOD_TAG.match(out)
-    mood, out = (m.group(1), out[m.end():]) if m else ("neutral", out)
+    mood, out = (m.group(1).lower(), out[m.end():]) if m else ("neutral", out)
     return (out.strip() or "Nu am inteles imaginea.", mood)
 
 
@@ -487,16 +488,17 @@ def route(t):
         if key:
             ok = pc("open", app=APPS[key])
             return (f"Deschid {APPS[key]}." if ok else "PC-ul nu raspunde.", "happy" if ok else "sad")
-    if re.search(r"\b(blocheaza|lock)\b", n):
+    negated = bool(re.search(r"\b(nu|fara|cum|de ce)\b", n))
+    if not negated and re.search(r"\b(blocheaza|lock)\b", n):
         return ("Blochez ecranul." if pc("lock") else "PC-ul nu raspunde.", "neutral")
-    if re.search(r"\b(somn|sleep|suspend|adormi)\b", n):
+    if not negated and re.search(r"\b(pune|baga|treci|fa)\b.*\b(somn|sleep|suspend)\b|\b(sleep pc|suspend pc|pc sleep|adormi pc)\b", n):
         return ("PC-ul adoarme." if pc("sleep") else "PC-ul nu raspunde.", "neutral")
     m = re.search(r"\bvolum\w*\b.*\b(sus|mai tare|up|creste)\b", n) or re.search(r"\b(mai tare|volum sus)\b", n)
     if m:
         return ("Volum sus." if pc("volume", dir="up") else "PC-ul nu raspunde.", "neutral")
     if re.search(r"\bvolum\w*\b.*\b(jos|mai incet|down|scade)\b", n) or re.search(r"\bmai incet\b", n):
         return ("Volum jos." if pc("volume", dir="down") else "PC-ul nu raspunde.", "neutral")
-    if re.search(r"\b(mute|taci|fara sunet)\b", n):
+    if not re.search(r"\b(nu|cum|de ce)\b", n) and re.search(r"\b(mute|taci|fara sunet)\b", n):
         return ("Sunet oprit." if pc("volume", dir="mute") else "PC-ul nu raspunde.", "neutral")
     if re.search(r"\b(ce ora|cat e ceasul|ora e)\b", n):
         return (time.strftime("Este ora %H:%M."), "neutral")
@@ -538,15 +540,21 @@ def llm(t):
         return "Am atins limita API de azi.", "sad"
     if out is None:
         local = mode if mode != "api" else (LAST_LOCAL[0] if LAST_LOCAL[0] in dict(parse_models()) else parse_models()[0][0])
-        ensure_model(local)
-        out = llm_call(dict(parse_models())[local], body)
+        try:
+            ensure_model(local)
+            out = llm_call(dict(parse_models())[local], body)
+        except Exception:
+            with HISTORY_LOCK:
+                if HISTORY:
+                    HISTORY.pop()
+            raise
     out = strip_think(out)
     with HISTORY_LOCK:
         HISTORY.append({"role": "assistant", "content": out})
     mood = "neutral"
     m = MOOD_TAG.match(out)
     if m:
-        mood, out = m.group(1), out[m.end():]
+        mood, out = m.group(1).lower(), out[m.end():]
     return out, mood
 
 
@@ -554,7 +562,7 @@ def process(text):
     n = norm(text)
     if CFG["wake_word"]:
         w = norm(CFG["wake_word"])
-        if w not in n.split():
+        if not w or not re.search(r"\b" + re.escape(w) + r"\b", n):
             return None
         text = re.sub(re.escape(CFG["wake_word"]), "", text, flags=re.I).strip(" ,.!")
     if len(norm(text)) < 2:

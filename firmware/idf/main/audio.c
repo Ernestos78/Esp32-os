@@ -80,21 +80,19 @@ float audio_read(int16_t *out, int n) {
     if (cnt > want) cnt = want;           /* never run past the caller's buffer */
     if (cnt <= 0) return -1.0f;           /* partial sample: never spin forever */
 
-    /* one AGC update per block: keep the voice near -12 dBFS so STT hears the
-       same level whether the user whispers or leans into the board */
+    /* Block DC first so mic offset never pins peakEnv/agcGain at 1.0x. */
     int32_t peak = 0;
     for (int i = 0; i < cnt; i++) {
-      int32_t p = rawBuf[i] >> 14;
-      if (p < 0) p = -p;
+      int32_t v = ads_dc_block(rawBuf[i] >> 14, &dcState);
+      rawBuf[i] = v;
+      int32_t p = v < 0 ? -v : v;
       if (p > peak) peak = p;
     }
     peakEnv = ads_ema(peakEnv, (float)peak, peak > peakEnv ? 0.55f : 0.03f);
     agcGain = ads_agc_gain(agcGain, peakEnv, 9000.0f, 0.25f, 0.02f, 4.0f);
 
     for (int i = 0; i < cnt; i++) {
-      int32_t v = rawBuf[i] >> 14;
-      v = ads_dc_block(v, &dcState);
-      v = (int32_t)((float)v * agcGain);
+      int32_t v = (int32_t)((float)rawBuf[i] * agcGain);
       v = ads_soft_clip(v, 30000);        /* smooth knee instead of a hard clamp */
       out[done + i] = (int16_t)v;
       sum += abs((int)v);

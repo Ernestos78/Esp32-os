@@ -351,18 +351,26 @@ static bool sttGemini(const char *url, const char *key, const int16_t *pcm, int 
   if (!root) { code = -2; return false; }
   cJSON *cands = cJSON_AddArrayToObject(root, "contents");
   cJSON *item = cJSON_CreateObject();
-  if (!item) { cJSON_Delete(root); code = -2; return false; }
+  if (!cands || !item) { cJSON_Delete(item); cJSON_Delete(root); code = -2; return false; }
   cJSON *parts = cJSON_AddArrayToObject(item, "parts");
   cJSON *p1 = cJSON_CreateObject();
+  cJSON *p2 = cJSON_CreateObject();
+  cJSON *inl = p2 ? cJSON_AddObjectToObject(p2, "inline_data") : nullptr;
+  cJSON *gcfg = cJSON_AddObjectToObject(root, "generationConfig");
+  if (!parts || !p1 || !p2 || !inl || !gcfg) {
+    cJSON_Delete(p1);
+    cJSON_Delete(p2);
+    cJSON_Delete(item);
+    cJSON_Delete(root);
+    code = -2;
+    return false;
+  }
   cJSON_AddStringToObject(p1, "text", "Transcrie exact ce se spune in romana sau engleza. Raspunde DOAR cu textul, fara comentarii.");
   cJSON_AddItemToArray(parts, p1);
-  cJSON *p2 = cJSON_CreateObject();
-  cJSON *inl = cJSON_AddObjectToObject(p2, "inline_data");
   cJSON_AddStringToObject(inl, "mime_type", "audio/wav");
   cJSON_AddStringToObject(inl, "data", b64.c_str());
   cJSON_AddItemToArray(parts, p2);
   cJSON_AddItemToArray(cands, item);
-  cJSON *gcfg = cJSON_AddObjectToObject(root, "generationConfig");
   cJSON_AddNumberToObject(gcfg, "maxOutputTokens", 512);
   /* thinkingLevel exists only from Gemini 3 on (2.x answers HTTP 400); Gemini 3
      in turn has deprecated the sampling parameters, so send one or the other. */
@@ -370,6 +378,7 @@ static bool sttGemini(const char *url, const char *key, const int16_t *pcm, int 
     cJSON_AddNumberToObject(gcfg, "temperature", 0);
   } else {
     cJSON *tc = cJSON_AddObjectToObject(gcfg, "thinkingConfig");
+    if (!tc) { cJSON_Delete(root); code = -2; return false; }
     cJSON_AddStringToObject(tc, "thinkingLevel", "LOW");
   }
 
@@ -561,6 +570,7 @@ bool ai_chat(const deskbot_cfg_t *c, const std::string &user, std::string &reply
   if (!msgs) { err = "Memorie insuficienta"; return false; }
   auto addMsg = [&](const char *role, const char *txt) {
     cJSON *o = cJSON_CreateObject();
+    if (!o) return;
     cJSON_AddStringToObject(o, "role", role);
     cJSON_AddStringToObject(o, "content", txt);
     cJSON_AddItemToArray(msgs, o);

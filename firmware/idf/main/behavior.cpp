@@ -92,11 +92,15 @@ void behavior_tick(behavior_frame_t *out) {
         enter_state_locked(BEH_IDLE_WANDER);
     if (s_state == BEH_LISTENING && now >= s_listen_until_ms) {
         ESP_LOGW(TAG, "LISTENING timed out after 15 s");
-        enter_state_locked(BEH_IDLE_WANDER);
+        if (s_was_paused && now < s_pause_until_ms) enter_state_locked(BEH_PAUSED);
+        else enter_state_locked(BEH_IDLE_WANDER);
+        s_was_paused = false;
     }
     if (s_state == BEH_THINKING && now >= s_think_until_ms) {
         ESP_LOGW(TAG, "THINKING timed out after 30 s");
-        enter_state_locked(BEH_IDLE_WANDER);
+        if (s_was_paused && now < s_pause_until_ms) enter_state_locked(BEH_PAUSED);
+        else enter_state_locked(BEH_IDLE_WANDER);
+        s_was_paused = false;
     }
 
     switch (s_state) {
@@ -152,6 +156,8 @@ void behavior_trigger_attention(int8_t gx, int8_t gy) {
 void behavior_on_mic_trigger(void) {
     if (!s_mux) return;
     xSemaphoreTake(s_mux, portMAX_DELAY);
+    if (s_state != BEH_LISTENING && s_state != BEH_THINKING)
+        s_was_paused = (s_state == BEH_PAUSED);
     s_listen_until_ms = now_ms() + 15000;
     enter_state_locked(BEH_LISTENING);
     xSemaphoreGive(s_mux);
@@ -160,9 +166,10 @@ void behavior_on_mic_trigger(void) {
 void behavior_on_ai_start(void) {
     if (!s_mux) return;
     xSemaphoreTake(s_mux, portMAX_DELAY);
-    /* A nested start (already THINKING) must not clobber the pause flag the
-       outer call captured, or the night mode would be forgotten on done. */
-    if (s_state != BEH_THINKING) s_was_paused = (s_state == BEH_PAUSED);
+    /* A nested start (already THINKING/LISTENING) must not clobber the pause
+       flag the outer call captured, or the night mode would be lost on done. */
+    if (s_state != BEH_THINKING && s_state != BEH_LISTENING)
+        s_was_paused = (s_state == BEH_PAUSED);
     s_think_until_ms = now_ms() + 30000;
     enter_state_locked(BEH_THINKING);
     xSemaphoreGive(s_mux);

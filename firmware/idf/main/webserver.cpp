@@ -2589,7 +2589,9 @@ static esp_err_t onShowIp(httpd_req_t *r) {
 
 static esp_err_t onTimePost(httpd_req_t *r) {
   addCors(r);
-  std::string body = readBody(r, 256);
+  bool ok = false;
+  std::string body = readBody(r, 256, &ok);
+  if (!ok) return bodyError(r);
   int64_t epoch = getInt64Param(body, "epoch", 0);
   if (!net_set_epoch(epoch)) {
     httpd_resp_set_status(r, "400 Bad Request");
@@ -2604,7 +2606,9 @@ static esp_err_t onTimePost(httpd_req_t *r) {
 
 static esp_err_t onChat(httpd_req_t *r) {
   addCors(r);
-  std::string body = readBody(r, 1024);
+  bool ok = false;
+  std::string body = readBody(r, 1024, &ok);
+  if (!ok) return bodyError(r);
   std::string msg = getParam(body, "message");
   if (msg.empty()) {
     httpd_resp_set_status(r, "400 Bad Request");
@@ -2767,7 +2771,9 @@ static esp_err_t onTelemetry(httpd_req_t *r) {
 
 static esp_err_t onBrightness(httpd_req_t *r) {
   addCors(r);
-  std::string body = readBody(r, 256);
+  bool ok = false;
+  std::string body = readBody(r, 256, &ok);
+  if (!ok) return bodyError(r);
   float fv = getFloatParam(body, "value", -1.0f);
   int v = -1;
   if (std::isfinite(fv) && fv >= 0.0f && fv <= 100.0f) v = (int)fv;

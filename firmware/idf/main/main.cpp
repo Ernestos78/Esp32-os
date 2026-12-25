@@ -142,7 +142,7 @@ static std::string shownText, mood = "neutral";
 static std::vector<std::string> subLines;
 static size_t subPage = 0;
 static int64_t subT = 0;
-static bool subOn = false;
+static std::atomic<bool> subOn{false};
 static int64_t greetUntil = 0;
 static int64_t waveCooldown = 0;
 static int64_t manualMoodUntil = 0;

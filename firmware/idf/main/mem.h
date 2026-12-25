@@ -43,8 +43,8 @@ inline void *alloc_zero(size_t n) {
 // path (std::string reserve -> PsramAllocator, -fno-exceptions). Callers use it
 // to fail gracefully with code -2 instead of resetting the firmware.
 inline bool can_alloc(size_t n) {
-  if (psram_present() && heap_caps_get_free_size(MALLOC_CAP_SPIRAM) >= n) return true;
-  return heap_caps_get_free_size(MALLOC_CAP_8BIT) >= n + 24576;   // keep Wi-Fi/TLS/FreeRTOS headroom
+  if (psram_present() && heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) >= n) return true;
+  return heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) >= n + 24576;   // keep Wi-Fi/TLS/FreeRTOS headroom
 }
 
 inline void *alloc_dma(size_t n) {

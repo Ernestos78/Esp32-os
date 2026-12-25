@@ -26,10 +26,13 @@ int main() {
   behavior_on_mood(1);
   CHECK(behavior_state() == BEH_PAUSED, "mood keeps night mode paused");
 
-  // A spoken wake word is an explicit action and may leave the pause.
+  // A spoken wake word temporarily listens, then restores the active pause.
   behavior_on_mic_trigger();
   CHECK(behavior_state() == BEH_LISTENING, "mic trigger wakes listening");
-  behavior_pause(3600);
+  behavior_on_ai_start();
+  CHECK(behavior_state() == BEH_THINKING, "AI start after mic trigger is thinking");
+  behavior_on_ai_done();
+  CHECK(behavior_state() == BEH_PAUSED, "AI done after mic trigger restores pause");
 
   // An AI call that started while paused must restore the pause afterwards.
   behavior_on_ai_start();

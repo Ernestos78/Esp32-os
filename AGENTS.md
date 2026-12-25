@@ -14,7 +14,7 @@ cd firmware/idf && idf.py set-target esp32s3 && idf.py build
 bash tests/run.sh
 
 # Deskbot Studio (server.ts + src/; cere Node >= 22.18)
-npm install && npm run typecheck && npm test && npm run build
+npm ci && npm run typecheck && npm test && npm run build
 
 # unelte de sincronizare (CI verifică ambele)
 python3 tools/build_patch.py    # regenerează data/deskbot_patch.json din repo
@@ -23,8 +23,11 @@ bash tools/sync-panel.sh        # copiază index.html în webserver.cpp
 `tests/run.sh` compilează modulele reale (`thermal.cpp`, `cam.c`, `overlay.cpp`,
 `intent.cpp`, `textutil.h`, `ota_auth.h`) împotriva stub-urilor din `tests/stubs/`,
 rulează testele, apoi face un sweep de sintaxă pe toate fișierele din
-`firmware/idf/main` și verifică panoul (HTML identic + `node --check`).
+`firmware/idf/main` și verifică panoul (HTML identic + `node --check`), absența
+folderelor `phone/`/`deskbot/` și egalitatea căilor din bundle cu căile din repo.
 Stub-urile mai vechi pentru verificări ad-hoc sunt în `tools/idf_stubs/`.
+Sursa unică de adevăr a firmware-ului este `firmware/idf/`. Folderul `phone/` a fost
+șters definitiv (server Python nefolosit de firmware); CI eșuează dacă reapare.
 CI (`.github/workflows/firmware.yml`) rulează `tests/run.sh` în jobul `host-tests`
 înainte de build-ul ESP-IDF.
 
@@ -63,9 +66,10 @@ CI (`.github/workflows/firmware.yml`) rulează `tests/run.sh` în jobul `host-te
 - Panoul: **fără resurse externe** (fără CDN de fonturi). `tests/run.sh` eșuează dacă
   apare un `src=`/`href=`/`@import` către `http(s)://`. Previzualizarea trebuie să
   reproducă `eyes.h` + `hud.h` (același `dt`, aceleași praguri).
-- O singură sursă de adevăr: `firmware/idf` + `phone/`. Folderul `deskbot/` a fost
-  șters complet (era o copie veche); CI eșuează dacă reapare, și nu adăuga un al
-  doilea workflow - cel activ e `.github/workflows/firmware.yml`.
+- O singură sursă de adevăr: `firmware/idf/`. Folderele `deskbot/` și `phone/` au fost
+  șterse complet; CI eșuează dacă reapar. Bundle-ul Studio (`data/deskbot_patch.json`)
+  păstrează căile reale din repo (`firmware/idf/...`), fără prefix `deskbot/`. Nu
+  adăuga un al doilea workflow - cel activ e `.github/workflows/firmware.yml`.
 - Release: un tag `v*` publică automat binarele (`deskbot-merged.bin`, `firmware.bin`,
   `bootloader.bin`, `partition-table.bin`, `SHA256SUMS`) în GitHub Releases; pe orice
   build verde binarele sunt și artifact. Nu șterge jobul `release`.

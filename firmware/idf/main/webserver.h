@@ -80,7 +80,8 @@ typedef struct {
   void (*set_subtitle)(const char *text, const char *mood);
   void (*trigger_wake)(void);
   void (*trigger_show_ip)(void);
-  void (*queue_chat)(const char *message);
+  /* false when the robot is busy or a queued message is already waiting (never overwrite) */
+  bool (*queue_chat)(const char *message);
   void (*get_cfg)(deskbot_cfg_t *out);
   void (*set_model)(const char *provider, const char *model, const char *vis_model);
   void (*set_cam_mode)(int mode);

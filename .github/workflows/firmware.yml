@@ -63,7 +63,6 @@ jobs:
             "data/deskbot_patch.json"
             "tools/build_patch.py"
             "tools/sync-panel.sh"
-            "phone/deskbot_server.py"
           )
           MISSING=0
           for f in "${REQUIRED[@]}"; do
@@ -82,13 +81,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for legacy in deskbot deskbot-esp32s3-idf-patch; do
+          for legacy in deskbot deskbot-esp32s3-idf-patch phone; do
             if [ -e "$legacy" ]; then
-              echo "::error::$legacy/ is a legacy duplicate - keep firmware/idf and phone/ only"
+              echo "::error::$legacy/ is not part of the repo - single source of truth is firmware/idf (phone/ was removed)"
               exit 1
             fi
           done
-          echo "Single source of truth: firmware/idf + phone/ (no legacy trees)"
+          echo "Single source of truth: firmware/idf only (no legacy trees, no phone/)"
 
       - name: Verify partition table
         shell: bash
@@ -153,7 +152,7 @@ jobs:
           node-version: 22
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       - name: Typecheck
         run: npm run typecheck

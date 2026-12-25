@@ -3,7 +3,7 @@
 Sursa de adevăr pentru verificări locale este scriptul de teste:
 
 ```bash
-bash tests/run.sh        # sintaxă + teste unitare + panou + documentație + bundle + python
+bash tests/run.sh        # sintaxă + teste unitare + panou + documentație + bundle + structură
 ```
 
 Ce face, pe scurt:
@@ -21,13 +21,15 @@ Ce face, pe scurt:
    `partitions.csv` trebuie să apară în `README.md`.
 5. **Bundle** — `data/deskbot_patch.json` trebuie să corespundă repo-ului viu
    (`python3 tools/build_patch.py --check`).
-6. **Python** — `phone/deskbot_server.py` se compilează și se importă fără
-   `deskcam.py` (camera devine stub).
+6. **Structură** — folderele vechi `phone/` (server Python nefolosit de firmware)
+   și `deskbot/` nu există; tabela `partitions.csv` și `sdkconfig.defaults` există
+   doar în `firmware/idf/`, iar fiecare cheie din bundle este o cale reală existentă
+   în repo (fără prefix artificial `deskbot/`).
 
 Verificările front-end-ului (Deskbot Studio) rulează separat:
 
 ```bash
-npm install
+npm ci
 npm run typecheck   # tsc --noEmit
 npm test            # node --test src/utils/*.test.ts
 npm run build       # vite build

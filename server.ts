@@ -18,7 +18,6 @@ interface DeskbotPatch {
   rezumat_ro: string;
   pasi_aplicare: string[];
   cum_compilezi_si_flashezi: {
-    gitlab_ci: string;
     github_actions: string;
     scriere_pe_placa: string;
     local_esp_idf: string;
@@ -73,7 +72,7 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
 
 function classifyFile(filePath: string): { category: string; language: string } {
   const ext = path.extname(filePath).toLowerCase();
-  if (filePath.startsWith('deskbot/firmware/idf/main/')) {
+  if (filePath.startsWith('firmware/idf/main/')) {
     const lang =
       ext === '.c' || ext === '.h'
         ? 'c'
@@ -86,12 +85,9 @@ function classifyFile(filePath: string): { category: string; language: string } 
               : 'cmake';
     return { category: 'ESP-IDF Main', language: lang };
   }
-  if (filePath.startsWith('deskbot/firmware/idf/')) {
+  if (filePath.startsWith('firmware/idf/')) {
     const lang = ext === '.csv' ? 'csv' : ext === '.ini' ? 'ini' : ext === '.defaults' ? 'ini' : 'cmake';
     return { category: 'Configurare Build', language: lang };
-  }
-  if (filePath.startsWith('deskbot/phone/')) {
-    return { category: 'Server Python & Web', language: ext === '.py' ? 'python' : 'html' };
   }
   if (ext === '.yml' || ext === '.yaml') {
     return { category: 'CI/CD & Licență', language: 'yaml' };
@@ -238,12 +234,12 @@ async function createServer() {
       const diskHtmlPath = path.join(__dirname, 'firmware', 'idf', 'main', 'index.html');
       const html = fs.existsSync(diskHtmlPath)
         ? fs.readFileSync(diskHtmlPath, 'utf8')
-        : getPatch().files['deskbot/firmware/idf/main/index.html'] ?? '';
+        : getPatch().files['firmware/idf/main/index.html'] ?? '';
       if (!html) {
-        res.status(404).type('text/plain').send('Fișierul deskbot/firmware/idf/main/index.html nu există.');
+        res.status(404).type('text/plain').send('Fișierul firmware/idf/main/index.html nu există.');
         return;
       }
-      // Leave deskbot/firmware/idf/main/index.html untouched on disk/bundle;
+      // Leave firmware/idf/main/index.html untouched on disk/bundle;
       // only skip the initial same-origin auto-connect in preview so DEMO mode loads cleanly without an OFFLINE error toast.
       const previewHtml = html.replace(
         'if(hosted||saved!==null)setTimeout(connect,350);',

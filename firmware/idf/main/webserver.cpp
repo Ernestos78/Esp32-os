@@ -1011,7 +1011,8 @@ const EPS=[["GET /","panou"],["GET /config","configurare"],["POST /save","NVS + 
 ["GET /api/cam","JPEG SVGA"],["GET /api/cam-flip","stare flip"],["POST /api/cam-flip","vflip / hmirror"],
 ["POST /api/cam-mode","0 / 1 / 2"],["POST /api/reboot","restart"],["OPTIONS /api/*","CORS"],
 ["GET /api/thermal","SoC + duty"],["POST /api/ota","stream firmware (X-OTA-Token)"],
-["POST /api/eyes","ochi live (banc optic)"],["POST /api/time","sincronizare ceas"]];
+["POST /api/eyes","ochi live (banc optic)"],["POST /api/time","sincronizare ceas"],
+["GET /api/telemetry","telemetrie sistem"],["POST /api/brightness","luminozitate OLED"]];
 
 const POSE={
 neutral:[[26,34,10,0,0,0,0,0],[26,34,10,0,0,0,0,0],10,.25,0],
@@ -1165,7 +1166,7 @@ if(S.demo)return demoEffect(path,body);
 if(!S.live){toast("Neconectat","Configurează adresa robotului din pastila DEMO/LIVE.","warn");return null;}
 try{
 const r=await api(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body||{})});
-if(!r.ok)throw new Error("HTTP "+r.status);
+if(!r.ok){if(r.status===409)return await r.json().catch(()=>({ok:false,busy:true}));throw new Error("HTTP "+r.status);}
 setTimeout(poll,150);
 return await r.json().catch(()=>({ok:true}));
 }catch(e){toast("Cerere eșuată",path+" · "+e.message,"err");return null;}
@@ -1599,6 +1600,10 @@ const rm=r.mood&&POSE[r.mood]?r.mood:"neutral";
 holdMood(rm,6000);setSub(r.text);lastSub=r.text;
 log("ai","← "+r.text,rm==="sad"?"err":"");
 toast(rm==="sad"?"Atenție":"Răspuns",r.text,rm==="sad"?"warn":"ok");
+}else if(r&&(r.busy||r.ok===false)){
+releaseMood();holdMood("think",4000);setSub("Încă răspund la mesajul anterior.");
+log("ai","Robot ocupat — mesajul nu a fost suprascris","warn");
+toast("Robot ocupat","Mai încearcă peste câteva secunde.","warn");
 }
 }
 $("sayIn").addEventListener("keydown",e=>{if(e.key==="Enter")sayInput();});
@@ -2319,8 +2324,9 @@ static esp_err_t onConfigJson(httpd_req_t *r) {
 static void loadWebPin();   /* defined with the auth trampoline below */
 
 static esp_err_t onSave(httpd_req_t *r) {
-  std::string body = readBody(r, 8192);
-  if (body.empty()) {
+  bool bodyOk = false;
+  std::string body = readBody(r, 8192, &bodyOk);
+  if (!bodyOk || body.empty()) {
     httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "invalid body");
     return ESP_FAIL;
   }
@@ -2629,7 +2635,12 @@ static esp_err_t onChat(httpd_req_t *r) {
       return ESP_OK;
     }
   }
-  if (gHooks.queue_chat) gHooks.queue_chat(msg.c_str());
+  if (!gHooks.queue_chat || !gHooks.queue_chat(msg.c_str())) {
+    httpd_resp_set_status(r, "409 Conflict");
+    httpd_resp_set_type(r, "application/json; charset=utf-8");
+    httpd_resp_sendstr(r, "{\"ok\":false,\"busy\":true,\"error\":\"robot ocupat\"}");
+    return ESP_OK;
+  }
   httpd_resp_set_type(r, "application/json");
   httpd_resp_sendstr(r, "{\"ok\":true,\"queued\":true}");
   return ESP_OK;

@@ -128,6 +128,19 @@ static void test_intents() {
   CHECK(intent_classify("care e temperatura cipului", &r) == INTENT_TEMP);
   CHECK(intent_classify("temperatura interna", &r) == INTENT_TEMP);
   CHECK(intent_classify("ce temperatura ai", &r) == INTENT_TEMP);
+  // room / object temperatures must reach the AI, never report SoC heat as the room
+  CHECK(intent_classify("care e temperatura camerei", &r) == INTENT_NONE);
+  CHECK(intent_classify("ce temperatura e in camera", &r) == INTENT_NONE);
+  CHECK(intent_classify("ce temperatura are apa", &r) == INTENT_NONE);
+  CHECK(intent_classify("temperatura", &r) == INTENT_NONE);
+  // Wake-on-LAN: affirmative imperative only, never negations or questions
+  CHECK(wol_command_request("trezește PC-ul"));
+  CHECK(wol_command_request("wake on lan"));
+  CHECK(wol_command_request("wol"));
+  CHECK(!wol_command_request("nu porneste pc-ul"));
+  CHECK(!wol_command_request("nu trezeste pc acum"));
+  CHECK(!wol_command_request("cum poti trezi pc-ul")); // question word + no exact phrase
+  CHECK(!wol_command_request("cum trezesc pc-ul"));
   // vision intents keep their mode
   r = local_intent_reply_t{};
   CHECK(intent_classify("ce vezi", &r) == INTENT_VISION_SEE && r.vision_mode == 0);

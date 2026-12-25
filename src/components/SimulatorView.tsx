@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Eye, Send, Monitor, Lock, Moon, Volume2, VolumeX, Volume1, Upload, Mic, Sparkles, Power, FileText } from 'lucide-react';
+import { Eye, Send, Upload, Mic, Sparkles, Power, FileText } from 'lucide-react';
 import { OledEyesCanvas } from './OledEyesCanvas';
 import type { DeskbotEvent, DeskbotMood, PinConfigState } from '../types';
 import { ALL_MOODS, MOOD_LABELS, routeLocalCommand, asciiFold, wrapOledLines } from '../utils/deskbotLogic';
@@ -185,13 +185,6 @@ export function SimulatorView({ pinConfig, events, onLogEvent }: SimulatorViewPr
     reader.readAsDataURL(file);
   };
 
-  const pcAction = (label: string, cmd: string) => {
-    void handleSend(cmd);
-    if (!cmd) {
-      onLogEvent({ source: 'pc', text: label, mood: 'neutral' });
-    }
-  };
-
   const wrappedCount = subtitle ? wrapOledLines(subtitle, 21).length : 0;
 
   return (
@@ -341,7 +334,7 @@ export function SimulatorView({ pinConfig, events, onLogEvent }: SimulatorViewPr
           </form>
 
           <div className="mt-3 flex flex-wrap gap-2">
-            {['Cât e ceasul?', 'Care e IP?', 'Trezește PC', 'Deschide Firefox', 'Salut, cine ești?'].map((preset) => (
+            {['Cât e ceasul?', 'Care e IP?', 'Trezește PC', 'Cine ești?'].map((preset) => (
               <button
                 key={preset}
                 type="button"
@@ -355,7 +348,7 @@ export function SimulatorView({ pinConfig, events, onLogEvent }: SimulatorViewPr
         </section>
       </div>
 
-      {/* Right side column: Vision Test + PC Actions + Event Log */}
+      {/* Right side column: Vision Test + Wake-on-LAN + Event Log */}
       <div className="lg:col-span-5 flex flex-col gap-6">
         <section className="bg-[#15191e] border border-[#262c33] rounded-2xl p-6">
           <div className="flex items-baseline justify-between gap-2 mb-3">
@@ -413,74 +406,23 @@ export function SimulatorView({ pinConfig, events, onLogEvent }: SimulatorViewPr
 
         <section className="bg-[#15191e] border border-[#262c33] rounded-2xl p-6">
           <div className="flex items-baseline justify-between gap-2 mb-3">
-            <h2 className="text-sm font-semibold text-[#eceff3]">Comenzi PC (simulare)</h2>
+            <h2 className="text-sm font-semibold text-[#eceff3]">Wake-on-LAN (trezire PC)</h2>
             <span className="text-xs font-mono text-[#94a0ad]">
               {pinConfig.mac ? `MAC: ${pinConfig.mac}` : 'MAC nesetat'}
             </span>
           </div>
-          <div className="grid grid-cols-3 gap-2">
-            <button
-              type="button"
-              onClick={() => pcAction('Wake-on-LAN', 'trezeste pc')}
-              className="px-2.5 py-2 text-xs font-medium rounded-lg border border-[#262c33] bg-[#0e1114] text-[#eceff3] hover:border-[#4cc2a1] transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-            >
-              <Power className="w-3.5 h-3.5" aria-hidden="true" />
-              Trezește
-            </button>
-            <button
-              type="button"
-              onClick={() => pcAction('Blocare', 'blocheaza')}
-              className="px-2.5 py-2 text-xs font-medium rounded-lg border border-[#262c33] bg-[#0e1114] text-[#eceff3] hover:border-[#4cc2a1] transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-            >
-              <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-              Blochează
-            </button>
-            <button
-              type="button"
-              onClick={() => pcAction('Somn', 'somn')}
-              className="px-2.5 py-2 text-xs font-medium rounded-lg border border-[#262c33] bg-[#0e1114] text-[#eceff3] hover:border-[#4cc2a1] transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-            >
-              <Moon className="w-3.5 h-3.5" aria-hidden="true" />
-              Somn
-            </button>
-            <button
-              type="button"
-              onClick={() => pcAction('Volum jos', 'volum jos')}
-              className="px-2.5 py-2 text-xs font-medium rounded-lg border border-[#262c33] bg-[#0e1114] text-[#eceff3] hover:border-[#4cc2a1] transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-            >
-              <Volume1 className="w-3.5 h-3.5" aria-hidden="true" />
-              Vol -
-            </button>
-            <button
-              type="button"
-              onClick={() => pcAction('Mute', 'mute')}
-              className="px-2.5 py-2 text-xs font-medium rounded-lg border border-[#262c33] bg-[#0e1114] text-[#eceff3] hover:border-[#4cc2a1] transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-            >
-              <VolumeX className="w-3.5 h-3.5" aria-hidden="true" />
-              Mute
-            </button>
-            <button
-              type="button"
-              onClick={() => pcAction('Volum sus', 'volum sus')}
-              className="px-2.5 py-2 text-xs font-medium rounded-lg border border-[#262c33] bg-[#0e1114] text-[#eceff3] hover:border-[#4cc2a1] transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-            >
-              <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
-              Vol +
-            </button>
-          </div>
-          <div className="mt-2.5 flex flex-wrap gap-2">
-            {['Firefox', 'Terminal', 'Spotify', 'Discord'].map((appName) => (
-              <button
-                key={appName}
-                type="button"
-                onClick={() => pcAction(`Deschide ${appName}`, `deschide ${appName.toLowerCase()}`)}
-                className="px-2.5 py-1 text-xs rounded-md bg-[#1b2026] text-[#94a0ad] hover:text-[#eceff3] inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-              >
-                <Monitor className="w-3 h-3" aria-hidden="true" />
-                {appName}
-              </button>
-            ))}
-          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleSend('trezeste pc')}
+            className="w-full px-3 py-2.5 text-xs font-semibold rounded-lg bg-[#4cc2a1] text-[#06201a] hover:bg-[#5ed1b1] disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-1.5"
+          >
+            <Power className="w-4 h-4" aria-hidden="true" />
+            Trezește PC-ul (pachet WoL)
+          </button>
+          <p className="mt-3 text-xs text-[#94a0ad] leading-relaxed">
+            Singura comandă reală a firmware-ului care acționează un PC este Wake-on-LAN. Comenzile vechi de blocare, sleep, volum sau deschidere aplicații veneau de la serverul <code className="font-mono">phone/</code> eliminat și nu există în firmware-ul pe placă.
+          </p>
         </section>
 
         <section className="bg-[#15191e] border border-[#262c33] rounded-2xl p-5">

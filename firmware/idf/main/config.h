@@ -22,8 +22,6 @@ extern "C" {
 typedef struct {
   char ssid[CFG_STR_MAX];
   char pass[CFG_STR_MAX];
-  char server[CFG_STR_MAX];
-  char token[CFG_STR_MAX];
   char groq_key[CFG_STR_MAX];
   char gemini_key[CFG_STR_MAX];
   char mac[32];

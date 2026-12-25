@@ -1,7 +1,6 @@
-# Node / Deskbot Studio (bun.lock este lockfile-ul repo-ului)
+# Node / Deskbot Studio (package-lock.json si bun.lock sunt comise)
 node_modules/
 dist/
-package-lock.json
 .env
 .env.local
 

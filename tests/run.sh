@@ -70,7 +70,7 @@ run "test_behavior (pause/night mode, AI round-trip)" bash -c \
 run "test_cam (capture/wake/validation)" bash -c \
   "$CC ${CFLAGS[*]} ${INC[*]} -c $FW/cam.c -o $OUT/cam_host.o && \
    $CXX ${CXXFLAGS[*]} ${INC[*]} -c test_cam.cpp -o $OUT/test_cam.o && \
-   $CXX -o $OUT/test_cam $OUT/test_cam.o $OUT/cam_host.o $OUT/host_rtos.o -lpthread && $OUT/test_cam"
+   $CXX ${CXXFLAGS[*]} -o $OUT/test_cam $OUT/test_cam.o $OUT/cam_host.o $OUT/host_rtos.o -lpthread && $OUT/test_cam"
 
 run "test_wol (Wake-on-LAN MAC parsing)" bash -c \
   "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_wol test_wol.cpp && $OUT/test_wol"
@@ -146,17 +146,23 @@ PY
 then :; else FAILED=1; fi
 
 step "bundle: data/deskbot_patch.json matches the live repo"
-if python3 ../tools/build_patch.py --check; then :; else FAILED=1; fi
+if python3 ../tools/build_patch.py --check && python3 - <<'PY'
+import json, pathlib
+root = pathlib.Path('..').resolve()
+d = json.loads((root / 'data/deskbot_patch.json').read_text(encoding='utf-8'))
+bad = [k for k in d['files'] if k.startswith('deskbot/') or k.startswith('phone/') or not (root / k).is_file()]
+if bad:
+    raise SystemExit('FAIL: bundle keys are not exact existing repo paths: %s' % bad[:5])
+print('OK: every bundle path is a real repo file (no deskbot/ prefix, no phone/)')
+PY
+then :; else FAILED=1; fi
 
-step "python: phone server compiles and imports without deskcam.py"
-if python3 -c "
-import pathlib, py_compile, sys
-py_compile.compile('../phone/deskbot_server.py', doraise=True)
-sys.path.insert(0, str(pathlib.Path('../phone').resolve()))
-import deskbot_server
-assert deskbot_server.CAM is not None and deskbot_server.CAM.enabled is False
-print('OK: deskbot_server imports, camera stub active')
-"; then :; else FAILED=1; fi
+step "structure: removed phone/ server and legacy root duplicates stay removed"
+if [ ! -e ../phone ] && [ ! -e ../deskbot ] && [ ! -e ../partitions.csv ] && [ ! -e ../sdkconfig.defaults ]; then
+  echo "OK: phone/, deskbot/ and duplicate root partition/sdkconfig files are absent"
+else
+  echo "FAIL: legacy folder or duplicate root file present"; FAILED=1
+fi
 
 step "panel: stays 100% offline (no external resources)"
 if python3 - "$FW" <<'PY'

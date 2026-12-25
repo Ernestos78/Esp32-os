@@ -18,19 +18,17 @@ ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "data" / "deskbot_patch.json"
 META = ROOT / "data" / "patch_meta.json"
 
-# Repo files copied verbatim under their own path in the bundle.
+# Repo files copied verbatim under their exact repo-relative path in the bundle.
+# Bundle paths MUST exist on disk: extracting over a clone updates files in place
+# instead of creating a forbidden `deskbot/` duplicate tree that CI rejects.
 ROOT_FILES = [
     ".github/workflows/firmware.yml",
     "LICENSE",
     "README.md",
     "create-zip.sh",
-    "partitions.csv",
-    "sdkconfig.defaults",
 ]
-# Trees remapped under the legacy `deskbot/` prefix the Studio audit expects.
 TREES = [
-    ("firmware/idf/", "deskbot/firmware/idf/"),
-    ("phone/", "deskbot/phone/"),
+    ("firmware/idf/", "firmware/idf/"),
 ]
 EXCLUDE_DIRS = {"build", "__pycache__", ".git", "dist", "node_modules"}
 EXCLUDE_SUFFIX = {".o", ".a", ".elf", ".map", ".bin"}
@@ -43,6 +41,7 @@ def collect() -> dict:
         if p.is_file():
             files[rel] = p.read_bytes().decode("utf-8")
     for src_prefix, dst_prefix in TREES:
+        assert src_prefix == dst_prefix, "bundle paths must mirror real repo paths"
         base = ROOT / src_prefix
         for p in sorted(base.rglob("*")):
             if not p.is_file():
@@ -53,7 +52,9 @@ def collect() -> dict:
             if p.suffix in EXCLUDE_SUFFIX:
                 continue
             rel = p.relative_to(ROOT).as_posix()
-            files[dst_prefix + rel[len(src_prefix):]] = p.read_bytes().decode("utf-8")
+            dst = dst_prefix + rel[len(src_prefix):]
+            assert not dst.startswith("deskbot/") and not dst.startswith("phone/")
+            files[dst] = p.read_bytes().decode("utf-8")
     return files
 
 

@@ -54,7 +54,7 @@ test('normText matches firmware normalization', () => {
   assert.equal(normText('Ce mai faci?! — Bine, 100%!'), 'ce mai faci bine 100');
 });
 
-test('routeLocalCommand handles time, Wake-on-LAN, vision, and PC actions', () => {
+test('routeLocalCommand mirrors firmware commands (time, WoL, IP, vision) without fake phone-server PC actions', () => {
   const fixedDate = new Date('2026-12-18T14:05:00');
   const timeRes = routeLocalCommand('cât e ceasul?', { now: fixedDate });
   assert.equal(timeRes.handled, true);
@@ -73,9 +73,14 @@ test('routeLocalCommand handles time, Wake-on-LAN, vision, and PC actions', () =
   const readRes = routeLocalCommand('citește asta');
   assert.equal(readRes.requiresVision, 'read');
 
-  const openRes = routeLocalCommand('deschide firefox');
-  assert.equal(openRes.handled, true);
-  assert.equal(openRes.mood, 'happy');
+  // Removed phone/ PC-agent commands are no longer simulated as local robot commands
+  assert.equal(routeLocalCommand('deschide firefox').handled, false);
+  assert.equal(routeLocalCommand('blocheaza ecranul').handled, false);
+  // Negated WoL must never fire, and whole-word phrases never match "ce oras"
+  assert.equal(routeLocalCommand('nu porneste pc-ul', { mac: 'aa:bb:cc:dd:ee:ff' }).handled, false);
+  assert.equal(routeLocalCommand('cat e capitala orasului Paris?').handled, false);
+  // Room temperature is not an SoC local command either
+  assert.equal(routeLocalCommand('care e temperatura camerei').handled, false);
 
   const ipRes = routeLocalCommand('Care e adresa IP?');
   assert.equal(ipRes.handled, true);
@@ -115,6 +120,17 @@ test('isForbiddenEsp32S3Pin matches firmware config.h rules exactly', () => {
 test('validatePinConfig allows -1 (unused) and rejects strapping pins 45/46', () => {
   const unusedOk = validatePinConfig({ ...DEFAULT_PIN_CONFIG, sda: -1 });
   assert.equal(unusedOk.some((i) => i.severity === 'error' && i.pin === -1), false);
+  // Multiple -1 (unused) pins never conflict with each other (matches firmware)
+  const manyUnused = validatePinConfig({
+    ...DEFAULT_PIN_CONFIG,
+    sda: -1,
+    scl: -1,
+    sck: -1,
+    ws: -1,
+    sd: -1,
+    camPins: Array(14).fill('-1').join(','),
+  });
+  assert.equal(manyUnused.filter((i) => i.severity === 'error').length, 0);
 
   const strapping = validatePinConfig({ ...DEFAULT_PIN_CONFIG, sda: 45 });
   assert.ok(strapping.some((i) => i.severity === 'error' && i.pin === 45));
@@ -163,15 +179,16 @@ test('buildPatchAudit verifies GPLv3 license and always-on web server + mDNS', (
 
   const findings = buildPatchAudit([
     mk('LICENSE', 'GNU GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007'),
-    mk('deskbot/firmware/idf/main/eyes.h', 'class Eyes {};'),
-    mk('deskbot/firmware/idf/main/webserver.h', 'bool webserver_start(void);'),
-    mk('deskbot/firmware/idf/main/webserver.cpp', '"/api/status" "/api/cam" "/config" "/license"'),
-    mk('deskbot/firmware/idf/main/idf_component.yml', 'espressif/mdns: "^1.4.0"'),
-    mk('deskbot/firmware/idf/main/net.c', 'mdns_hostname_set("deskbot");'),
-    mk('deskbot/firmware/idf/main/main.cpp', '#include "eyes.h"\nwebserver_start(&webHooks);'),
+    mk('firmware/idf/main/eyes.h', 'class Eyes {};'),
+    mk('firmware/idf/main/webserver.h', 'bool webserver_start(void);'),
+    mk('firmware/idf/main/webserver.cpp', '"/api/status" "/api/cam" "/config" "/license"'),
+    mk('firmware/idf/main/idf_component.yml', 'espressif/mdns: "^1.4.0"'),
+    mk('firmware/idf/main/net.c', 'mdns_hostname_set("deskbot");'),
+    mk('firmware/idf/main/main.cpp', '#include "eyes.h"\nwebserver_start(&webHooks);'),
   ]);
 
   assert.equal(findings.find((f) => f.id === 'eyes-h-included')?.severity, 'pass');
   assert.equal(findings.find((f) => f.id === 'license-gplv3')?.severity, 'pass');
   assert.equal(findings.find((f) => f.id === 'always-on-webserver')?.severity, 'pass');
+  assert.equal(findings.some((f) => f.file.includes('phone/')), false);
 });

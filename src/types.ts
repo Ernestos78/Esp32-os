@@ -31,7 +31,6 @@ export interface DeskbotBundle {
   rezumat_ro: string;
   pasi_aplicare: string[];
   cum_compilezi_si_flashezi: {
-    gitlab_ci: string;
     github_actions: string;
     scriere_pe_placa: string;
     local_esp_idf: string;

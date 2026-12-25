@@ -4,6 +4,7 @@ typedef struct cJSON_Hooks { void *(*malloc_fn)(size_t sz); void (*free_fn)(void
 void cJSON_InitHooks(cJSON_Hooks *hooks);
 typedef struct cJSON { struct cJSON *next, *prev, *child; int type; char *valuestring; int valueint; double valuedouble; char *string; } cJSON;
 cJSON *cJSON_Parse(const char *); void cJSON_Delete(cJSON *); cJSON *cJSON_CreateObject(); cJSON *cJSON_CreateArray(); cJSON *cJSON_CreateString(const char *);
+void cJSON_ReplaceItemInObject(cJSON *, const char *, cJSON *); cJSON *cJSON_CreateBool(int);
 cJSON *cJSON_GetObjectItem(const cJSON *, const char *); cJSON *cJSON_GetArrayItem(const cJSON *, int); int cJSON_GetArraySize(const cJSON *);
 int cJSON_IsArray(const cJSON *); int cJSON_IsString(const cJSON *); int cJSON_IsTrue(const cJSON *); int cJSON_IsObject(const cJSON *); int cJSON_IsNumber(const cJSON *); int cJSON_IsBool(const cJSON *);
 cJSON *cJSON_AddArrayToObject(cJSON *, const char *); cJSON *cJSON_AddBoolToObject(cJSON *, const char *, int); cJSON *cJSON_AddNumberToObject(cJSON *, const char *, double);

@@ -672,6 +672,10 @@ kbd{font:500 10px/1 var(--font-mono);padding:4px 6px;border-radius:var(--r-sm);b
 <div class="moods" id="moods"></div>
 </div>
 <div class="card">
+<div class="ch"><h3>Animații · <b>22</b></h3><span class="meta">POST /api/anim · doar pe OLED-ul robotului</span></div>
+<div class="moods" id="anims"></div>
+</div>
+<div class="card">
 <div class="ch"><h3>Subtitru &amp; comandă</h3><span class="meta">21 col · 2 rânduri · 4000 ms/pagină</span></div>
 <div class="compose">
 <input id="sayIn" placeholder="Text afișat pe OLED (wrap automat la 21 coloane)" maxlength="220">
@@ -1009,7 +1013,7 @@ const PARTS=[["nvs","data","nvs","0x9000","24 KB"],["otadata","data","ota","0xF0
 const EPS=[["GET /","panou"],["GET /config","configurare"],["POST /save","NVS + reboot"],["GET /license","GPL v3"],
 ["GET /api/status","telemetrie"],["GET /api/config","NVS json"],["GET /api/models","catalog live"],
 ["POST /api/model","provider + modele"],["POST /api/mood","expresie"],["POST /api/say","subtitru"],
-["POST /api/wake","ascultare"],["POST /api/show-ip","IP pe OLED"],["POST /api/chat","comandă / AI"],
+["POST /api/wake","ascultare"],["POST /api/show-ip","IP pe OLED"],["POST /api/anim","animații OLED"],["POST /api/chat","comandă / AI"],
 ["GET /api/cam","JPEG SVGA"],["GET /api/cam-flip","stare flip"],["POST /api/cam-flip","vflip / hmirror"],
 ["POST /api/cam-mode","0 / 1 / 2"],["POST /api/reboot","restart"],["OPTIONS /api/*","CORS"],
 ["GET /api/thermal","SoC + duty"],["POST /api/ota","stream firmware (X-OTA-Token)"],
@@ -1570,6 +1574,11 @@ catch(e){toast("Export eșuat",e.message,"err");}
 $("moods").innerHTML=MOODS.map(([m,l],i)=>
 '<button class="mood" data-m="'+m+'"><em>'+String(i+1).padStart(2,"0")+"</em>"+l+"</button>").join("");
 $("moods").addEventListener("click",e=>{const b=e.target.closest(".mood");if(b)setMood(b.dataset.m);});
+/* ordinea = enum AnimId din anim_pack.h */
+const ANIMS=["Scanare","Încărcare","WiFi","Puls","Amețeală","Glitch","Somn","Stele","Cucu","Ceas","Alarmă",
+"Microfon","Ping","Idee","Muzică","Confetti","Clepsidră","Rotițe","Plictiseală","Ploaie","Val","Numărătoare"];
+$("anims").innerHTML=ANIMS.map((l,i)=>'<button class="mood" data-a="'+i+'"><em>'+String(i+1).padStart(2,"0")+"</em>"+l+"</button>").join("");
+$("anims").addEventListener("click",e=>{const b=e.target.closest("[data-a]");if(b)post("/api/anim",{id:+b.dataset.a});});
 function setMood(m){holdMood(m,9000);post("/api/mood",{mood:m});
 log("oled","Expresie: "+MLAB[m]);}
 function listen(){wakeUntil=performance.now()+2800;setSub("Hi ESP! Te ascult.");
@@ -2589,6 +2598,23 @@ static esp_err_t onWake(httpd_req_t *r) {
   return ESP_OK;
 }
 
+static esp_err_t onAnim(httpd_req_t *r) {
+  addCors(r);
+  bool ok = false;
+  std::string body = readBody(r, 64, &ok);
+  if (!ok) return bodyError(r);
+  const char *p = strstr(body.c_str(), "\"id\":");
+  int id = p ? atoi(p + 5) : -1;
+  if (id < 0 || id > 21 || !gHooks.play_anim) {
+    httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "bad id");
+    return ESP_FAIL;
+  }
+  gHooks.play_anim(id);
+  httpd_resp_set_type(r, "application/json");
+  httpd_resp_sendstr(r, "{\"ok\":true}");
+  return ESP_OK;
+}
+
 static esp_err_t onShowIp(httpd_req_t *r) {
   addCors(r);
   if (gHooks.trigger_show_ip) gHooks.trigger_show_ip();
@@ -3176,7 +3202,7 @@ bool webserver_start(const deskbot_web_hooks_t *hooks) {
   loadWebPin();
   httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
   hc.server_port = 80;
-  hc.max_uri_handlers = 28;
+  hc.max_uri_handlers = 32;
   /* TLS for /api/models runs inside this task: 10 KB was too tight for the
      mbedTLS handshake on top of the HTTP parser. */
   hc.stack_size = 16384;
@@ -3203,6 +3229,7 @@ bool webserver_start(const deskbot_web_hooks_t *hooks) {
   reg("/api/say", HTTP_POST, onSay);
   reg("/api/wake", HTTP_POST, onWake);
   reg("/api/show-ip", HTTP_POST, onShowIp);
+  reg("/api/anim", HTTP_POST, onAnim);
   reg("/api/chat", HTTP_POST, onChat);
   reg("/api/cam", HTTP_GET, onCam);
   reg("/api/cam-flip", HTTP_GET, onCamFlipGet);

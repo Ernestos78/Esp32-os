@@ -167,6 +167,7 @@ static std::atomic<int>  askVoiceSamples{0};
 static std::string askTextReq;
 static std::string webMoodReq, webSubReq, webSubMood, webChatReq;
 static std::atomic<bool> webWakeReq{false}, webShowIpReq{false};
+static std::atomic<int> webAnimReq{-1};
 static std::atomic<bool> modelDetectReq{false};
 static std::atomic<bool> webEyesDirty{false};
 static deskbot_eyes_cfg_t webEyesReq = {0.0f, 0.0f, 1.0f, 1.0f, 1.0f, true, false};
@@ -946,6 +947,7 @@ static void webSetSubtitle(const char *text, const char *m) {
 
 static void webTriggerWake(void) { webWakeReq = true; webActivity = true; }
 static void webTriggerShowIp(void) { webShowIpReq = true; webActivity = true; }
+static void webPlayAnim(int id) { webAnimReq = id; webActivity = true; }
 
 static bool webQueueChat(const char *message) {
   if (!message || !message[0] || !stateMux) return false;
@@ -1400,6 +1402,7 @@ extern "C" void app_main(void) {
     webExecLocal,
     webGetTelemetry,
     webSetBrightness,
+    webPlayAnim,
   };
   webserver_start(&webHooks);
   char ipbuf[24] = {0};
@@ -1783,17 +1786,26 @@ extern "C" void app_main(void) {
           timerRingUntil = 0;
           if (anim.id() == AN_ALARM && alarmRingUntil.load() <= now) anim.stop();
         }
+        /* animation picked in the panel: looping ones are cut after 5 s */
+        static int webAnim = -1;
+        static int64_t webAnimUntil = 0;
+        int req = webAnimReq.exchange(-1);
+        if (req >= 0 && anim.start((AnimId)req)) { webAnim = req; webAnimUntil = now + 5000; }
+        if (webAnim >= 0 && (now >= webAnimUntil || anim.id() != (AnimId)webAnim)) {
+          if (anim.id() == (AnimId)webAnim) anim.stop();
+          webAnim = -1;
+        }
         if (askBusy) {                                                         // waiting for the cloud
           if (!askSince) askSince = now;
           if (visionBusy) { if (anim.id() != AN_SCAN) anim.trigger(EV_VISION); }
           else if (now - askSince > 800 && !anim.active()) anim.trigger(EV_THINKING);
         } else {
           askSince = 0;
-          if (anim.id() == AN_LOADING || anim.id() == AN_SCAN) anim.stop();
+          if (webAnim < 0 && (anim.id() == AN_LOADING || anim.id() == AN_SCAN)) anim.stop();
         }
         if (anim.id() == AN_MIC) { float l = (audio_last_level() - noiseFloor) / 2500.0f; anim.setLevel(l < 0 ? 0 : (l > 1 ? 1 : l)); }
         if (micListening) { if (!anim.active()) anim.trigger(EV_LISTEN); }
-        else if (anim.id() == AN_MIC) anim.stop();
+        else if (webAnim < 0 && anim.id() == AN_MIC) anim.stop();
         if (busy) { awayAt = 0; boredDone = false; }
         if (pr.away && !anim.active()) {                                       // nobody around: bored after ~4 min, asleep after ~10 min
           if (!awayAt) awayAt = now;

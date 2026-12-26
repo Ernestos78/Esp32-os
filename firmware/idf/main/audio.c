@@ -69,13 +69,19 @@ bool audio_init(int sck, int ws, int sd) {
 float audio_read(int16_t *out, int n) {
   if (!rx || !out || n <= 0) { vTaskDelay(pdMS_TO_TICKS(10)); return -1.0f; }
   int done = 0;
+  int idleTries = 0;
   int64_t sum = 0;
   while (done < n) {
     int want = n - done;
     if (want > 512) want = 512;
     size_t got = 0;
     esp_err_t e = i2s_channel_read(rx, rawBuf, (size_t)want * 4, &got, pdMS_TO_TICKS(100));
-    if (e != ESP_OK || got == 0) { vTaskDelay(pdMS_TO_TICKS(5)); return -1.0f; }
+    if (e != ESP_OK || got == 0) {
+      /* One empty window under Wi-Fi/TLS load must not cut off the utterance. */
+      if (++idleTries < 5) { vTaskDelay(pdMS_TO_TICKS(5)); continue; }
+      return -1.0f;
+    }
+    idleTries = 0;
     int cnt = (int)(got / 4);
     if (cnt > want) cnt = want;           /* never run past the caller's buffer */
     if (cnt <= 0) return -1.0f;           /* partial sample: never spin forever */

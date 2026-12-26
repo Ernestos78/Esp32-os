@@ -355,7 +355,7 @@ static bool sttGemini(const char *url, const char *key, const int16_t *pcm, int 
   /* A 12 s clip is 384 KB of PCM -> 512 KB of base64. Keep both in PSRAM:
      an internal-DRAM string here aborts the firmware under -fno-exceptions.
      Check first, so exhaustion degrades to "Memorie insuficienta" (code -2). */
-  if (!mem::can_alloc(b64::encoded_len(wlen))) { mem::release(wav); code = -2; return false; }
+  if (!mem::can_alloc(b64::encoded_len(wlen) * 2 + 8192)) { mem::release(wav); code = -2; return false; }
   mem::PsString b64 = b64::encode<mem::PsString>(wav, wlen);
   mem::release(wav);
 
@@ -645,7 +645,7 @@ bool ai_vision(const deskbot_cfg_t *c, const uint8_t *jpg, size_t len, const std
   /* The JPEG is already in PSRAM (cam_photo), so its base64 copy must live
      there too: an SVGA frame is ~100 KB -> ~133 KB of text. Check first so an
      exhausted pool returns "Memorie insuficienta" instead of aborting. */
-  if (!mem::can_alloc(23 + b64::encoded_len(len))) { err = "Memorie insuficienta"; return false; }
+  if (!mem::can_alloc(b64::encoded_len(len) * 2 + 8192)) { err = "Memorie insuficienta"; return false; }
   mem::PsString dataUrl("data:image/jpeg;base64,");
   {
     mem::PsString b64 = b64::encode<mem::PsString>(jpg, len);

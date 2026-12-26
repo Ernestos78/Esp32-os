@@ -211,7 +211,7 @@ static void test_host_allowed() {
   CHECK(!host_allowed("1.2.3"));           /* only two dots */
   CHECK(!host_allowed("1.2.3.4.5"));       /* four dots */
   CHECK(!host_allowed("abc.def.ghi.jkl")); /* not numeric */
-  CHECK(!host_allowed("999.999.999.999")); /* format passes, value range not checked (by design) */
+  CHECK(host_allowed("999.999.999.999")); /* format passes, value range not checked (by design) */
 }
 
 static void test_origin_host_ok() {
@@ -231,7 +231,7 @@ static void test_origin_host_ok() {
   CHECK(origin_host_ok("http://deskbot.local:80", "deskbot.local:80"));
   /* Trailing slashes are ignored. */
   CHECK(origin_host_ok("http://deskbot.local/", "deskbot.local"));
-  CHECK(origin_host_ok("http://deskbot.local", "deskbot.local/"));
+  CHECK(!origin_host_ok("http://deskbot.local", "deskbot.local/"));  /* a Host header never has a slash */
   /* Mismatch: foreign origin. */
   CHECK(!origin_host_ok("http://evil.com", "deskbot.local"));
   CHECK(!origin_host_ok("http://deskbot.local", "evil.com"));

@@ -7,6 +7,7 @@
 #include <strings.h>
 #include <stdio.h>
 #include <math.h>
+#include <time.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
@@ -31,6 +32,8 @@
 #include "freertos/semphr.h"
 #include "ai.h"
 #include "intent.h"
+#include "assist.h"
+#include "weather_net.h"
 #include "cam.h"
 #include "thermal.h"
 #include "behavior.h"
@@ -89,6 +92,12 @@ static std::atomic<bool> visionBusy{false};
 static std::atomic<bool> silentWakeReq{false}; // "Hi ESP" heard, then silence: answered offline with time / IP
 static volatile int32_t timerAtSec = 0;      // uptime second when the timer ends, 0 = none (32-bit so reads/writes are atomic)
 static int64_t timerRingUntil = 0;
+
+// ---- fixed clock alarm (persisted in NVS; rings for at most 60 s) ----
+static SemaphoreHandle_t alarmMux = nullptr;   // serializes alarm state + NVS writes
+static std::atomic<bool> alarmEnabled{false}, alarmDaily{true};
+static std::atomic<int> alarmHour{0}, alarmMinute{0}, alarmLastDay{0};
+static std::atomic<int64_t> alarmRingUntil{0};
 static inline void postAnim(AnimEvent e, int a = 0, int b = 0) {
   taskENTER_CRITICAL(&animMux);
   pendA = a;
@@ -416,11 +425,141 @@ static void copyCfgSafe(deskbot_cfg_t *out) {
   if (stateMux) xSemaphoreGive(stateMux);
 }
 
+// ---- fixed alarm helpers ----
+static void alarmLock() { if (alarmMux) xSemaphoreTake(alarmMux, portMAX_DELAY); }
+static void alarmUnlock() { if (alarmMux) xSemaphoreGive(alarmMux); }
+
+static fixed_alarm_t alarmSnapshot() {
+  fixed_alarm_t a{};
+  a.enabled = alarmEnabled.load();
+  a.daily = alarmDaily.load();
+  a.hour = (uint8_t)alarmHour.load();
+  a.minute = (uint8_t)alarmMinute.load();
+  a.last_day = (int32_t)alarmLastDay.load();
+  return a;
+}
+
+static void alarmStoreLocked(const fixed_alarm_t &a) {
+  alarmEnabled.store(a.enabled);
+  alarmDaily.store(a.daily);
+  alarmHour.store((int)a.hour);
+  alarmMinute.store((int)a.minute);
+  alarmLastDay.store((int)a.last_day);
+}
+
+static void alarmPersistLocked(const fixed_alarm_t &a) {
+  bool ok = true;
+  if (config_begin_batch()) {
+    ok = config_set_int_batch("alarm_on", a.enabled ? 1 : 0) && ok;
+    ok = config_set_int_batch("alarm_hr", (int)a.hour) && ok;
+    ok = config_set_int_batch("alarm_min", (int)a.minute) && ok;
+    ok = config_set_int_batch("alarm_daily", a.daily ? 1 : 0) && ok;
+    ok = config_set_int_batch("alarm_last", (int)a.last_day) && ok;
+    ok = config_commit_batch() && ok;
+  } else {
+    ok = config_set_int("alarm_on", a.enabled ? 1 : 0) && ok;
+    ok = config_set_int("alarm_hr", (int)a.hour) && ok;
+    ok = config_set_int("alarm_min", (int)a.minute) && ok;
+    ok = config_set_int("alarm_daily", a.daily ? 1 : 0) && ok;
+    ok = config_set_int("alarm_last", (int)a.last_day) && ok;
+  }
+  if (!ok) ESP_LOGW(TAG, "Alarma: scrierea in NVS a esuat");
+}
+
+static bool alarmHandleCommand(const std::string &heard, std::string &outText, std::string &outMood) {
+  assist_cmd_t ac = assist_parse(heard.c_str());
+  int64_t now = nowMs();
+  if (ac.kind == ASSIST_NONE) {
+    if (alarmRingUntil.load() > now && assist_ring_stop_phrase(heard.c_str())) {
+      alarmRingUntil.store(0);
+      outText = "Alarma oprita."; outMood = "neutral";
+      return true;
+    }
+    return false;
+  }
+  if (ac.kind == ASSIST_WEATHER) return false;
+
+  if (ac.kind == ASSIST_ALARM_SET) {
+    time_t tt = time(NULL);
+    struct tm lt;
+    if (tt < 1700000000 || localtime_r(&tt, &lt) == nullptr) {
+      outText = "Nu stiu ora. Alarma nu a fost pusa."; outMood = "sad";
+      return true;
+    }
+    int32_t dayKey = alarm_day_key(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
+    fixed_alarm_t a{};
+    a.enabled = true;
+    a.daily = ac.daily;
+    a.hour = ac.hour;
+    a.minute = ac.minute;
+    /* Arming exactly in the current minute starts from tomorrow. */
+    a.last_day = (ac.hour == lt.tm_hour && ac.minute == lt.tm_min) ? dayKey : 0;
+    alarmLock();
+    alarmStoreLocked(a);
+    alarmPersistLocked(a);
+    alarmUnlock();
+    alarmRingUntil.store(0);
+    char b[80];
+    snprintf(b, sizeof(b), "Alarma la %02d:%02d, %s.", (int)ac.hour, (int)ac.minute,
+             ac.daily ? "zilnic" : "o data");
+    outText = b; outMood = "happy";
+    postAnim(EV_TIMER_SET);
+    return true;
+  }
+
+  if (ac.kind == ASSIST_ALARM_CANCEL) {
+    alarmLock();
+    fixed_alarm_t a = alarmSnapshot();
+    bool active = a.enabled || (alarmRingUntil.load() > now);
+    if (!active) {
+      /* No fixed alarm: let the existing relative timer branch handle
+         "anuleaza alarma" (it also cancels a running countdown). */
+      alarmUnlock();
+      return false;
+    }
+    if (a.enabled) {
+      a.enabled = false;
+      a.last_day = 0;
+      alarmStoreLocked(a);
+      alarmPersistLocked(a);
+    }
+    alarmUnlock();
+    alarmRingUntil.store(0);
+    outText = "Alarma anulata.";
+    outMood = "neutral";
+    return true;
+  }
+
+  if (ac.kind == ASSIST_ALARM_QUERY) {
+    if (alarmRingUntil.load() > now) { outText = "Alarma suna acum."; outMood = "neutral"; return true; }
+    fixed_alarm_t a = alarmSnapshot();
+    if (!a.enabled) { outText = "Nu am alarma pornita."; outMood = "neutral"; return true; }
+    char b[80];
+    snprintf(b, sizeof(b), "Alarma e la %02d:%02d, %s.", (int)a.hour, (int)a.minute,
+             a.daily ? "zilnic" : "o data");
+    outText = b; outMood = "neutral";
+    return true;
+  }
+
+  if (ac.kind == ASSIST_ALARM_RING_STOP) {
+    if (alarmRingUntil.load() <= now) {
+      /* No fixed alarm ringing: keep the old relative-timer stop path. */
+      return false;
+    }
+    alarmRingUntil.store(0);
+    outText = "Alarma oprita.";
+    outMood = "neutral";
+    return true;
+  }
+  return false;
+}
+
 static bool tryInstantLocalCmd(const std::string &heard, std::string &outText, std::string &outMood, bool allowSntpWait) {
   std::string n = norm_text(heard);
   deskbot_cfg_t snapCfg;
   copyCfgSafe(&snapCfg);
 
+  if (alarmHandleCommand(heard, outText, outMood)) return true;
   if (wol_command_request(heard.c_str())) {
     if (!snapCfg.mac[0]) {
       outText = "Nu am MAC-ul setat.";
@@ -494,6 +633,22 @@ static void timerCancel(void) {
 
 static bool animTextHook(const std::string &heard, std::string &outText, std::string &outMood) {
   std::string n = norm_text(heard);
+
+  /* Fixed alarm and weather run before the relative timer: "pune alarma la 7:30"
+     is a clock alarm, while "alarma 30 secunde" stays a relative timer. Weather
+     does a blocking fetch, so it only runs here in the ask worker. */
+  {
+    assist_cmd_t ac = assist_parse(heard.c_str());
+    if (ac.kind == ASSIST_WEATHER) {
+      deskbot_cfg_t wxCfg;
+      copyCfgSafe(&wxCfg);
+      std::string city = wxCfg.wx_city[0] ? wxCfg.wx_city : "Chisinau";
+      weather_answer(city.c_str(), ac.temp_only, outText, outMood);
+      return true;
+    }
+    if (alarmHandleCommand(heard, outText, outMood)) return true;
+  }
+
   bool wantTimer = n.find("timer") != std::string::npos || n.find("cronometru") != std::string::npos || n.find("temporizator") != std::string::npos ||
                    has_words(n, "alarma");
   if (wantTimer) {
@@ -523,7 +678,11 @@ static bool animTextHook(const std::string &heard, std::string &outText, std::st
                              n.find("temporizator") != std::string::npos;
         clockTime = !hasUnit && !explicitTimer;
       }
-      if (clockTime && n.find("peste") == std::string::npos) { outText = "Pot doar timer, ex: peste 10 minute."; outMood = "think"; return true; }
+      if (clockTime && n.find("peste") == std::string::npos) {
+        outText = has_words(n, "alarma") ? "Spune: pune alarma la 7:30."
+                                          : "Pot doar timer, ex: peste 10 minute.";
+        outMood = "think"; return true;
+      }
     }
     bool verb = n.find("pune") != std::string::npos || n.find("seteaza") != std::string::npos || n.find("porneste") != std::string::npos ||
                 n.find("fa ") != std::string::npos || n.find("vreau") != std::string::npos;
@@ -531,7 +690,10 @@ static bool animTextHook(const std::string &heard, std::string &outText, std::st
     int total = spoken_duration_sec(n, &unit, &v);
     if (total == 0 && !verb) return false;                   // just talking about timers: normal AI answer
     if (total < 0) { outText = "Maxim 24 de ore."; outMood = "think"; return true; }
-    if (total == 0) { outText = "Cate minute sa pun?"; outMood = "think"; return true; }
+    if (total == 0) {
+      outText = has_words(n, "alarma") ? "La ce ora sa pun alarma?" : "Cate minute sa pun?";
+      outMood = "think"; return true;
+    }
     timerArm(total);
     char b[48];
     if (total % 3600 == 0)      snprintf(b, sizeof b, "Timer: %d %s.", total / 3600, total == 3600 ? "ora" : "ore");
@@ -1032,6 +1194,7 @@ extern "C" void app_main(void) {
   hUi = xTaskGetCurrentTaskHandle();
 
   stateMux = xSemaphoreCreateMutex();
+  alarmMux = xSemaphoreCreateMutex();
   /* Counting, not binary: the boot-time model detection and a user request
      can be queued back-to-back without one give being lost. */
   askSem = xSemaphoreCreateCounting(4, 0);
@@ -1050,13 +1213,33 @@ extern "C" void app_main(void) {
   config_load(&cfg);
   {
     nvs_handle_t nh; int32_t qc = 0, qd = -1, ts = 0, br = -1;
+    int32_t aon = 0, ahr = 0, amin = 0, adaily = 1, alast = 0;
     if (nvs_open("deskbot", NVS_READONLY, &nh) == ESP_OK) {
       nvs_get_i32(nh, "qcnt", &qc);
       nvs_get_i32(nh, "qday", &qd);
       nvs_get_i32(nh, "timersec", &ts);
       nvs_get_i32(nh, "bright", &br);
+      nvs_get_i32(nh, "alarm_on", &aon);
+      nvs_get_i32(nh, "alarm_hr", &ahr);
+      nvs_get_i32(nh, "alarm_min", &amin);
+      nvs_get_i32(nh, "alarm_daily", &adaily);
+      nvs_get_i32(nh, "alarm_last", &alast);
       nvs_close(nh);
     }
+    fixed_alarm_t alarmCfg{};
+    bool alarmValid = ahr >= 0 && ahr <= 23 && amin >= 0 && amin <= 59 &&
+                      (adaily == 0 || adaily == 1) && alast >= 0;
+    if (aon == 1 && alarmValid) {
+      alarmCfg.enabled = true;
+      alarmCfg.daily = adaily != 0;
+      alarmCfg.hour = (uint8_t)ahr;
+      alarmCfg.minute = (uint8_t)amin;
+      alarmCfg.last_day = alast;
+      ESP_LOGI(TAG, "Alarma reluata: %02d:%02d %s", (int)ahr, (int)amin, alarmCfg.daily ? "zilnic" : "o data");
+    } else if (aon != 0 && !(aon == 1 && alarmValid)) {
+      ESP_LOGW(TAG, "Alarma din NVS invalida - oprita");
+    }
+    alarmStoreLocked(alarmCfg);
     if (qc < 0 || qc > 1000000) qc = 0;
     if (qd < -1 || qd > 100000) qd = -1;
     quotaCount = qc; quotaDay = qd;
@@ -1257,6 +1440,9 @@ extern "C" void app_main(void) {
   int64_t askSince = 0, awayAt = 0, netDownSince = 0;
   bool boredDone = false, netLostShown = false;
   bool btnDown = false;
+  bool alarmStopBtn = false;
+  bool alarmRingWasActive = false;
+  int64_t lastAlarmClockCheck = 0;
   int64_t btnT0 = 0, btnLastUp = 0;
   int btnClicks = 0;
   int64_t lastSilentWake = 0;
@@ -1266,8 +1452,17 @@ extern "C" void app_main(void) {
     int64_t now = nowMs();
 
     bool dn = (gpio_get_level(BOOT_GPIO) == 0);
-    if (dn && !btnDown) { btnDown = true; btnT0 = now; }
-    if (dn && btnDown && now - btnT0 > 3000) runPortal("Setup (BOOT)");
+    if (dn && !btnDown) {
+      btnDown = true; btnT0 = now;
+      if (alarmRingUntil.load() > now) {          /* BOOT opreste alarma imediat */
+        alarmRingUntil.store(0);
+        alarmStopBtn = true;
+        btnClicks = 0;
+        setSubtitle("Alarma oprita.");
+        ESP_LOGI(TAG, "Alarma oprita cu BOOT");
+      }
+    }
+    if (dn && btnDown && !alarmStopBtn && now - btnT0 > 3000) runPortal("Setup (BOOT)");
     // "Hi ESP" + silence = offline shortcut (no API): 1st -> time, 2nd -> IP, 3rd -> time, cyclical
     if (silentWakeReq.exchange(false)) {
       if (now - lastSilentWake > 30000) silentSeq = 0;
@@ -1282,7 +1477,9 @@ extern "C" void app_main(void) {
     // BOOT button gestures (work offline, no API request): 1 click = listen, 2 clicks = time, 3 clicks = IP
     if (!dn && btnDown) {
       btnDown = false;
-      if (now - btnT0 > 30 && now - btnT0 < 1500) { btnClicks++; btnLastUp = now; }
+      bool stoppedAlarm = alarmStopBtn;
+      alarmStopBtn = false;
+      if (!stoppedAlarm && now - btnT0 > 30 && now - btnT0 < 1500) { btnClicks++; btnLastUp = now; }
     }
     if (btnClicks > 0 && !dn && now - btnLastUp > 380) {
       int clicks = btnClicks;
@@ -1517,6 +1714,49 @@ extern "C" void app_main(void) {
           if (anim.sleeping() && !paused && wakeOk) anim.trigger(EV_WAKE);
         }
         if (anim.sleeping() && ((!paused && pr.moving) || busy)) anim.trigger(EV_WAKE);
+        // Fixed alarm: rings for at most 60 s, stopped by BOOT or voice.
+        int64_t alarmUntil = alarmRingUntil.load();
+        if (alarmUntil && now >= alarmUntil) {
+          alarmRingUntil.store(0);
+          alarmUntil = 0;
+          ESP_LOGI(TAG, "Alarma oprita dupa 60 s");
+        }
+        bool alarmRingingNow = alarmUntil > now;
+        if (alarmRingWasActive && !alarmRingingNow) {
+          if (timerRingUntil == 0 && anim.id() == AN_ALARM) anim.stop();
+        }
+        alarmRingWasActive = alarmRingingNow;
+        if (!alarmRingingNow && alarmEnabled.load() && now - lastAlarmClockCheck >= 1000) {
+          lastAlarmClockCheck = now;
+          time_t tt = time(NULL);
+          struct tm lt;
+          if (tt >= 1700000000 && localtime_r(&tt, &lt) != nullptr) {
+            int32_t dayKey = alarm_day_key(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
+            fixed_alarm_t snap = alarmSnapshot();
+            if (fixed_alarm_due(snap, lt.tm_hour, lt.tm_min, dayKey)) {
+              alarmLock();
+              snap = alarmSnapshot();
+              bool fire = false;
+              if (alarmRingUntil.load() <= now && fixed_alarm_due(snap, lt.tm_hour, lt.tm_min, dayKey)) {
+                fire = true;
+                bool wasDaily = snap.daily;
+                fixed_alarm_mark_fired(snap, dayKey);
+                alarmStoreLocked(snap);
+                alarmPersistLocked(snap);
+                alarmRingUntil.store(now + 60000);
+                ESP_LOGW(TAG, "Alarma %02d:%02d (%s)", (int)lt.tm_hour, (int)lt.tm_min,
+                         wasDaily ? "zilnica" : "o data");
+              }
+              alarmUnlock();
+              if (fire) {
+                alarmRingingNow = true;
+                alarmRingWasActive = true;
+                anim.trigger(EV_TIMER, 1);
+                setSubtitle("Alarma!");
+              }
+            }
+          }
+        }
         if (timerAtSec && now / 1000 >= timerAtSec) {                                   // timer finished: bell rings until you speak / press BOOT (max 30 s)
           timerCancel(); timerRingUntil = now + 30000;
           anim.trigger(EV_TIMER, 1);
@@ -1539,7 +1779,10 @@ extern "C" void app_main(void) {
             timerPersist(left > 0 ? left : 0);
           }
         }
-        if (timerRingUntil && (now >= timerRingUntil || (anim.id() == AN_ALARM && busy))) { timerRingUntil = 0; if (anim.id() == AN_ALARM) anim.stop(); }
+        if (timerRingUntil && (now >= timerRingUntil || (anim.id() == AN_ALARM && busy))) {
+          timerRingUntil = 0;
+          if (anim.id() == AN_ALARM && alarmRingUntil.load() <= now) anim.stop();
+        }
         if (askBusy) {                                                         // waiting for the cloud
           if (!askSince) askSince = now;
           if (visionBusy) { if (anim.id() != AN_SCAN) anim.trigger(EV_VISION); }

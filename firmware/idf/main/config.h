@@ -25,6 +25,7 @@ typedef struct {
   char groq_key[CFG_STR_MAX];
   char gemini_key[CFG_STR_MAX];
   char mac[32];
+  char wx_city[48];       /* weather city (Open-Meteo), default Chisinau */
   char cam_pins[CFG_PINS_MAX];
   char low_pins[CFG_PINS_MAX];
   char high_pins[CFG_PINS_MAX];

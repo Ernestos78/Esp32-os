@@ -1,0 +1,177 @@
+// Host tests for fixed alarm + weather command understanding (assist.cpp/weather.h).
+#include "assist.h"
+#include "weather.h"
+#include <cstdio>
+#include <string>
+
+static int fails = 0;
+#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
+
+static void test_alarm_parse() {
+    auto p = [](const char *s) { return assist_parse(s); };
+
+    assist_cmd_t c = p("pune alarma la 7:30");
+    CHECK(c.kind == ASSIST_ALARM_SET && c.hour == 7 && c.minute == 30 && c.daily);
+    c = p("pune alarma la 07:30");
+    CHECK(c.kind == ASSIST_ALARM_SET && c.hour == 7 && c.minute == 30);
+    c = p("trezeste-ma la sapte");
+    CHECK(c.kind == ASSIST_ALARM_SET && c.hour == 7 && c.minute == 0 && c.daily);
+    c = p("trezește-mă la șapte");
+    CHECK(c.kind == ASSIST_ALARM_SET && c.hour == 7 && c.minute == 0);
+    c = p("trezeste ma la sapte si jumatate");
+    CHECK(c.kind == ASSIST_ALARM_SET && c.hour == 7 && c.minute == 30);
+    c = p("pune alarma la ora 19:45");
+    CHECK(c.kind == ASSIST_ALARM_SET && c.hour == 19 && c.minute == 45);
+    c = p("pune alarma la 7 seara");
+    CHECK(c.kind == ASSIST_ALARM_SET && c.hour == 19 && c.minute == 0);
+    c = p("pune alarma la 7 30");
+    CHECK(c.kind == ASSIST_ALARM_SET && c.hour == 7 && c.minute == 30);
+    c = p("pune alarma la sapte si un sfert");
+    CHECK(c.kind == ASSIST_ALARM_SET && c.hour == 7 && c.minute == 15);
+    c = p("pune alarma la 7:30 zilnic");
+    CHECK(c.kind == ASSIST_ALARM_SET && c.daily);
+    c = p("pune alarma la 7:30 o data");
+    CHECK(c.kind == ASSIST_ALARM_SET && !c.daily);
+    c = p("pune alarma la 7:30 doar o data");
+    CHECK(c.kind == ASSIST_ALARM_SET && !c.daily);
+    c = p("pune alarma la 7:30 maine");
+    CHECK(c.kind == ASSIST_ALARM_SET && !c.daily);
+    c = p("pune alarma la douazeci si trei si cincizeci");
+    CHECK(c.kind == ASSIST_ALARM_SET && c.hour == 23 && c.minute == 50);
+
+    CHECK(p("anuleaza alarma").kind == ASSIST_ALARM_CANCEL);
+    CHECK(p("anulează alarma").kind == ASSIST_ALARM_CANCEL);
+    CHECK(p("opreste alarma").kind == ASSIST_ALARM_RING_STOP);
+    CHECK(p("oprește alarma").kind == ASSIST_ALARM_RING_STOP);
+    CHECK(p("la cat e alarma").kind == ASSIST_ALARM_QUERY);
+    CHECK(p("la ce ora e alarma").kind == ASSIST_ALARM_QUERY);
+    CHECK(p("cand suna alarma").kind == ASSIST_ALARM_QUERY);
+    CHECK(assist_ring_stop_phrase("gata"));
+    CHECK(assist_ring_stop_phrase("stop"));
+    CHECK(assist_ring_stop_phrase("opreste alarma"));
+    CHECK(!assist_ring_stop_phrase("pune alarma la 7"));
+
+    /* Phrases that must NOT arm, cancel or stop anything. */
+    CHECK(p("").kind == ASSIST_NONE);
+    CHECK(p(nullptr).kind == ASSIST_NONE);
+    CHECK(p("nu pune alarma la 7:30").kind == ASSIST_NONE);
+    CHECK(p("nu ma trezi la sapte").kind == ASSIST_NONE);
+    CHECK(p("nu anula alarma").kind == ASSIST_NONE);
+    CHECK(p("nu anuleaza alarma").kind == ASSIST_NONE);
+    CHECK(p("nu opreste alarma").kind == ASSIST_NONE);
+    CHECK(p("cum se pune alarma la 7:30").kind == ASSIST_NONE);
+    CHECK(p("cum se anuleaza alarma").kind == ASSIST_NONE);
+    CHECK(p("cum opresc alarma").kind == ASSIST_NONE);
+    CHECK(p("cum opreste alarma").kind == ASSIST_NONE);
+    CHECK(p("pot sa anulez alarma").kind == ASSIST_NONE);
+    CHECK(p("ce face alarma").kind == ASSIST_NONE);
+    CHECK(p("alarma de pe telefon suna la 7").kind == ASSIST_NONE);
+    CHECK(p("trezeste PC-ul").kind == ASSIST_NONE);       /* Wake-on-LAN, not alarm */
+    CHECK(p("trezeste-ma").kind == ASSIST_NONE);          /* no clock time */
+    CHECK(p("pune alarma").kind == ASSIST_NONE);          /* no clock time */
+    CHECK(p("pune alarma la 25:00").kind == ASSIST_NONE);
+    CHECK(p("pune alarma la 7:99").kind == ASSIST_NONE);
+    CHECK(p("pune alarma la 5 minute").kind == ASSIST_NONE);   /* relative timer */
+    CHECK(p("pune timer la 5 minute").kind == ASSIST_NONE);
+    CHECK(p("alarma 30 secunde").kind == ASSIST_NONE);
+    CHECK(p("povesteste despre alarma").kind == ASSIST_NONE);
+    CHECK(p("la cat e vremea").kind == ASSIST_NONE);
+}
+
+static void test_alarm_schedule() {
+    int32_t d1 = alarm_day_key(2026, 12, 26);
+    int32_t d2 = alarm_day_key(2026, 12, 27);
+    CHECK(d1 == 20261226);
+
+    fixed_alarm_t a{};
+    a.enabled = true; a.daily = true; a.hour = 7; a.minute = 30; a.last_day = 0;
+    CHECK(fixed_alarm_due(a, 7, 30, d1));
+    CHECK(!fixed_alarm_due(a, 7, 29, d1));
+    CHECK(!fixed_alarm_due(a, 7, 31, d1));
+    CHECK(!fixed_alarm_due(a, 8, 30, d1));
+    fixed_alarm_mark_fired(a, d1);
+    CHECK(a.enabled && a.daily && a.last_day == d1);
+    CHECK(!fixed_alarm_due(a, 7, 30, d1));       /* once per day */
+    CHECK(fixed_alarm_due(a, 7, 30, d2));        /* next day */
+
+    fixed_alarm_t b{};
+    b.enabled = true; b.daily = false; b.hour = 6; b.minute = 15;
+    CHECK(fixed_alarm_due(b, 6, 15, d1));
+    fixed_alarm_mark_fired(b, d1);
+    CHECK(!b.enabled);
+    CHECK(!fixed_alarm_due(b, 6, 15, d2));       /* one-shot stays off */
+
+    fixed_alarm_t off{};
+    off.enabled = false; off.daily = true; off.hour = 7; off.minute = 30;
+    CHECK(!fixed_alarm_due(off, 7, 30, d1));
+}
+
+static void test_weather_parse() {
+    auto p = [](const char *s) { return assist_parse(s); };
+
+    assist_cmd_t c = p("cum e vremea");
+    CHECK(c.kind == ASSIST_WEATHER && !c.temp_only);
+    CHECK(p("cum e vremea acum").kind == ASSIST_WEATHER);
+    CHECK(p("ce zice meteo").kind == ASSIST_WEATHER);
+    CHECK(p("cât e vremea afară").kind == ASSIST_WEATHER);
+    c = p("ce temperatura e afara");
+    CHECK(c.kind == ASSIST_WEATHER && c.temp_only);
+    c = p("cât e temperatura afară");
+    CHECK(c.kind == ASSIST_WEATHER && c.temp_only);
+    CHECK(p("ce temperatura este afara").kind == ASSIST_WEATHER);
+    CHECK(p("cat e temperatura de afara").kind == ASSIST_WEATHER);
+    CHECK(p("care e temperatura afara").kind == ASSIST_WEATHER);
+    CHECK(p("ce temperatura e la meteo").kind == ASSIST_WEATHER);
+
+    /* SoC / room / water temperatures stay separate from outdoor weather. */
+    CHECK(p("care e temperatura cipului").kind == ASSIST_NONE);
+    CHECK(p("ce temperatura are cipul").kind == ASSIST_NONE);
+    CHECK(p("temperatura interna").kind == ASSIST_NONE);
+    CHECK(p("ce temperatura ai").kind == ASSIST_NONE);
+    CHECK(p("care e temperatura camerei").kind == ASSIST_NONE);
+    CHECK(p("ce temperatura e in camera").kind == ASSIST_NONE);
+    CHECK(p("cat e temperatura apei").kind == ASSIST_NONE);
+    CHECK(p("nu imi place vremea").kind == ASSIST_NONE);
+    CHECK(p("cum functioneaza vremea").kind == ASSIST_NONE);
+    CHECK(p("cum e vremea la Paris").kind == ASSIST_NONE);   /* city is set in panel */
+    CHECK(p("").kind == ASSIST_NONE);
+    CHECK(p("pune alarma la 7:30").kind == ASSIST_ALARM_SET);
+}
+
+static void test_weather_format() {
+    weather_now_t w{};
+    w.temp_c = 3.24f;
+    w.feels_c = 0.5f;
+    w.wind_kmh = 12.4f;
+    w.code = 61;
+    w.valid = true;
+
+    std::string t = weather_format("Chisinau", w, true);
+    CHECK(t.find("Chisinau") != std::string::npos);
+    CHECK(t.find("3.2 C") != std::string::npos);
+    CHECK(t.find("resimtire") != std::string::npos);
+    std::string v = weather_format("Chisinau", w, false);
+    CHECK(v.find("ploaie slaba") != std::string::npos);
+    CHECK(v.find("12 km/h") != std::string::npos);
+    std::string d = weather_format("Chisinau", w, false);
+    CHECK(d.size() < 160);
+    CHECK(std::string(weather_desc_ro(0)) == "senin");
+    CHECK(std::string(weather_desc_ro(95)) == "furtuna");
+
+    CHECK(weather_cache_fresh(1000, 1000 + 15 * 60 * 1000 - 1));
+    CHECK(!weather_cache_fresh(1000, 1000 + 15 * 60 * 1000));
+    CHECK(!weather_cache_fresh(0, 1000));
+    CHECK(!weather_cache_fresh(2000, 1000));
+
+    CHECK(weather_url_encode("Chisinau") == "Chisinau");
+    CHECK(weather_url_encode("New York") == "New%20York");
+}
+
+int main() {
+    test_alarm_parse();
+    test_alarm_schedule();
+    test_weather_parse();
+    test_weather_format();
+    printf(fails ? "test_assist: %d FAILURES\n" : "test_assist: ALL OK\n", fails);
+    return fails ? 1 : 0;
+}

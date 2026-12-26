@@ -905,6 +905,7 @@ kbd{font:500 10px/1 var(--font-mono);padding:4px 6px;border-radius:var(--r-sm);b
 <div><label>Cheie Gemini</label><input name="gemini" id="pGem" type="password" autocomplete="new-password" placeholder="AIza…"></div>
 <div><label>Provider AI</label><select name="aiprov" id="pProv"><option value="auto">Auto</option><option value="groq">Groq</option><option value="gemini">Gemini</option></select></div>
 <div><label>Model chat NVS</label><input name="aimodel" id="pAiModel" placeholder="gol = auto"></div>
+<div><label>Oraș vreme (Open-Meteo)</label><input name="wxcity" id="pWxCity" maxlength="47" placeholder="Chisinau"></div>
 </div>
 <button class="btn pri" type="submit" id="saveBtn" style="width:100%;margin-top:14px">Salvează în NVS &amp; repornește</button>
 </div>
@@ -1148,10 +1149,10 @@ behavior:D.busy?"thinking":(D.listening?"listening":(D.away?"paused":(D.moving?"
 ota_pending:false};
 }
 const NEUTRAL_CFG={ssid:"",has_pass:false,has_groq:false,has_gemini:false,ai_provider:"auto",
-ai_model:"",vis_model:"",cam_mode:0,mac:"",wake:0,sh1106:0,mirror:0,
+ai_model:"",vis_model:"",cam_mode:0,mac:"",wx_city:"Chisinau",wake:0,sh1106:0,mirror:0,
 sda:41,scl:42,sck:1,ws:2,sd:14,low_pins:"47,21",high_pins:"3",cam_pins:DEFCAM};
 const DEMO_CFG={ssid:"Atelier-2.4G",has_pass:true,has_groq:true,has_gemini:true,ai_provider:"auto",
-ai_model:"",vis_model:"",cam_mode:0,mac:"a4:bb:6d:11:22:33",wake:0,sh1106:0,mirror:0,
+ai_model:"",vis_model:"",cam_mode:0,mac:"a4:bb:6d:11:22:33",wx_city:"Chisinau",wake:0,sh1106:0,mirror:0,
 sda:41,scl:42,sck:1,ws:2,sd:14,low_pins:"47,21",high_pins:"3",cam_pins:DEFCAM};
 
 /* ============================ transport ============================ */
@@ -1898,18 +1899,18 @@ $("pCamRaw").value=cam.map(n=>isNaN(n)?0:n).join(",");
 return{sda:+$("pSda").value,scl:+$("pScl").value,sck:+$("pSck").value,ws:+$("pWs").value,sd:+$("pSd").value,
 sh1106:+$("pSh").value,wake:+$("pWake").value,mirror:+$("pMirror").value,cam_mode:+$("pCamMode").value,
 low:$("pLow").value,high:$("pHigh").value,mac:$("pMac").value,cam:cam,
-ssid:$("pSsid").value,aiprov:$("pProv").value,aimodel:$("pAiModel").value};}
+ssid:$("pSsid").value,aiprov:$("pProv").value,aimodel:$("pAiModel").value,wxcity:$("pWxCity").value};}
 function fillPins(c){
 $("pSda").value=c.sda;$("pScl").value=c.scl;$("pSck").value=c.sck;$("pWs").value=c.ws;$("pSd").value=c.sd;
 $("pSh").value=String(c.sh1106||0);$("pWake").value=String(c.wake||0);$("pMirror").value=String(c.mirror||0);
 $("pCamMode").value=String(c.cam_mode||0);$("pLow").value=c.low_pins||"";$("pHigh").value=c.high_pins||"";
 $("pMac").value=c.mac||"";$("pSsid").value=c.ssid||"";$("pProv").value=c.ai_provider||"auto";
-$("pAiModel").value=c.ai_model||"";
+$("pAiModel").value=c.ai_model||"";$("pWxCity").value=c.wx_city||"Chisinau";
 const cp=parseList(c.cam_pins||DEFCAM);
 CAMLBL.forEach((_,i)=>{$("cp"+i).value=cp[i]!=null?cp[i]:0;});
 renderPins();}
 function defaultsPins(){fillPins({sda:41,scl:42,sck:1,ws:2,sd:14,sh1106:0,wake:0,mirror:0,cam_mode:0,
-low_pins:"47,21",high_pins:"3",mac:"",ssid:"",ai_provider:"auto",ai_model:"",cam_pins:DEFCAM});
+low_pins:"47,21",high_pins:"3",mac:"",ssid:"",ai_provider:"auto",ai_model:"",wx_city:"Chisinau",cam_pins:DEFCAM});
 toast("Implicit","Valorile din config.c au fost restaurate în formular.","warn");}
 async function loadCfg(user){
 try{
@@ -1946,7 +1947,7 @@ const short=cf?"ERR":f?"RSV":own[0]?own[0].replace("OLED ","").replace("Mic ",""
 g+='<div class="gp '+cls+'" title="'+esc(f||own.join(", ")||("GPIO "+p+" liber"))+'"><b>'+p+"</b><small>"+esc(short)+"</small></div>";}
 $("gpio").innerHTML=g;
 $("json").textContent=JSON.stringify({ssid:c.ssid,mac:c.mac,wake:c.wake,sh1106:c.sh1106,mirror:c.mirror,
-cammode:c.cam_mode,aiprov:c.aiprov,aimodel:c.aimodel,sda:c.sda,scl:c.scl,sck:c.sck,ws:c.ws,sd:c.sd,
+cammode:c.cam_mode,aiprov:c.aiprov,aimodel:c.aimodel,wxcity:c.wxcity,sda:c.sda,scl:c.scl,sck:c.sck,ws:c.ws,sd:c.sd,
 lowpins:c.low,highpins:c.high,campins:$("pCamRaw").value},null,2);
 }
 $("pinForm").addEventListener("input",renderPins);
@@ -2281,6 +2282,7 @@ static esp_err_t onConfig(httpd_req_t *r) {
     "<label>Parola panou (gol = neschimbata, - = fara parola; utilizator: deskbot)</label><input type=password name=webpin autocomplete=new-password>"
     "<p style='color:#94a0ad;font-size:12px;margin:-6px 0 12px'>Minim 8 caractere. OTA cere această parolă; dacă o ștergi, OTA rămâne blocat.</p>"
     "<label>MAC PC pentru Wake-on-LAN</label><input name=mac value=\"" + htmlEsc(c.mac) + "\" placeholder='aa:bb:cc:dd:ee:ff'>"
+    "<label>Oraș vreme (Open-Meteo; gol = Chisinau)</label><input name=wxcity value=\"" + htmlEsc(c.wx_city) + "\" placeholder='Chisinau'>"
     "<details><summary style='margin:6px 0 10px;cursor:pointer;color:#4cc2a1;font-size:13px'>Hardware / Pini (avansat — editați și în tabul Pini)</summary>"
     "<label>Tip OLED</label><select name=sh1106><option value=0" + std::string(c.sh1106 ? "" : " selected") + ">SSD1306</option><option value=1" + std::string(c.sh1106 ? " selected" : "") + ">SH1106</option></select>"
     "<label>Camera răsturnată</label><select name=mirror><option value=0" + std::string(c.mirror ? "" : " selected") + ">Nu</option><option value=1" + std::string(c.mirror ? " selected" : "") + ">Da</option></select>"
@@ -2313,6 +2315,7 @@ static esp_err_t onConfigJson(httpd_req_t *r) {
   j += "\"vis_model\":\"" + jsonEsc(c.vis_model) + "\",";
   j += "\"cam_mode\":" + std::to_string(c.cam_mode) + ",";
   j += "\"mac\":\"" + jsonEsc(c.mac) + "\",";
+  j += "\"wx_city\":\"" + jsonEsc(c.wx_city) + "\",";
   j += "\"wake\":" + std::to_string(c.wake) + ",";
   j += "\"sh1106\":" + std::to_string(c.sh1106) + ",";
   j += "\"mirror\":" + std::to_string(c.mirror) + ",";
@@ -2407,6 +2410,13 @@ static esp_err_t onSave(httpd_req_t *r) {
     config_set_str_batch("aiprov", ap.c_str());
   }
   if (f.count("aimodel")) config_set_str_batch("aimodel", cap(f["aimodel"], sizeof(oldc.ai_model) - 1).c_str());
+  if (f.count("wxcity")) {
+    std::string city = f["wxcity"];
+    while (!city.empty() && (unsigned char)city.front() <= ' ') city.erase(0, 1);
+    while (!city.empty() && (unsigned char)city.back() <= ' ') city.pop_back();
+    if (city.empty() || city == "-") city = "Chisinau";
+    config_set_str_batch("wxcity", cap(city, sizeof(oldc.wx_city) - 1).c_str());
+  }
   if (f.count("sh1106")) config_set_int_batch("sh1106", atoi(f["sh1106"].c_str()) ? 1 : 0);
   if (f.count("mirror")) {
     int nm = atoi(f["mirror"].c_str()) ? 1 : 0;

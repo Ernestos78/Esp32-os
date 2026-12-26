@@ -587,6 +587,7 @@ kbd{font:500 10px/1 var(--font-mono);padding:4px 6px;border-radius:var(--r-sm);b
 <div><label>Cheie Gemini</label><input name="gemini" id="pGem" type="password" autocomplete="new-password" placeholder="AIza…"></div>
 <div><label>Provider AI</label><select name="aiprov" id="pProv"><option value="auto">Auto</option><option value="groq">Groq</option><option value="gemini">Gemini</option></select></div>
 <div><label>Model chat NVS</label><input name="aimodel" id="pAiModel" placeholder="gol = auto"></div>
+<div><label>Oraș vreme (Open-Meteo)</label><input name="wxcity" id="pWxCity" maxlength="47" placeholder="Chisinau"></div>
 </div>
 <button class="btn pri" type="submit" id="saveBtn" style="width:100%;margin-top:14px">Salvează în NVS &amp; repornește</button>
 </div>
@@ -830,10 +831,10 @@ behavior:D.busy?"thinking":(D.listening?"listening":(D.away?"paused":(D.moving?"
 ota_pending:false};
 }
 const NEUTRAL_CFG={ssid:"",has_pass:false,has_groq:false,has_gemini:false,ai_provider:"auto",
-ai_model:"",vis_model:"",cam_mode:0,mac:"",wake:0,sh1106:0,mirror:0,
+ai_model:"",vis_model:"",cam_mode:0,mac:"",wx_city:"Chisinau",wake:0,sh1106:0,mirror:0,
 sda:41,scl:42,sck:1,ws:2,sd:14,low_pins:"47,21",high_pins:"3",cam_pins:DEFCAM};
 const DEMO_CFG={ssid:"Atelier-2.4G",has_pass:true,has_groq:true,has_gemini:true,ai_provider:"auto",
-ai_model:"",vis_model:"",cam_mode:0,mac:"a4:bb:6d:11:22:33",wake:0,sh1106:0,mirror:0,
+ai_model:"",vis_model:"",cam_mode:0,mac:"a4:bb:6d:11:22:33",wx_city:"Chisinau",wake:0,sh1106:0,mirror:0,
 sda:41,scl:42,sck:1,ws:2,sd:14,low_pins:"47,21",high_pins:"3",cam_pins:DEFCAM};
 
 /* ============================ transport ============================ */
@@ -1580,18 +1581,18 @@ $("pCamRaw").value=cam.map(n=>isNaN(n)?0:n).join(",");
 return{sda:+$("pSda").value,scl:+$("pScl").value,sck:+$("pSck").value,ws:+$("pWs").value,sd:+$("pSd").value,
 sh1106:+$("pSh").value,wake:+$("pWake").value,mirror:+$("pMirror").value,cam_mode:+$("pCamMode").value,
 low:$("pLow").value,high:$("pHigh").value,mac:$("pMac").value,cam:cam,
-ssid:$("pSsid").value,aiprov:$("pProv").value,aimodel:$("pAiModel").value};}
+ssid:$("pSsid").value,aiprov:$("pProv").value,aimodel:$("pAiModel").value,wxcity:$("pWxCity").value};}
 function fillPins(c){
 $("pSda").value=c.sda;$("pScl").value=c.scl;$("pSck").value=c.sck;$("pWs").value=c.ws;$("pSd").value=c.sd;
 $("pSh").value=String(c.sh1106||0);$("pWake").value=String(c.wake||0);$("pMirror").value=String(c.mirror||0);
 $("pCamMode").value=String(c.cam_mode||0);$("pLow").value=c.low_pins||"";$("pHigh").value=c.high_pins||"";
 $("pMac").value=c.mac||"";$("pSsid").value=c.ssid||"";$("pProv").value=c.ai_provider||"auto";
-$("pAiModel").value=c.ai_model||"";
+$("pAiModel").value=c.ai_model||"";$("pWxCity").value=c.wx_city||"Chisinau";
 const cp=parseList(c.cam_pins||DEFCAM);
 CAMLBL.forEach((_,i)=>{$("cp"+i).value=cp[i]!=null?cp[i]:0;});
 renderPins();}
 function defaultsPins(){fillPins({sda:41,scl:42,sck:1,ws:2,sd:14,sh1106:0,wake:0,mirror:0,cam_mode:0,
-low_pins:"47,21",high_pins:"3",mac:"",ssid:"",ai_provider:"auto",ai_model:"",cam_pins:DEFCAM});
+low_pins:"47,21",high_pins:"3",mac:"",ssid:"",ai_provider:"auto",ai_model:"",wx_city:"Chisinau",cam_pins:DEFCAM});
 toast("Implicit","Valorile din config.c au fost restaurate în formular.","warn");}
 async function loadCfg(user){
 try{
@@ -1628,7 +1629,7 @@ const short=cf?"ERR":f?"RSV":own[0]?own[0].replace("OLED ","").replace("Mic ",""
 g+='<div class="gp '+cls+'" title="'+esc(f||own.join(", ")||("GPIO "+p+" liber"))+'"><b>'+p+"</b><small>"+esc(short)+"</small></div>";}
 $("gpio").innerHTML=g;
 $("json").textContent=JSON.stringify({ssid:c.ssid,mac:c.mac,wake:c.wake,sh1106:c.sh1106,mirror:c.mirror,
-cammode:c.cam_mode,aiprov:c.aiprov,aimodel:c.aimodel,sda:c.sda,scl:c.scl,sck:c.sck,ws:c.ws,sd:c.sd,
+cammode:c.cam_mode,aiprov:c.aiprov,aimodel:c.aimodel,wxcity:c.wxcity,sda:c.sda,scl:c.scl,sck:c.sck,ws:c.ws,sd:c.sd,
 lowpins:c.low,highpins:c.high,campins:$("pCamRaw").value},null,2);
 }
 $("pinForm").addEventListener("input",renderPins);

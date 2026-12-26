@@ -123,7 +123,7 @@ static void test_intents() {
     longYes += " sterge wifi";
     CHECK(intent_classify(longYes.c_str(), &r) == INTENT_RESET_WIFI);
   }
-  // temperature: weather goes to the AI, the SoC reading only when asked about the chip
+  // temperature: weather is handled by the assistant/Open-Meteo layer, the SoC reading only for the chip
   CHECK(intent_classify("ce temperatura e afara", &r) == INTENT_NONE);
   CHECK(intent_classify("cat e temperatura la meteo", &r) == INTENT_NONE);
   CHECK(intent_classify("care e temperatura cipului", &r) == INTENT_TEMP);

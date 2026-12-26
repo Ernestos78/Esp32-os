@@ -25,6 +25,9 @@ $CXX "${CXXFLAGS[@]}" "${INC[@]}" -c stubs/host_rtos.cpp -o "$OUT/host_rtos.o" |
 run "test_logic (text, durations, intents, OTA auth)" bash -c \
   "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_logic test_logic.cpp $FW/intent.cpp && $OUT/test_logic"
 
+run "test_assist (alarm + weather commands, schedule, cache)" bash -c \
+  "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_assist test_assist.cpp $FW/assist.cpp && $OUT/test_assist"
+
 run "test_webguard (CSRF origin/host check)" bash -c \
   "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_webguard test_webguard.cpp && $OUT/test_webguard"
 

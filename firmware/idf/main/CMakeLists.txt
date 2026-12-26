@@ -9,6 +9,8 @@ idf_component_register(
         "webserver.cpp"
         "ai.cpp"
         "intent.cpp"
+        "assist.cpp"
+        "weather_net.cpp"
         "cam.c"
         "thermal.cpp"
         "behavior.cpp"

@@ -26,7 +26,9 @@ static std::string htmlEsc(const std::string &s) {
   for (char c : s) {
     if (c == '&') o += "&amp;";
     else if (c == '<') o += "&lt;";
+    else if (c == '>') o += "&gt;";
     else if (c == '"') o += "&quot;";
+    else if (c == '\'') o += "&#39;";
     else o.push_back(c);
   }
   return o;

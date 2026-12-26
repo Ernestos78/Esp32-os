@@ -2,6 +2,7 @@
 #include "textutil.h"
 #include "intent.h"
 #include "ota_auth.h"
+#include "webguard.h"
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -190,6 +191,58 @@ static void test_auth_lock() {
   CHECK(auth_lock_active(w, 700010));
 }
 
+static void test_host_allowed() {
+  CHECK(!host_allowed(nullptr));
+  CHECK(!host_allowed(""));
+  CHECK(!host_allowed("   "));
+  CHECK(host_allowed("deskbot"));
+  CHECK(host_allowed("deskbot.local"));
+  CHECK(host_allowed("deskbot.lan"));
+  CHECK(host_allowed("deskbot.home"));
+  CHECK(host_allowed("DESKBOT"));          /* case-insensitive */
+  CHECK(host_allowed("Deskbot.Local"));
+  CHECK(host_allowed("192.168.4.1"));      /* IPv4 without port */
+  CHECK(host_allowed("192.168.4.1:80"));   /* port is stripped by strcspn(":") */
+  CHECK(host_allowed("0.0.0.0"));
+  CHECK(host_allowed("10.0.0.1"));
+  CHECK(!host_allowed("evil.com"));        /* foreign hostname */
+  CHECK(!host_allowed("localhost"));       /* not in the allowlist */
+  CHECK(!host_allowed("deskbot.evil.com"));/* subdomain trick */
+  CHECK(!host_allowed("1.2.3"));           /* only two dots */
+  CHECK(!host_allowed("1.2.3.4.5"));       /* four dots */
+  CHECK(!host_allowed("abc.def.ghi.jkl")); /* not numeric */
+  CHECK(!host_allowed("999.999.999.999")); /* format passes, value range not checked (by design) */
+}
+
+static void test_origin_host_ok() {
+  /* No Origin header: curl / esp-tool / same-origin navigation are allowed. */
+  CHECK(origin_host_ok(nullptr, "deskbot.local"));
+  CHECK(origin_host_ok("", "deskbot.local"));
+  /* No Host header with an Origin present: rejected. */
+  CHECK(!origin_host_ok("http://deskbot.local", nullptr));
+  CHECK(!origin_host_ok("http://deskbot.local", ""));
+  /* Matching origin and host. */
+  CHECK(origin_host_ok("http://deskbot.local", "deskbot.local"));
+  CHECK(origin_host_ok("https://deskbot.local", "deskbot.local"));
+  CHECK(origin_host_ok("HTTP://DESKBOT.LOCAL", "deskbot.local"));
+  /* :80 normalisation on both sides. */
+  CHECK(origin_host_ok("http://deskbot.local:80", "deskbot.local"));
+  CHECK(origin_host_ok("http://deskbot.local", "deskbot.local:80"));
+  CHECK(origin_host_ok("http://deskbot.local:80", "deskbot.local:80"));
+  /* Trailing slashes are ignored. */
+  CHECK(origin_host_ok("http://deskbot.local/", "deskbot.local"));
+  CHECK(origin_host_ok("http://deskbot.local", "deskbot.local/"));
+  /* Mismatch: foreign origin. */
+  CHECK(!origin_host_ok("http://evil.com", "deskbot.local"));
+  CHECK(!origin_host_ok("http://deskbot.local", "evil.com"));
+  CHECK(!origin_host_ok("http://192.168.1.42", "deskbot.local"));
+  CHECK(!origin_host_ok("https://deskbot.local", "http://deskbot.local"));
+  /* Non-HTTP origins (file://, null, about:blank) are rejected. */
+  CHECK(!origin_host_ok("file:///etc/passwd", "deskbot.local"));
+  CHECK(!origin_host_ok("null", "deskbot.local"));
+  CHECK(!origin_host_ok("about:blank", "deskbot.local"));
+}
+
 int main() {
   test_durations();
   test_text();
@@ -197,6 +250,8 @@ int main() {
   test_intents();
   test_ota_auth();
   test_auth_lock();
+  test_host_allowed();
+  test_origin_host_ok();
   printf(fails ? "test_logic: %d FAILURES\n" : "test_logic: ALL OK\n", fails);
   return fails ? 1 : 0;
 }

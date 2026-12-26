@@ -6,19 +6,21 @@
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
   --color-canvas: #0e1114;
-  --color-surface: #15191e;
-  --color-surface-elevated: #1b2026;
-  --color-border-subtle: #262c33;
-  --color-border-strong: #343d47;
+  --color-surface: #12161b;
+  --color-surface-elevated: #161b22;
+  --color-border-subtle: #21262d;
+  --color-border-strong: #2a3039;
   --color-accent: #4cc2a1;
   --color-accent-dim: #122923;
   --color-accent-ink: #06201a;
-  --color-fg: #eceff3;
-  --color-fg-muted: #94a0ad;
+  --color-fg: #f4f6f8;
+  --color-fg-muted: #788490;
   --color-oled: #000000;
   --color-oled-eye: #e8f4ff;
   --color-danger: #e06c75;
   --color-warn: #d99b38;
+  --color-card: rgba(18, 22, 27, 0.8);
+  --color-card-hover: rgba(22, 27, 33, 0.9);
 }
 
 @layer base {
@@ -32,12 +34,14 @@
   }
 
   body {
-    /* Subtle teal/blue corner glows so the flat dark theme gains depth. */
+    /* Layered ambient glow with a subtle top sheen for a refined dark surface. */
     background:
-      radial-gradient(900px 480px at 12% -8%, rgba(76, 194, 161, 0.07), transparent 62%),
-      radial-gradient(760px 420px at 92% -4%, rgba(91, 155, 217, 0.05), transparent 58%),
-      #0e1114;
+      radial-gradient(900px 480px at 12% -8%, rgba(76, 194, 161, 0.09), transparent 62%),
+      radial-gradient(760px 420px at 92% -4%, rgba(91, 155, 217, 0.06), transparent 58%),
+      radial-gradient(1200px 600px at 50% 115%, rgba(76, 194, 161, 0.04), transparent 70%),
+      linear-gradient(180deg, #10151a 0%, #0e1114 40%, #0b0e12 100%);
     background-attachment: fixed;
+    min-height: 100vh;
   }
 
   h1, h2, h3, h4 {
@@ -55,6 +59,25 @@
   :where(a, button, input, select, textarea, [tabindex]):focus-visible {
     outline: 2px solid var(--color-accent);
     outline-offset: 2px;
+    box-shadow: 0 0 0 4px var(--color-accent-dim);
+  }
+
+  /* Subtle lift on hover for elevated interactivity. */
+  :where(button:not(:disabled)):hover,
+  :where(a:not([href]):not(:disabled)):hover {
+    opacity: 0.9;
+  }
+
+  /* Reduced-motion: disable all non-essential animations */
+  @media (prefers-reduced-motion: reduce) {
+    .deskbot-eyes .lid {
+      animation: none !important;
+      transition: none !important;
+    }
+    *:where(:hover):not(:focus-visible) {
+      opacity: 1 !important;
+      transition: none !important;
+    }
   }
 
   ::selection {
@@ -66,7 +89,7 @@
 /* Thin themed scrollbars everywhere (not just the code inspector). */
 * {
   scrollbar-width: thin;
-  scrollbar-color: #2b333c transparent;
+  scrollbar-color: #262c36 transparent;
 }
 *::-webkit-scrollbar {
   width: 8px;
@@ -76,11 +99,15 @@
   background: transparent;
 }
 *::-webkit-scrollbar-thumb {
-  background: #2b333c;
+  background: #262c36;
   border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
 }
 *::-webkit-scrollbar-thumb:hover {
-  background: #3d4754;
+  background: #343c47;
+  border: 2px solid transparent;
+  background-clip: padding-box;
 }
 
 /* Blinking Deskbot eyes (header logo + panel mark share this motion). */
@@ -94,6 +121,25 @@
 @keyframes deskbot-blink {
   0%, 90%, 100% { transform: scaleY(0); }
   93%, 97% { transform: scaleY(1); }
+}
+
+/* Subtle card elevation classes (data-bg variant for dynamic coloring). */
+.card-elevated {
+  background: var(--color-card);
+  border: 1px solid var(--color-border-subtle);
+  backdrop-filter: blur(12px);
+}
+.card-elevated:hover {
+  background: var(--color-card-hover);
+  border-color: var(--color-border-strong);
+}
+
+/* Soft shadow utilities for interactive zones (kept lightweight). */
+.shadow-surface {
+  box-shadow: 0 1px 3px rgba(0,0,0,0.30), 0 0 1px rgba(0,0,0,0.20);
+}
+.shadow-surface:hover {
+  box-shadow: 0 4px 12px rgba(0,0,0,0.35), 0 0 1px rgba(0,0,0,0.22);
 }
 @media (prefers-reduced-motion: reduce) {
   .deskbot-eyes .lid {
@@ -116,12 +162,16 @@
 }
 
 .code-scroll::-webkit-scrollbar-thumb {
-  background: #2b333c;
+  background: #262c36;
   border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
 }
 
 .code-scroll::-webkit-scrollbar-thumb:hover {
-  background: #3d4754;
+  background: #343c47;
+  border: 2px solid transparent;
+  background-clip: padding-box;
 }
 
 /* Subtle OLED scanline effect when pixel-grid mode is enabled */

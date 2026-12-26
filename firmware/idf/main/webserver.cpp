@@ -43,6 +43,7 @@ static std::string htmlEsc(const std::string &s) {
     else if (c == '<') o += "&lt;";
     else if (c == '>') o += "&gt;";
     else if (c == '"') o += "&quot;";
+    else if (c == '\'') o += "&#39;";
     else o.push_back(c);
   }
   return o;
@@ -2886,12 +2887,17 @@ static bool read_nvs_str(const char *key, std::string &out) {
   if (nvs_open("deskbot", NVS_READONLY, &h) != ESP_OK) return false;
   size_t n = 0;
   bool ok = false;
-  if (nvs_get_str(h, key, nullptr, &n) == ESP_OK && n > 1 && n <= 4096) {
+  if (nvs_get_str(h, key, nullptr, &n) == ESP_OK && n > 0 && n <= 4096) {
     std::string tmp(n, '\0');
     size_t got = n;
     if (nvs_get_str(h, key, &tmp[0], &got) == ESP_OK) {
       tmp.resize(strlen(tmp.c_str()));
-      if (!tmp.empty()) { out.swap(tmp); ok = true; }
+      /* An explicitly empty value (n == 1, just NUL) is valid: it means an
+         open panel / no password. Rejecting it here used to make loadWebPin()
+         fall through to nvs_str_present() (which uses n > 0) and fail-closed,
+         silently locking the panel. */
+      out.swap(tmp);
+      ok = true;
     }
   }
   nvs_close(h);

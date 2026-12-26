@@ -799,3 +799,10 @@ class Anim {
     for (int k = 0; k < 3; k++) if (t > 2400 + k * 350 && t < 3600) { int r = 1 + k; g_.disc(98 + k * 8, 14 - k * 4, r); }
   }
 };
+
+/* While the fixed alarm rings, its looping animation has priority: wake-word,
+   listening or thinking events must not hide it. Call once per UI frame before tick(). */
+template <class G>
+inline void keepAlarmAnim(Anim<G> &anim, bool alarmRinging) {
+  if (alarmRinging && anim.id() != AN_ALARM) anim.trigger(EV_TIMER, 1);
+}

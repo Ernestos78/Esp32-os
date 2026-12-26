@@ -97,7 +97,41 @@ static int64_t timerRingUntil = 0;
 static SemaphoreHandle_t alarmMux = nullptr;   // serializes alarm state + NVS writes
 static std::atomic<bool> alarmEnabled{false}, alarmDaily{true};
 static std::atomic<int> alarmHour{0}, alarmMinute{0}, alarmLastDay{0};
-static std::atomic<int64_t> alarmRingUntil{0};
+/* Ring deadline is a 64-bit uptime timestamp shared by several tasks. The
+   32-bit core has no lock-free 64-bit atomics, so it is a plain int64_t
+   guarded by a spinlock (same pattern as bootListenUntil). 0 = not ringing. */
+static portMUX_TYPE alarmRingMux = portMUX_INITIALIZER_UNLOCKED;
+static int64_t alarmRingUntil = 0;
+static inline bool alarmRingActive(int64_t now) {
+  taskENTER_CRITICAL(&alarmRingMux);
+  int64_t until = alarmRingUntil;
+  taskEXIT_CRITICAL(&alarmRingMux);
+  return until > now;
+}
+static inline void alarmRingStart(int64_t until) {
+  taskENTER_CRITICAL(&alarmRingMux);
+  alarmRingUntil = until;
+  taskEXIT_CRITICAL(&alarmRingMux);
+}
+static inline void alarmRingStop(void) {
+  taskENTER_CRITICAL(&alarmRingMux);
+  alarmRingUntil = 0;
+  taskEXIT_CRITICAL(&alarmRingMux);
+}
+/* Returns true when the deadline just expired (and clears it). */
+static inline bool alarmRingPoll(int64_t now, int64_t *untilOut) {
+  bool expired = false;
+  taskENTER_CRITICAL(&alarmRingMux);
+  int64_t until = alarmRingUntil;
+  if (until != 0 && now >= until) {
+    alarmRingUntil = 0;
+    until = 0;
+    expired = true;
+  }
+  taskEXIT_CRITICAL(&alarmRingMux);
+  if (untilOut) *untilOut = until;
+  return expired;
+}
 static inline void postAnim(AnimEvent e, int a = 0, int b = 0) {
   taskENTER_CRITICAL(&animMux);
   pendA = a;
@@ -471,8 +505,13 @@ static bool alarmHandleCommand(const std::string &heard, std::string &outText, s
   assist_cmd_t ac = assist_parse(heard.c_str());
   int64_t now = nowMs();
   if (ac.kind == ASSIST_NONE) {
-    if (alarmRingUntil.load() > now && assist_ring_stop_phrase(heard.c_str())) {
-      alarmRingUntil.store(0);
+    if (ac.bad_time) {
+      outText = "Ora nu e valida. Spune: pune alarma la 7:30.";
+      outMood = "think";
+      return true;
+    }
+    if (alarmRingActive(now) && assist_ring_stop_phrase(heard.c_str())) {
+      alarmRingStop();
       outText = "Alarma oprita."; outMood = "neutral";
       return true;
     }
@@ -499,7 +538,7 @@ static bool alarmHandleCommand(const std::string &heard, std::string &outText, s
     alarmStoreLocked(a);
     alarmPersistLocked(a);
     alarmUnlock();
-    alarmRingUntil.store(0);
+    alarmRingStop();
     char b[80];
     snprintf(b, sizeof(b), "Alarma la %02d:%02d, %s.", (int)ac.hour, (int)ac.minute,
              ac.daily ? "zilnic" : "o data");
@@ -511,7 +550,7 @@ static bool alarmHandleCommand(const std::string &heard, std::string &outText, s
   if (ac.kind == ASSIST_ALARM_CANCEL) {
     alarmLock();
     fixed_alarm_t a = alarmSnapshot();
-    bool active = a.enabled || (alarmRingUntil.load() > now);
+    bool active = a.enabled || alarmRingActive(now);
     if (!active) {
       /* No fixed alarm: let the existing relative timer branch handle
          "anuleaza alarma" (it also cancels a running countdown). */
@@ -525,14 +564,14 @@ static bool alarmHandleCommand(const std::string &heard, std::string &outText, s
       alarmPersistLocked(a);
     }
     alarmUnlock();
-    alarmRingUntil.store(0);
+    alarmRingStop();
     outText = "Alarma anulata.";
     outMood = "neutral";
     return true;
   }
 
   if (ac.kind == ASSIST_ALARM_QUERY) {
-    if (alarmRingUntil.load() > now) { outText = "Alarma suna acum."; outMood = "neutral"; return true; }
+    if (alarmRingActive(now)) { outText = "Alarma suna acum."; outMood = "neutral"; return true; }
     fixed_alarm_t a = alarmSnapshot();
     if (!a.enabled) { outText = "Nu am alarma pornita."; outMood = "neutral"; return true; }
     char b[80];
@@ -543,11 +582,11 @@ static bool alarmHandleCommand(const std::string &heard, std::string &outText, s
   }
 
   if (ac.kind == ASSIST_ALARM_RING_STOP) {
-    if (alarmRingUntil.load() <= now) {
+    if (!alarmRingActive(now)) {
       /* No fixed alarm ringing: keep the old relative-timer stop path. */
       return false;
     }
-    alarmRingUntil.store(0);
+    alarmRingStop();
     outText = "Alarma oprita.";
     outMood = "neutral";
     return true;
@@ -1228,17 +1267,11 @@ extern "C" void app_main(void) {
       nvs_get_i32(nh, "alarm_last", &alast);
       nvs_close(nh);
     }
-    fixed_alarm_t alarmCfg{};
-    bool alarmValid = ahr >= 0 && ahr <= 23 && amin >= 0 && amin <= 59 &&
-                      (adaily == 0 || adaily == 1) && alast >= 0;
-    if (aon == 1 && alarmValid) {
-      alarmCfg.enabled = true;
-      alarmCfg.daily = adaily != 0;
-      alarmCfg.hour = (uint8_t)ahr;
-      alarmCfg.minute = (uint8_t)amin;
-      alarmCfg.last_day = alast;
-      ESP_LOGI(TAG, "Alarma reluata: %02d:%02d %s", (int)ahr, (int)amin, alarmCfg.daily ? "zilnic" : "o data");
-    } else if (aon != 0 && !(aon == 1 && alarmValid)) {
+    fixed_alarm_t alarmCfg = fixed_alarm_from_nvs(aon, ahr, amin, adaily, alast);
+    if (alarmCfg.enabled) {
+      ESP_LOGI(TAG, "Alarma reluata: %02d:%02d %s", (int)alarmCfg.hour, (int)alarmCfg.minute,
+               alarmCfg.daily ? "zilnic" : "o data");
+    } else if (aon != 0) {
       ESP_LOGW(TAG, "Alarma din NVS invalida - oprita");
     }
     alarmStoreLocked(alarmCfg);
@@ -1457,8 +1490,8 @@ extern "C" void app_main(void) {
     bool dn = (gpio_get_level(BOOT_GPIO) == 0);
     if (dn && !btnDown) {
       btnDown = true; btnT0 = now;
-      if (alarmRingUntil.load() > now) {          /* BOOT opreste alarma imediat */
-        alarmRingUntil.store(0);
+      if (alarmRingActive(now)) {          /* BOOT opreste alarma imediat */
+        alarmRingStop();
         alarmStopBtn = true;
         btnClicks = 0;
         setSubtitle("Alarma oprita.");
@@ -1718,13 +1751,11 @@ extern "C" void app_main(void) {
         }
         if (anim.sleeping() && ((!paused && pr.moving) || busy)) anim.trigger(EV_WAKE);
         // Fixed alarm: rings for at most 60 s, stopped by BOOT or voice.
-        int64_t alarmUntil = alarmRingUntil.load();
-        if (alarmUntil && now >= alarmUntil) {
-          alarmRingUntil.store(0);
-          alarmUntil = 0;
+        int64_t alarmUntil = 0;
+        if (alarmRingPoll(now, &alarmUntil)) {
           ESP_LOGI(TAG, "Alarma oprita dupa 60 s");
         }
-        bool alarmRingingNow = alarmUntil > now;
+        bool alarmRingingNow = alarmUntil != 0;
         if (alarmRingWasActive && !alarmRingingNow) {
           if (timerRingUntil == 0 && anim.id() == AN_ALARM) anim.stop();
         }
@@ -1740,13 +1771,13 @@ extern "C" void app_main(void) {
               alarmLock();
               snap = alarmSnapshot();
               bool fire = false;
-              if (alarmRingUntil.load() <= now && fixed_alarm_due(snap, lt.tm_hour, lt.tm_min, dayKey)) {
+              if (!alarmRingActive(now) && fixed_alarm_due(snap, lt.tm_hour, lt.tm_min, dayKey)) {
                 fire = true;
                 bool wasDaily = snap.daily;
                 fixed_alarm_mark_fired(snap, dayKey);
                 alarmStoreLocked(snap);
                 alarmPersistLocked(snap);
-                alarmRingUntil.store(now + 60000);
+                alarmRingStart(now + 60000);
                 ESP_LOGW(TAG, "Alarma %02d:%02d (%s)", (int)lt.tm_hour, (int)lt.tm_min,
                          wasDaily ? "zilnica" : "o data");
               }
@@ -1784,7 +1815,7 @@ extern "C" void app_main(void) {
         }
         if (timerRingUntil && (now >= timerRingUntil || (anim.id() == AN_ALARM && busy))) {
           timerRingUntil = 0;
-          if (anim.id() == AN_ALARM && alarmRingUntil.load() <= now) anim.stop();
+          if (anim.id() == AN_ALARM && !alarmRingActive(now)) anim.stop();
         }
         /* animation picked in the panel: looping ones are cut after 5 s */
         static int webAnim = -1;
@@ -1820,6 +1851,8 @@ extern "C" void app_main(void) {
           if (netLostShown && anim.id() == AN_GLITCH) anim.stop();
           netDownSince = 0; netLostShown = false;
         }
+        /* The ringing alarm owns the screen: listening/wake events must not hide it. */
+        keepAlarmAnim(anim, alarmRingingNow);
         anim.tick((uint32_t)now);
       }
       /* any input keeps the panel at full brightness: the robot must feel awake

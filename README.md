@@ -51,6 +51,7 @@ Licență: **GNU GPL v3.0** (`LICENSE`).
 | `/api/chat` | `POST` | Trimite o comandă locală sau întrebare AI (`{"message":"..."}`); răspunde `409` `{"ok":false,"busy":true}` dacă robotul e ocupat (nu suprascrie cererea în curs) |
 | `/api/wake` | `POST` | Declanșează ascultarea microfonului |
 | `/api/show-ip` | `POST` | Afișează IP-ul și `deskbot.local` pe ecranul OLED |
+| `/api/anim` | `POST` | Pornește o animație pe OLED (`{"id":0..21}`) |
 | `/api/cam` | `GET` | Captură JPEG live de la camera OV5640 |
 | `/api/cam-mode` | `POST` | Schimbă modul de putere/răcire cameră (`0` Eco, `1` Doar poză 0°C, `2` Continuu 10MHz) |
 | `/api/telemetry` | `GET` | Instantaneu de sănătate în JSON: DRAM/PSRAM (liber, cel mai mare bloc, minim istoric), watermark-urile stivei pentru fiecare task, FPS, cadre sărite, temperatură SoC, pagini OLED scrise, uptime |

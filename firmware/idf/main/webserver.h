@@ -89,6 +89,7 @@ typedef struct {
   bool (*exec_local)(const char *message, char *out_text, size_t out_cap, char *out_mood, size_t mood_cap);
   void (*get_telemetry)(telemetry_t *out);
   void (*set_brightness)(int percent);   /* 0..100 panel brightness ceiling */
+  void (*play_anim)(int id);   /* AnimId, shown on the OLED */
 } deskbot_web_hooks_t;
 
 bool webserver_start(const deskbot_web_hooks_t *hooks);

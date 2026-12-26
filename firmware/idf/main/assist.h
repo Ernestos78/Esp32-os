@@ -19,6 +19,8 @@ struct assist_cmd_t {
     uint8_t minute;
     bool daily;       /* valid for ASSIST_ALARM_SET */
     bool temp_only;   /* valid for ASSIST_WEATHER */
+    bool bad_time;    /* kind == ASSIST_NONE: an alarm clock had an invalid time
+                         (caller must answer an error, not start a timer) */
 };
 
 struct fixed_alarm_t {
@@ -41,3 +43,8 @@ int32_t alarm_day_key(int year, int month, int day);
 bool fixed_alarm_due(const fixed_alarm_t &alarm, int hour, int minute, int32_t day_key);
 /* Daily alarms stay enabled; one-shot alarms disable themselves. */
 void fixed_alarm_mark_fired(fixed_alarm_t &alarm, int32_t day_key);
+
+/* Rebuild the alarm after a reboot from the persisted NVS values. Missing or
+   out-of-range values (hour 24, minute 60, bad flags) give a disabled alarm. */
+fixed_alarm_t fixed_alarm_from_nvs(int32_t on, int32_t hour, int32_t minute,
+                                   int32_t daily, int32_t last_day);

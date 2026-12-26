@@ -76,6 +76,47 @@ static void test_alarm_parse() {
     CHECK(p("alarma 30 secunde").kind == ASSIST_NONE);
     CHECK(p("povesteste despre alarma").kind == ASSIST_NONE);
     CHECK(p("la cat e vremea").kind == ASSIST_NONE);
+
+    /* Invalid clock values are marked bad_time so the caller answers an error
+       and never falls through to the relative timer. */
+    c = p("pune alarma la 25:00");
+    CHECK(c.kind == ASSIST_NONE && c.bad_time);
+    c = p("pune alarma la 24:00");
+    CHECK(c.kind == ASSIST_NONE && c.bad_time);
+    c = p("pune alarma la 7:60");
+    CHECK(c.kind == ASSIST_NONE && c.bad_time);
+    c = p("pune alarma la 7:3o");
+    CHECK(c.kind == ASSIST_NONE && c.bad_time);
+    c = p("pune alarma la 7:30:99");
+    CHECK(c.kind == ASSIST_NONE && c.bad_time);
+    c = p("pune alarma la douazeci si cinci");
+    CHECK(c.kind == ASSIST_NONE && c.bad_time);
+    c = p("pune alarma la sapte si saizeci");
+    CHECK(c.kind == ASSIST_NONE && c.bad_time);
+    c = p("pune alarma la 0 fara un sfert");
+    CHECK(c.kind == ASSIST_NONE && c.bad_time);
+    c = p("pune alarma la 5 minute");
+    CHECK(c.kind == ASSIST_NONE && !c.bad_time);
+    c = p("pune alarma la 5 de minute");
+    CHECK(c.kind == ASSIST_NONE && !c.bad_time);
+    c = p("alarma 30 secunde");
+    CHECK(c.kind == ASSIST_NONE && !c.bad_time);
+    c = p("cum se pune alarma la 25:00");
+    CHECK(c.kind == ASSIST_NONE && !c.bad_time);
+    c = p("nu pune alarma la 25:00");
+    CHECK(c.kind == ASSIST_NONE && !c.bad_time);
+
+    /* Bound values and "fara un sfert" (not a negation here) are valid. */
+    c = p("pune alarma la 0:00");
+    CHECK(c.kind == ASSIST_ALARM_SET && c.hour == 0 && c.minute == 0 && !c.bad_time);
+    c = p("pune alarma la 23:59");
+    CHECK(c.kind == ASSIST_ALARM_SET && c.hour == 23 && c.minute == 59);
+    c = p("pune alarma la 7 fara un sfert");
+    CHECK(c.kind == ASSIST_ALARM_SET && c.hour == 6 && c.minute == 45);
+    c = p("pune alarma la sapte fara sfert");
+    CHECK(c.kind == ASSIST_ALARM_SET && c.hour == 6 && c.minute == 45);
+    CHECK(p("nu pune alarma la 7 fara un sfert").kind == ASSIST_NONE);
+    CHECK(p("pune alarma fara cuvant la 7").kind == ASSIST_NONE);
 }
 
 static void test_alarm_schedule() {
@@ -104,6 +145,41 @@ static void test_alarm_schedule() {
     fixed_alarm_t off{};
     off.enabled = false; off.daily = true; off.hour = 7; off.minute = 30;
     CHECK(!fixed_alarm_due(off, 7, 30, d1));
+}
+
+static void test_alarm_restart() {
+    int32_t d1 = alarm_day_key(2026, 12, 26);
+    int32_t d2 = alarm_day_key(2026, 12, 27);
+
+    /* Valid NVS values restore the alarm. */
+    fixed_alarm_t a = fixed_alarm_from_nvs(1, 7, 30, 1, 0);
+    CHECK(a.enabled && a.daily && a.hour == 7 && a.minute == 30 && a.last_day == 0);
+    CHECK(fixed_alarm_due(a, 7, 30, d1));
+
+    /* Daily alarm fired today, rebooted, must not ring again today. */
+    fixed_alarm_mark_fired(a, d1);
+    fixed_alarm_t reloaded = fixed_alarm_from_nvs(a.enabled ? 1 : 0, a.hour, a.minute, a.daily ? 1 : 0, a.last_day);
+    CHECK(reloaded.enabled && reloaded.daily && reloaded.last_day == d1);
+    CHECK(!fixed_alarm_due(reloaded, 7, 30, d1));
+    CHECK(fixed_alarm_due(reloaded, 7, 30, d2));
+
+    /* One-shot alarm fired, rebooted (alarm_on=0 in NVS), stays off. */
+    fixed_alarm_t b = fixed_alarm_from_nvs(1, 6, 15, 0, 0);
+    CHECK(b.enabled && !b.daily && fixed_alarm_due(b, 6, 15, d1));
+    fixed_alarm_mark_fired(b, d1);
+    CHECK(!b.enabled);
+    reloaded = fixed_alarm_from_nvs(b.enabled ? 1 : 0, b.hour, b.minute, b.daily ? 1 : 0, b.last_day);
+    CHECK(!reloaded.enabled && !fixed_alarm_due(reloaded, 6, 15, d2));
+
+    /* Missing or corrupt values never arm an alarm. */
+    CHECK(!fixed_alarm_from_nvs(0, 7, 30, 1, 0).enabled);
+    CHECK(!fixed_alarm_from_nvs(2, 7, 30, 1, 0).enabled);
+    CHECK(!fixed_alarm_from_nvs(1, -1, 30, 1, 0).enabled);
+    CHECK(!fixed_alarm_from_nvs(1, 24, 30, 1, 0).enabled);
+    CHECK(!fixed_alarm_from_nvs(1, 7, -1, 1, 0).enabled);
+    CHECK(!fixed_alarm_from_nvs(1, 7, 60, 1, 0).enabled);
+    CHECK(!fixed_alarm_from_nvs(1, 7, 30, 2, 0).enabled);
+    CHECK(!fixed_alarm_from_nvs(1, 7, 30, 1, -1).enabled);
 }
 
 static void test_weather_parse() {
@@ -170,6 +246,7 @@ static void test_weather_format() {
 int main() {
     test_alarm_parse();
     test_alarm_schedule();
+    test_alarm_restart();
     test_weather_parse();
     test_weather_format();
     printf(fails ? "test_assist: %d FAILURES\n" : "test_assist: ALL OK\n", fails);

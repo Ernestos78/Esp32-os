@@ -131,6 +131,27 @@ int main() {
     CHECK(!x.active());
   }
 
+  // ---- the ringing alarm keeps its animation while the robot listens -------
+  {
+    FB f5; Anim<FB> x(f5);
+    uint32_t ms = 33000;
+    x.start(AN_ALARM, 1);                        // looping alarm
+    keepAlarmAnim(x, true);
+    CHECK(x.id() == AN_ALARM);
+    x.trigger(EV_WAKEWORD);                      // wake word during the alarm
+    CHECK(x.id() == AN_PING);
+    keepAlarmAnim(x, true);
+    CHECK(x.id() == AN_ALARM);
+    x.start(AN_MIC);                             // listening during the alarm
+    keepAlarmAnim(x, true);
+    CHECK(x.id() == AN_ALARM);
+    x.start(AN_MIC);                             // stopped alarm: leave listening alone
+    keepAlarmAnim(x, false);
+    CHECK(x.id() == AN_MIC);
+    x.tick(ms);
+    ms += 25; x.tick(ms);
+  }
+
   printf("\n-- test_anim: %d checks, %d failures\n", checks, fails);
   return fails ? 1 : 0;
 }

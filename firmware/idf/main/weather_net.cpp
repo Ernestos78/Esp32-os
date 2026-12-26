@@ -88,7 +88,8 @@ static int geocode_city(const std::string &city, float *lat, float *lon) {
                       weather_url_encode(city) + "&count=1&language=ro&format=json";
     std::string body;
     int code = http_get_json(url, body);
-    if (code < 0) return WXERR_OFFLINE;
+    /* A failed request on a live link is an API error, not "no internet". */
+    if (code < 0) return net_connected() ? WXERR_OTHER : WXERR_OFFLINE;
     if (code != 200) return WXERR_OTHER;
 
     cJSON *j = cJSON_Parse(body.c_str());
@@ -115,7 +116,7 @@ static int fetch_weather(float lat, float lon, weather_now_t *out) {
              (double)lat, (double)lon);
     std::string body;
     int code = http_get_json(url, body);
-    if (code < 0) return WXERR_OFFLINE;
+    if (code < 0) return net_connected() ? WXERR_OTHER : WXERR_OFFLINE;
     if (code != 200) return WXERR_OTHER;
 
     cJSON *j = cJSON_Parse(body.c_str());

@@ -8,6 +8,38 @@ static bool starts_with(const char *s, const char *p) {
     return s && p && strncmp(s, p, strlen(p)) == 0;
 }
 
+/* True when `phrase` is the sentence's opening words (whole words, not a
+   prefix of a longer word). */
+static bool starts_with_phrase(const std::string &n, const char *phrase) {
+    size_t l = strlen(phrase);
+    if (n.size() < l || n.compare(0, l, phrase) != 0) return false;
+    return n.size() == l || n[l] == ' ';
+}
+
+/* The vision phrases are ORDERS, not topics. "de ce vezi asa de bine" or "nu
+   stiu ce vezi tu" merely contain "ce vezi" and used to fire a camera capture
+   plus a paid vision request; only an utterance that opens with the order (or
+   with one call-in word in front of it) may do that. */
+static bool vision_order(const std::string &n, const char *phrase) {
+    static const char *lead[] = {"hei", "salut", "buna", "robot", "deskbot", "ok", "si",
+                                 "acum", "spune", "mi", "te", "rog", "hai"};
+    if (starts_with_phrase(n, phrase)) return true;
+    /* up to two call-in words in front ("hei ce vezi", "spune-mi ce vezi").
+       "de ce vezi asa de bine" stops at "de", which is not a call-in word. */
+    size_t pos = 0;
+    for (int skipped = 0; skipped < 2; skipped++) {
+        size_t sp = n.find(' ', pos);
+        if (sp == std::string::npos) return false;
+        std::string w = n.substr(pos, sp - pos);
+        bool filler = false;
+        for (const char *f : lead) if (w == f) { filler = true; break; }
+        if (!filler) return false;
+        pos = sp + 1;
+        if (starts_with_phrase(n.substr(pos), phrase)) return true;
+    }
+    return false;
+}
+
 /* The erase verb must act on the network itself ("sterge datele wifi"), not just
    share a sentence with it ("sterg praful de langa routerul wifi"). */
 static bool erase_wifi_order(const std::string &folded) {
@@ -46,19 +78,19 @@ local_intent_t intent_classify(const char *msg, local_intent_reply_t *out) {
     const char *lower = folded.c_str();
 
     /* ---- vision (needs the camera) ---- */
-    if (strstr(lower, "ce vezi")) {
+    if (vision_order(folded, "ce vezi")) {
         out->text = "Ma uit..."; out->mood = 3; out->vision_mode = 0;
         return INTENT_VISION_SEE;
     }
-    if (strstr(lower, "citeste asta")) {
+    if (vision_order(folded, "citeste asta")) {
         out->text = "Citesc..."; out->mood = 3; out->vision_mode = 1;
         return INTENT_VISION_READ;
     }
-    if (strstr(lower, "numara persoane")) {
+    if (vision_order(folded, "numara persoane")) {
         out->text = "Numar..."; out->mood = 3; out->vision_mode = 3;
         return INTENT_VISION_COUNT;
     }
-    if (strstr(lower, "verifica piesa")) {
+    if (vision_order(folded, "verifica piesa")) {
         out->text = "Verific..."; out->mood = 3; out->vision_mode = 2;
         return INTENT_VISION_DEFECT;
     }

@@ -296,6 +296,17 @@ void thermal_cam_mark_standby(void) {
     xSemaphoreGive(s_mux);
 }
 
+int thermal_cam_retry_after_s(const char *why) {
+    if (!why) return 0;
+    if (strcmp(why, "duty_budget") == 0) return 6;          /* one slot of the 60 s window */
+    if (strcmp(why, "post_throttle_cooldown") == 0) return 30;
+    if (strcmp(why, "continuous_cooldown") == 0) return 30;
+    if (strcmp(why, "continuous_max") == 0) return 30;
+    if (strcmp(why, "soc_limit") == 0) return 60;
+    if (strcmp(why, "soc_critical") == 0) return 120;
+    return 0;                                                /* ok / thermal_uninit / unknown */
+}
+
 uint32_t thermal_cam_active_ms_recent(void) {
     if (!s_mux) return 0;
     xSemaphoreTake(s_mux, portMAX_DELAY);

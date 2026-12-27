@@ -2033,27 +2033,64 @@ c.fillStyle="rgba(200,235,245,.75)";c.font="600 20px ui-monospace,monospace";
 c.fillText("DEMO SENSOR · 800x600",26,h-26);
 return cv;
 }
-function capture(){
+/* The camera has a thermal duty budget of 12 s per 60 s (thermal.cpp); one
+   capture costs ~0.8 s of it (wake-up + frame + decode), so a live loop may ask
+   for at most ~15 frames a minute. Polling faster used to spend the budget in
+   ~15 s and then throw an error toast on every attempt. Eco/photo modes: 4.5 s
+   apart. Continuous mode (cam_mode 2) is accounted separately (5-minute cap). */
+const LIVE_CAM_ECO_MS=4500,LIVE_CAM_CONT_MS=1200;
+let camCoolUntil=0,camObjUrl="",camCoolTold=false;
+function liveCamInterval(){
+const m=(S.st&&typeof S.st.cam_mode==="number")?S.st.cam_mode:0;
+return m===2?LIVE_CAM_CONT_MS:LIVE_CAM_ECO_MS;}
+async function capture(){
 $("camPh").style.display="none";
 if(S.demo||!S.live||!S.online){
 if(S.demo){const cv=demoFrame();cv.style.display="block";$("camImg").style.display="none";applyCamFx();
 $("camTime").textContent=new Date().toLocaleTimeString("ro-RO");$("camStamp").textContent="cadru simulat";}
 else{$("camStamp").textContent="robot offline — fără cadru";toast("Camera","Robotul nu răspunde.","warn");}
 return;}
+const now=Date.now();
+if(now<camCoolUntil){$("camStamp").textContent="camera se răcește ("+Math.ceil((camCoolUntil-now)/1000)+"s)";return;}
 const im=$("camImg");
 $("camStamp").textContent="se capturează…";
+try{
+const r=await apiOnce("/api/cam?t="+now,null,8000);   /* apiOnce() adds S.base — never double it */
+if(r.status===429||r.status===503){
+/* The robot refused on purpose (thermal guard): honour Retry-After and stay
+   quiet — one toast per cooldown at most, never one per attempt. */
+const wait=Math.min(300,Math.max(3,parseInt(r.headers.get("Retry-After")||"6",10)||6));
+camCoolUntil=Date.now()+wait*1000;
+$("camStamp").textContent="camera se răcește ("+wait+"s)";
+if(!camCoolTold){camCoolTold=true;toast("Camera","Buget termic atins — revin automat în "+wait+" s.","warn");setTimeout(()=>{camCoolTold=false;},wait*1000);}
+return;
+}
+if(!r.ok)throw new Error("HTTP "+r.status);
+const b=await r.blob();
+if(!/^image\//.test(b.type||""))throw new Error("răspuns ne-JPEG");
+const old=camObjUrl;camObjUrl=URL.createObjectURL(b);
 im.onload=()=>{im.style.display="block";$("camDemo").style.display="none";
-$("camTime").textContent=new Date().toLocaleTimeString("ro-RO");$("camStamp").textContent="SVGA · JPEG";};
-im.onerror=()=>{im.style.display="none";$("camPh").style.display="grid";
-$("camStamp").textContent="captură eșuată";toast("Cameră","Nu am primit cadru JPEG.","err");};
-im.src=(S.base||"")+"/api/cam?t="+Date.now();
+$("camTime").textContent=new Date().toLocaleTimeString("ro-RO");$("camStamp").textContent="SVGA · JPEG";
+if(old)URL.revokeObjectURL(old);};
+im.onerror=()=>{if(old)URL.revokeObjectURL(old);};
+im.src=camObjUrl;
+}catch(e){
+im.style.display="none";$("camPh").style.display="grid";
+$("camStamp").textContent="captură eșuată";toast("Cameră","Nu am primit cadru JPEG.","err");
+}
+}
+function liveCamTick(){
+if(!liveCam)return;
+const wait=Math.max(600,liveCamInterval(),camCoolUntil-Date.now());
+liveTimer=setTimeout(liveCamTick,wait);
+if(!document.hidden)capture();
 }
 function toggleLive(){
 liveCam=!liveCam;$("liveBtn").classList.toggle("on",liveCam);
 $("camRec").style.display=liveCam?"flex":"none";
-clearInterval(liveTimer);
-if(liveCam){capture();liveTimer=setInterval(()=>{if(!document.hidden)capture();},1100);
-toast("Live","Buclă de captură la ~1.1 s.","warn");}
+clearTimeout(liveTimer);clearInterval(liveTimer);
+if(liveCam){capture();liveTimer=setTimeout(liveCamTick,liveCamInterval());
+toast("Live","O captură la ~4.5 s (mod Eco), cât permite bugetul termic al camerei.","warn");}
 }
 
 /* creier */
@@ -2917,6 +2954,27 @@ static esp_err_t onCam(httpd_req_t *r) {
     httpd_resp_set_type(r, "application/json");
     httpd_resp_sendstr(r, "{\"error\":\"camera unavailable\"}");
     return ESP_OK;
+  }
+  {
+    /* Thermal refusal is a deliberate "come back later", not a failure: tell the
+       panel how long to wait instead of letting it retry (and toast) every
+       second. The limits themselves are untouched. */
+    const char *why = nullptr;
+    if (!thermal_cam_allowed(&why)) {
+      int waitS = thermal_cam_retry_after_s(why);
+      if (waitS <= 0) waitS = 6;
+      char hdr[12];
+      snprintf(hdr, sizeof(hdr), "%d", waitS);
+      char body[128];
+      snprintf(body, sizeof(body),
+               "{\"error\":\"camera cooling\",\"reason\":\"%s\",\"retry_after\":%d}",
+               why ? why : "thermal", waitS);
+      httpd_resp_set_status(r, "429 Too Many Requests");
+      httpd_resp_set_hdr(r, "Retry-After", hdr);
+      httpd_resp_set_type(r, "application/json");
+      httpd_resp_sendstr(r, body);
+      return ESP_OK;
+    }
   }
   uint8_t *jpg = nullptr;
   size_t len = 0;

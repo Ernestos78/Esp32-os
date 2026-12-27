@@ -41,6 +41,14 @@ static void test_durations() {
   CHECK(secs("porneste timerul") == 0);       // nothing numeric: not a duration
   CHECK(secs("pune timer 25 ore") == -1);     // over the 24 h cap
   CHECK(secs("ce faci") == 0);
+  // reported bug: a bare number AFTER a unit is the next smaller unit
+  CHECK(secs("pune 1 ora 30") == 5400);             // was 3600
+  CHECK(secs("pune 2 ore 15") == 8100);             // was 7200
+  CHECK(secs("pune un minut 30") == 90);            // was 60
+  CHECK(secs("pune 5 minute 30") == 330);           // was 300
+  CHECK(secs("pune 1 ora 30 de minute") == 5400);   // explicit unit still wins
+  CHECK(secs("pune 90 de secunde") == 90);          // no trailing number: untouched
+  CHECK(secs("pune 24 de ore") == 86400);
   CHECK(secs("pune timer de o jumatate de ora") == 1800);   // was 31 min
   CHECK(secs("pune timer trei sferturi de ora") == 2700);   // was 18 min
   CHECK(secs("o ora si trei sferturi") == 6300);
@@ -148,6 +156,19 @@ static void test_intents() {
   CHECK(intent_classify("citeste asta", &r) == INTENT_VISION_READ && r.vision_mode == 1);
   CHECK(intent_classify("verifica piesa", &r) == INTENT_VISION_DEFECT && r.vision_mode == 2);
   CHECK(intent_classify("numara persoane", &r) == INTENT_VISION_COUNT && r.vision_mode == 3);
+  // the vision phrases are orders, not topics: they must open the sentence
+  CHECK(intent_classify("ce vezi acum", &r) == INTENT_VISION_SEE);
+  CHECK(intent_classify("Ce vezi?", &r) == INTENT_VISION_SEE);
+  CHECK(intent_classify("hei, ce vezi?", &r) == INTENT_VISION_SEE);
+  CHECK(intent_classify("de ce vezi asa de bine", &r) == INTENT_NONE);      // was VISION_SEE
+  CHECK(intent_classify("nu stiu ce vezi tu", &r) == INTENT_NONE);          // was VISION_SEE
+  CHECK(intent_classify("de ce citeste asta mereu", &r) == INTENT_NONE);    // same shape
+  CHECK(intent_classify("poti sa citesti asta", &r) == INTENT_NONE);        // question, not order
+  CHECK(intent_classify("spune-mi ce vezi", &r) == INTENT_VISION_SEE);      // two call-in words
+  CHECK(intent_classify("ce vezi tu?", &r) == INTENT_VISION_SEE);
+  CHECK(intent_classify("citește asta", &r) == INTENT_VISION_READ);
+  CHECK(intent_classify("numără persoane", &r) == INTENT_VISION_COUNT);
+  CHECK(intent_classify("verifică piesa", &r) == INTENT_VISION_DEFECT);
   // normal chat is not hijacked
   CHECK(intent_classify("spune-mi o gluma", &r) == INTENT_NONE);
   CHECK(intent_classify("", &r) == INTENT_NONE);

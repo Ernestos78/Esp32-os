@@ -35,7 +35,13 @@ static void test_alarm_parse() {
     c = p("pune alarma la 7:30 doar o data");
     CHECK(c.kind == ASSIST_ALARM_SET && !c.daily);
     c = p("pune alarma la 7:30 maine");
-    CHECK(c.kind == ASSIST_ALARM_SET && !c.daily);
+    CHECK(c.kind == ASSIST_ALARM_SET && !c.daily && c.tomorrow);
+    c = p("pune alarma mâine la 7");
+    CHECK(c.kind == ASSIST_ALARM_SET && !c.daily && c.tomorrow && c.hour == 7);
+    c = p("pune alarma la 7 o data");
+    CHECK(c.kind == ASSIST_ALARM_SET && !c.daily && !c.tomorrow);   // may ring today
+    c = p("pune alarma la 7 zilnic");
+    CHECK(c.kind == ASSIST_ALARM_SET && c.daily && !c.tomorrow);
     c = p("pune alarma la douazeci si trei si cincizeci");
     CHECK(c.kind == ASSIST_ALARM_SET && c.hour == 23 && c.minute == 50);
 
@@ -147,39 +153,105 @@ static void test_alarm_schedule() {
     CHECK(!fixed_alarm_due(off, 7, 30, d1));
 }
 
+static void test_alarm_day() {
+    int32_t today = alarm_day_key(2026, 12, 27);
+    int32_t tomorrow = alarm_day_key(2026, 12, 28);
+
+    /* Reported bug: "alarma maine la 7" said at 06:59 must NOT ring at 07:00
+       the same morning; it rings once, tomorrow at 07:00. */
+    int32_t d = fixed_alarm_pick_date(7, 0, 6, 59, today, tomorrow, /*force_tomorrow=*/true);
+    CHECK(d == tomorrow);
+    fixed_alarm_t a{};
+    a.enabled = true; a.daily = false; a.hour = 7; a.minute = 0; a.date_key = d;
+    CHECK(!fixed_alarm_due(a, 7, 0, today));       // silent this morning
+    CHECK(fixed_alarm_due(a, 7, 0, tomorrow));     // rings tomorrow
+    fixed_alarm_mark_fired(a, tomorrow);
+    CHECK(!a.enabled && !fixed_alarm_due(a, 7, 0, alarm_day_key(2026, 12, 29)));
+
+    /* "o data la 7" said at 06:59 still means "the next 7 o'clock" = today. */
+    CHECK(fixed_alarm_pick_date(7, 0, 6, 59, today, tomorrow, false) == today);
+    /* ... but said at/after 07:00 it moves to tomorrow. */
+    CHECK(fixed_alarm_pick_date(7, 0, 7, 0, today, tomorrow, false) == tomorrow);
+    CHECK(fixed_alarm_pick_date(7, 0, 7, 1, today, tomorrow, false) == tomorrow);
+    CHECK(fixed_alarm_pick_date(6, 30, 6, 29, today, tomorrow, false) == today);
+    /* Tomorrow is a calendar date: adding 86 400 s on the night the clocks go
+       back (25 Oct 2026, EET) lands on the SAME date, which is how "maine" ended
+       up targeting today. */
+    {
+        int y = 0, m = 0, d = 0;
+        alarm_next_date(2026, 10, 25, &y, &m, &d);
+        CHECK(y == 2026 && m == 10 && d == 26);          // the DST-change case
+        alarm_next_date(2026, 10, 24, &y, &m, &d);
+        CHECK(y == 2026 && m == 10 && d == 25);
+        alarm_next_date(2026, 12, 31, &y, &m, &d);
+        CHECK(y == 2027 && m == 1 && d == 1);            // year rollover
+        alarm_next_date(2028, 2, 28, &y, &m, &d);
+        CHECK(y == 2028 && m == 2 && d == 29);           // leap year
+        alarm_next_date(2026, 2, 28, &y, &m, &d);
+        CHECK(y == 2026 && m == 3 && d == 1);            // non-leap
+        alarm_next_date(2000, 2, 28, &y, &m, &d);
+        CHECK(y == 2000 && m == 2 && d == 29);           // 400-year rule
+        alarm_next_date(2026, 4, 30, &y, &m, &d);
+        CHECK(y == 2026 && m == 5 && d == 1);
+        alarm_next_date(2026, 1, 31, &y, &m, &d);
+        CHECK(y == 2026 && m == 2 && d == 1);
+    }
+
+    /* a daily alarm ignores the day field entirely */
+    fixed_alarm_t daily{};
+    daily.enabled = true; daily.daily = true; daily.hour = 7; daily.minute = 0;
+    CHECK(fixed_alarm_due(daily, 7, 0, today));
+    /* an alarm armed by an older firmware has no day (0) and keeps working */
+    fixed_alarm_t legacy{};
+    legacy.enabled = true; legacy.daily = false; legacy.hour = 7; legacy.minute = 0;
+    CHECK(fixed_alarm_due(legacy, 7, 0, today));
+}
+
 static void test_alarm_restart() {
     int32_t d1 = alarm_day_key(2026, 12, 26);
     int32_t d2 = alarm_day_key(2026, 12, 27);
 
     /* Valid NVS values restore the alarm. */
-    fixed_alarm_t a = fixed_alarm_from_nvs(1, 7, 30, 1, 0);
+    fixed_alarm_t a = fixed_alarm_from_nvs(1, 7, 30, 1, 0, 0);
     CHECK(a.enabled && a.daily && a.hour == 7 && a.minute == 30 && a.last_day == 0);
     CHECK(fixed_alarm_due(a, 7, 30, d1));
 
     /* Daily alarm fired today, rebooted, must not ring again today. */
     fixed_alarm_mark_fired(a, d1);
-    fixed_alarm_t reloaded = fixed_alarm_from_nvs(a.enabled ? 1 : 0, a.hour, a.minute, a.daily ? 1 : 0, a.last_day);
+    fixed_alarm_t reloaded = fixed_alarm_from_nvs(a.enabled ? 1 : 0, a.hour, a.minute, a.daily ? 1 : 0, a.last_day, a.date_key);
     CHECK(reloaded.enabled && reloaded.daily && reloaded.last_day == d1);
     CHECK(!fixed_alarm_due(reloaded, 7, 30, d1));
     CHECK(fixed_alarm_due(reloaded, 7, 30, d2));
 
     /* One-shot alarm fired, rebooted (alarm_on=0 in NVS), stays off. */
-    fixed_alarm_t b = fixed_alarm_from_nvs(1, 6, 15, 0, 0);
+    fixed_alarm_t b = fixed_alarm_from_nvs(1, 6, 15, 0, 0, 0);
     CHECK(b.enabled && !b.daily && fixed_alarm_due(b, 6, 15, d1));
     fixed_alarm_mark_fired(b, d1);
     CHECK(!b.enabled);
-    reloaded = fixed_alarm_from_nvs(b.enabled ? 1 : 0, b.hour, b.minute, b.daily ? 1 : 0, b.last_day);
+    reloaded = fixed_alarm_from_nvs(b.enabled ? 1 : 0, b.hour, b.minute, b.daily ? 1 : 0, b.last_day, b.date_key);
     CHECK(!reloaded.enabled && !fixed_alarm_due(reloaded, 6, 15, d2));
 
+    /* A one-shot alarm's day survives the reboot; a corrupt day is dropped
+       (alarm then behaves like the old "next time" one) instead of arming on a
+       random date. */
+    fixed_alarm_t dated = fixed_alarm_from_nvs(1, 7, 0, 0, 0, alarm_day_key(2026, 12, 28));
+    CHECK(dated.enabled && !dated.daily && dated.date_key == alarm_day_key(2026, 12, 28));
+    CHECK(!fixed_alarm_due(dated, 7, 0, alarm_day_key(2026, 12, 27)));
+    CHECK(fixed_alarm_due(dated, 7, 0, alarm_day_key(2026, 12, 28)));
+    fixed_alarm_t badDate = fixed_alarm_from_nvs(1, 7, 0, 0, 0, 12345);
+    CHECK(badDate.enabled && badDate.date_key == 0);
+    fixed_alarm_t dailyDate = fixed_alarm_from_nvs(1, 7, 0, 1, 0, alarm_day_key(2026, 12, 28));
+    CHECK(dailyDate.daily && dailyDate.date_key == 0);   // daily has no single day
+
     /* Missing or corrupt values never arm an alarm. */
-    CHECK(!fixed_alarm_from_nvs(0, 7, 30, 1, 0).enabled);
-    CHECK(!fixed_alarm_from_nvs(2, 7, 30, 1, 0).enabled);
-    CHECK(!fixed_alarm_from_nvs(1, -1, 30, 1, 0).enabled);
-    CHECK(!fixed_alarm_from_nvs(1, 24, 30, 1, 0).enabled);
-    CHECK(!fixed_alarm_from_nvs(1, 7, -1, 1, 0).enabled);
-    CHECK(!fixed_alarm_from_nvs(1, 7, 60, 1, 0).enabled);
-    CHECK(!fixed_alarm_from_nvs(1, 7, 30, 2, 0).enabled);
-    CHECK(!fixed_alarm_from_nvs(1, 7, 30, 1, -1).enabled);
+    CHECK(!fixed_alarm_from_nvs(0, 7, 30, 1, 0, 0).enabled);
+    CHECK(!fixed_alarm_from_nvs(2, 7, 30, 1, 0, 0).enabled);
+    CHECK(!fixed_alarm_from_nvs(1, -1, 30, 1, 0, 0).enabled);
+    CHECK(!fixed_alarm_from_nvs(1, 24, 30, 1, 0, 0).enabled);
+    CHECK(!fixed_alarm_from_nvs(1, 7, -1, 1, 0, 0).enabled);
+    CHECK(!fixed_alarm_from_nvs(1, 7, 60, 1, 0, 0).enabled);
+    CHECK(!fixed_alarm_from_nvs(1, 7, 30, 2, 0, 0).enabled);
+    CHECK(!fixed_alarm_from_nvs(1, 7, 30, 1, -1, 0).enabled);
 }
 
 static void test_weather_parse() {
@@ -246,6 +318,7 @@ static void test_weather_format() {
 int main() {
     test_alarm_parse();
     test_alarm_schedule();
+    test_alarm_day();
     test_alarm_restart();
     test_weather_parse();
     test_weather_format();

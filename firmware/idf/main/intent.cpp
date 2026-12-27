@@ -40,6 +40,34 @@ static bool vision_order(const std::string &n, const char *phrase) {
     return false;
 }
 
+/* Token index where `phrase` starts, or -1. Whole words only. */
+static int phrase_index(const std::string &n, const char *phrase) {
+    size_t pos = 0;
+    int idx = 0;
+    for (;;) {
+        while (pos < n.size() && n[pos] == ' ') pos++;
+        if (pos >= n.size()) return -1;
+        if (starts_with_phrase(n.substr(pos), phrase)) return idx;
+        size_t sp = n.find(' ', pos);
+        if (sp == std::string::npos) return -1;
+        pos = sp;
+        idx++;
+    }
+}
+
+/* A sentence about an action is not an order to perform it: "daca sterg wifi
+   pierd parola" (a question about losing the password), "as vrea sa sterg wifi
+   maine" (a wish), "nu fa o pauza" (a refusal), "ce inseamna mod noapte" (a
+   question about the feature). Every intent that changes state goes through
+   this; cosmestics like blinking do not need it. */
+static bool conditional_or_question(const std::string &n) {
+    static const char *words[] = {"nu", "fara", "daca", "cum", "cand", "poti", "as",
+                                  "poate", "trebuie", "ce", "de ce", "ce face",
+                                  "ce se intampla", "ce este"};
+    for (const char *w : words) if (has_words(n, w)) return true;
+    return false;
+}
+
 /* The erase verb must act on the network itself ("sterge datele wifi"), not just
    share a sentence with it ("sterg praful de langa routerul wifi"). */
 static bool erase_wifi_order(const std::string &folded) {
@@ -58,11 +86,13 @@ static bool erase_wifi_order(const std::string &folded) {
         return false;
     };
     for (size_t i = 0; i < t.size(); i++) {
+        if (i > 2) break;                 /* "te rog sterge wifi" yes, a buried verb no */
         if (i + 1 < t.size() && (t[i] == "wifi" || t[i] == "fi") && t[i + 1] == "reset") return true;
         if (!in(t[i], verbs, sizeof verbs / sizeof *verbs)) continue;
         size_t j = i + 1;
         while (j < t.size() && in(t[j], fill, sizeof fill / sizeof *fill)) j++;
-        if (j < t.size() && (t[j] == "wifi" || t[j] == "wi" || t[j] == "retea" || t[j] == "reteaua")) return true;
+        if (j < t.size() && (t[j] == "wifi" || t[j] == "wi" || t[j] == "retea" ||
+                             t[j] == "reteaua" || t[j] == "retelei" || t[j] == "retele")) return true;
     }
     return false;
 }
@@ -108,13 +138,18 @@ local_intent_t intent_classify(const char *msg, local_intent_reply_t *out) {
         out->text = "Te privesc."; out->mood = 0;
         return INTENT_ATTENTION;
     }
-    if (strstr(lower, "fa o pauza") || strstr(lower, "odihneste te")) {
-        out->text = "Pauza scurta..."; out->mood = 5; out->param = 30;
-        return INTENT_PAUSE;
-    }
-    if (strstr(lower, "mod noapte")) {
-        out->text = "Noapte buna."; out->mood = 6;
-        return INTENT_NIGHT;
+    if (!conditional_or_question(folded)) {
+        int pi = phrase_index(folded, "fa o pauza");
+        if (pi < 0) pi = phrase_index(folded, "odihneste te");
+        if (pi >= 0 && pi <= 2) {
+            out->text = "Pauza scurta..."; out->mood = 5; out->param = 30;
+            return INTENT_PAUSE;
+        }
+        int ni = phrase_index(folded, "mod noapte");
+        if (ni >= 0 && ni <= 2) {
+            out->text = "Noapte buna."; out->mood = 6;
+            return INTENT_NIGHT;
+        }
     }
     if (has_words(folded, "cine esti") || has_words(folded, "ce esti")) {
         out->text = "Sunt Deskbot. Am ochi mari, dar nu am glas."; out->mood = 0;
@@ -125,7 +160,8 @@ local_intent_t intent_classify(const char *msg, local_intent_reply_t *out) {
        "cum se sterge wifi-ul?", "ce face reset wifi", "pot sa sterg wifi" are
        informational and must reach the AI instead of wiping the credentials. ---- */
     {
-        bool wifiMention = strstr(lower, "wifi") || strstr(lower, "wi fi") || strstr(lower, "retea");
+        bool wifiMention = strstr(lower, "wifi") || strstr(lower, "wi fi") || strstr(lower, "retea") ||
+                           strstr(lower, "retele") || strstr(lower, "retelei");
         /* "uita" alone is also the verb in "uita-te la wifi" (look at the wifi), which
            must never wipe the credentials: it only counts when followed by the object
            that is being forgotten. */
@@ -147,7 +183,8 @@ local_intent_t intent_classify(const char *msg, local_intent_reply_t *out) {
                            strstr(lower, "de ce") || strstr(lower, "explica") || strstr(lower, "ce face") ||
                            strstr(lower, "ce se intampla") || strstr(lower, "ce este") ||
                            starts_with(lower, "ce ") || starts_with(lower, "care ") || starts_with(lower, "cum ");
-        if (wifiMention && eraseVerb && !asksHow && !negated) {
+        bool conditional = conditional_or_question(folded);
+        if (wifiMention && eraseVerb && !asksHow && !negated && !conditional) {
             out->text = "Sterg datele WiFi si repornesc."; out->mood = 7;
             return INTENT_RESET_WIFI;
         }

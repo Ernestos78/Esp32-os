@@ -156,6 +156,24 @@ static void test_intents() {
   CHECK(intent_classify("citeste asta", &r) == INTENT_VISION_READ && r.vision_mode == 1);
   CHECK(intent_classify("verifica piesa", &r) == INTENT_VISION_DEFECT && r.vision_mode == 2);
   CHECK(intent_classify("numara persoane", &r) == INTENT_VISION_COUNT && r.vision_mode == 3);
+  // destructive / state-changing intents are ORDERS, never questions, wishes or
+  // refusals (found in review: "daca sterg wifi pierd parola" wiped the credentials)
+  CHECK(intent_classify("daca sterg wifi pierd parola", &r) == INTENT_NONE);
+  CHECK(intent_classify("daca sterg wifi", &r) == INTENT_NONE);
+  CHECK(intent_classify("as vrea sa sterg wifi maine", &r) == INTENT_NONE);
+  CHECK(intent_classify("se sterg datele wifi daca apas", &r) == INTENT_NONE);
+  CHECK(intent_classify("daca apas reset wifi se sterg datele", &r) == INTENT_NONE);
+  CHECK(intent_classify("sterge datele de wifi", &r) == INTENT_RESET_WIFI);
+  CHECK(intent_classify("te rog sterge wifi", &r) == INTENT_RESET_WIFI);
+  CHECK(intent_classify("sterge setarile retelei", &r) == INTENT_RESET_WIFI);
+  CHECK(intent_classify("fa o pauza", &r) == INTENT_PAUSE);
+  CHECK(intent_classify("fa o pauza de 10 minute", &r) == INTENT_PAUSE);
+  CHECK(intent_classify("nu fa o pauza", &r) == INTENT_NONE);           // was PAUSE
+  CHECK(intent_classify("mod noapte", &r) == INTENT_NIGHT);
+  CHECK(intent_classify("intra in mod noapte", &r) == INTENT_NIGHT);
+  CHECK(intent_classify("ce inseamna mod noapte", &r) == INTENT_NONE);  // was NIGHT
+  CHECK(intent_classify("noapte buna", &r) == INTENT_NONE);            // sleep, not night mode
+
   // the vision phrases are orders, not topics: they must open the sentence
   CHECK(intent_classify("ce vezi acum", &r) == INTENT_VISION_SEE);
   CHECK(intent_classify("Ce vezi?", &r) == INTENT_VISION_SEE);

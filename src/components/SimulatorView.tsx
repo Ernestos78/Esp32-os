@@ -201,15 +201,15 @@ export function SimulatorView({ pinConfig, events, onLogEvent }: SimulatorViewPr
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
       {/* Left main column: OLED bezel + Command Bar + Expressions */}
       <div className="lg:col-span-7 flex flex-col gap-5">
-        <section className="bg-[#15191e] border border-[#262c33] rounded-2xl p-5">
+        <section className="bg-[#111820] border border-[#263441] rounded-2xl p-5">
           <div className="flex flex-wrap items-baseline justify-between gap-2 mb-3">
             <div>
-              <h1 className="text-lg font-semibold text-[#eceff3] tracking-tight">Simulator OLED Deskbot</h1>
-              <p className="text-xs text-[#94a0ad] mt-0.5">
-                Fizică ochi din <span className="font-mono text-[#c5ced8]">index.html</span> · subtitru 21 col. din <span className="font-mono text-[#c5ced8]">textutil.h</span>
+              <h1 className="text-lg font-semibold text-[#f1f5f7] tracking-tight">Simulator OLED Deskbot</h1>
+              <p className="text-xs text-[#9aa8b5] mt-0.5">
+                Fizică ochi din <span className="font-mono text-[#c7d2dc]">index.html</span> · subtitru 21 col. din <span className="font-mono text-[#c7d2dc]">textutil.h</span>
               </p>
             </div>
-            <div className="flex items-center gap-2.5 text-xs text-[#94a0ad] tabular-nums">
+            <div className="flex items-center gap-2.5 text-xs text-[#9aa8b5] tabular-nums">
               <span>{MOOD_LABELS[mood]}</span>
               <span aria-hidden="true">·</span>
               <span>{pinConfig.wake === 0 ? 'Hi ESP' : pinConfig.wake === 1 ? 'Buton BOOT' : 'Mereu ascult'}</span>
@@ -229,12 +229,12 @@ export function SimulatorView({ pinConfig, events, onLogEvent }: SimulatorViewPr
             />
           </div>
 
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#262c33]">
-            <p className={`text-xs sm:text-sm ${errorMsg ? 'text-[#e06c75]' : 'text-[#dce2ea]'}`} aria-live="polite">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#263441]">
+            <p className={`text-xs sm:text-sm ${errorMsg ? 'text-[#f08080]' : 'text-[#d7e0e7]'}`} aria-live="polite">
               {lastReply}
             </p>
             {wrappedCount > 0 && (
-              <span className="text-xs font-mono text-[#94a0ad] tabular-nums whitespace-nowrap shrink-0">
+              <span className="text-xs font-mono text-[#9aa8b5] tabular-nums whitespace-nowrap shrink-0">
                 {wrappedCount} linii OLED
               </span>
             )}
@@ -246,8 +246,8 @@ export function SimulatorView({ pinConfig, events, onLogEvent }: SimulatorViewPr
               onClick={() => setTrackCursor((v) => !v)}
               className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                 trackCursor
-                  ? 'bg-[#122923] border-[#4cc2a1]/50 text-[#4cc2a1]'
-                  : 'bg-[#0e1114] border-[#262c33] text-[#94a0ad] hover:text-[#eceff3]'
+                  ? 'bg-[#12352c] border-[#58d6b0]/50 text-[#58d6b0]'
+                  : 'bg-[#0b1016] border-[#263441] text-[#9aa8b5] hover:text-[#f1f5f7]'
               }`}
             >
               Urmărire cursor: {trackCursor ? 'Pornită' : 'Oprită'}
@@ -257,8 +257,8 @@ export function SimulatorView({ pinConfig, events, onLogEvent }: SimulatorViewPr
               onClick={() => setPixelGrid((v) => !v)}
               className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                 pixelGrid
-                  ? 'bg-[#122923] border-[#4cc2a1]/50 text-[#4cc2a1]'
-                  : 'bg-[#0e1114] border-[#262c33] text-[#94a0ad] hover:text-[#eceff3]'
+                  ? 'bg-[#12352c] border-[#58d6b0]/50 text-[#58d6b0]'
+                  : 'bg-[#0b1016] border-[#263441] text-[#9aa8b5] hover:text-[#f1f5f7]'
               }`}
             >
               Grilă pixeli OLED: {pixelGrid ? 'Da' : 'Nu'}
@@ -266,7 +266,7 @@ export function SimulatorView({ pinConfig, events, onLogEvent }: SimulatorViewPr
             <button
               type="button"
               onClick={handleWakePulse}
-              className="px-3 py-1.5 text-xs font-medium rounded-lg border border-[#262c33] bg-[#0e1114] text-[#eceff3] hover:border-[#4cc2a1] transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              className="px-3 py-1.5 text-xs font-medium rounded-lg border border-[#263441] bg-[#0b1016] text-[#f1f5f7] hover:border-[#58d6b0] transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Mic className="w-3.5 h-3.5" aria-hidden="true" />
               Simulează „Hi ESP”
@@ -275,8 +275,8 @@ export function SimulatorView({ pinConfig, events, onLogEvent }: SimulatorViewPr
         </section>
 
         {/* Expressions */}
-        <section className="bg-[#15191e] border border-[#262c33] rounded-2xl p-5">
-          <h2 className="text-sm font-semibold text-[#eceff3] mb-3">Expresie ochi</h2>
+        <section className="bg-[#111820] border border-[#263441] rounded-2xl p-5">
+          <h2 className="text-sm font-semibold text-[#f1f5f7] mb-3">Expresie ochi</h2>
           <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
             {ALL_MOODS.map((m) => (
               <button
@@ -289,8 +289,8 @@ export function SimulatorView({ pinConfig, events, onLogEvent }: SimulatorViewPr
                 aria-pressed={mood === m}
                 className={`px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                   mood === m
-                    ? 'bg-[#122923] border-[#4cc2a1] text-[#4cc2a1]'
-                    : 'bg-[#0e1114] border-[#262c33] text-[#c5ced8] hover:border-[#3c4652] hover:text-[#eceff3]'
+                    ? 'bg-[#12352c] border-[#58d6b0] text-[#58d6b0]'
+                    : 'bg-[#0b1016] border-[#263441] text-[#c7d2dc] hover:border-[#354654] hover:text-[#f1f5f7]'
                 }`}
               >
                 {MOOD_LABELS[m]}
@@ -300,10 +300,10 @@ export function SimulatorView({ pinConfig, events, onLogEvent }: SimulatorViewPr
         </section>
 
         {/* Talk to bot */}
-        <section className="bg-[#15191e] border border-[#262c33] rounded-2xl p-5">
+        <section className="bg-[#111820] border border-[#263441] rounded-2xl p-5">
           <div className="flex items-baseline justify-between gap-2 mb-3">
-            <h2 className="text-sm font-semibold text-[#eceff3]">Vorbește cu Deskbot</h2>
-            <span className="text-xs text-[#94a0ad]">Comenzi locale sau Gemini server</span>
+            <h2 className="text-sm font-semibold text-[#f1f5f7]">Vorbește cu Deskbot</h2>
+            <span className="text-xs text-[#9aa8b5]">Comenzi locale sau Gemini server</span>
           </div>
           <form
             onSubmit={(e) => {
@@ -321,13 +321,13 @@ export function SimulatorView({ pinConfig, events, onLogEvent }: SimulatorViewPr
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder="ex: cât e ceasul / trezește PC / spune o glumă scurtă"
-              className="flex-1 min-w-0 px-3.5 py-2 text-sm bg-[#0e1114] border border-[#262c33] rounded-lg text-[#eceff3] placeholder:text-[#6f7b89] focus:outline-none focus:border-[#4cc2a1]"
+              className="flex-1 min-w-0 px-3.5 py-2 text-sm bg-[#0b1016] border border-[#263441] rounded-lg text-[#f1f5f7] placeholder:text-[#6f7f8d] focus:outline-none focus:border-[#58d6b0]"
             />
             <div className="flex gap-2 shrink-0">
               <button
                 type="submit"
                 disabled={busy || !input.trim()}
-                className="px-4 py-2 text-sm font-semibold rounded-lg bg-[#4cc2a1] text-[#06201a] hover:bg-[#5ed1b1] disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                className="px-4 py-2 text-sm font-semibold rounded-lg bg-[#58d6b0] text-[#06251d] hover:bg-[#78e5c5] disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
                 <Send className="w-4 h-4" aria-hidden="true" />
                 {busy ? 'Se trimite...' : 'Trimite'}
@@ -336,7 +336,7 @@ export function SimulatorView({ pinConfig, events, onLogEvent }: SimulatorViewPr
                 type="button"
                 disabled={!input.trim()}
                 onClick={handleDisplayOnly}
-                className="px-3.5 py-2 text-sm font-medium rounded-lg border border-[#262c33] bg-[#0e1114] text-[#eceff3] hover:border-[#4cc2a1] disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
+                className="px-3.5 py-2 text-sm font-medium rounded-lg border border-[#263441] bg-[#0b1016] text-[#f1f5f7] hover:border-[#58d6b0] disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
               >
                 Pe OLED
               </button>
@@ -349,7 +349,7 @@ export function SimulatorView({ pinConfig, events, onLogEvent }: SimulatorViewPr
                 key={preset}
                 type="button"
                 onClick={() => void handleSend(preset)}
-                className="px-2.5 py-1 text-xs rounded-md bg-[#1b2026] text-[#94a0ad] hover:text-[#eceff3] hover:bg-[#232a33] transition-colors whitespace-nowrap shrink-0"
+                className="px-2.5 py-1 text-xs rounded-md bg-[#17212b] text-[#9aa8b5] hover:text-[#f1f5f7] hover:bg-[#1d2935] transition-colors whitespace-nowrap shrink-0"
               >
                 {preset}
               </button>
@@ -360,13 +360,13 @@ export function SimulatorView({ pinConfig, events, onLogEvent }: SimulatorViewPr
 
       {/* Right side column: Vision Test + Wake-on-LAN + Event Log */}
       <div className="lg:col-span-5 flex flex-col gap-6">
-        <section className="bg-[#15191e] border border-[#262c33] rounded-2xl p-6">
+        <section className="bg-[#111820] border border-[#263441] rounded-2xl p-6">
           <div className="flex items-baseline justify-between gap-2 mb-3">
-            <h2 className="text-sm font-semibold text-[#eceff3]">Test cameră OV5640 (Vision)</h2>
-            <span className="text-xs text-[#94a0ad]">Gemini Vision</span>
+            <h2 className="text-sm font-semibold text-[#f1f5f7]">Test cameră OV5640 (Vision)</h2>
+            <span className="text-xs text-[#9aa8b5]">Gemini Vision</span>
           </div>
 
-          <div className="relative aspect-[16/10] w-full rounded-xl overflow-hidden bg-[#0e1114] border border-[#262c33]">
+          <div className="relative aspect-[16/10] w-full rounded-xl overflow-hidden bg-[#0b1016] border border-[#263441]">
             <img
               src={previewImg}
               alt="Cadru cameră Deskbot pentru testare vizuală"
@@ -388,7 +388,7 @@ export function SimulatorView({ pinConfig, events, onLogEvent }: SimulatorViewPr
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="px-2.5 py-2 text-xs font-medium rounded-lg border border-[#262c33] bg-[#0e1114] text-[#eceff3] hover:border-[#4cc2a1] transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+              className="px-2.5 py-2 text-xs font-medium rounded-lg border border-[#263441] bg-[#0b1016] text-[#f1f5f7] hover:border-[#58d6b0] transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Upload className="w-3.5 h-3.5" aria-hidden="true" />
               Încarcă
@@ -397,7 +397,7 @@ export function SimulatorView({ pinConfig, events, onLogEvent }: SimulatorViewPr
               type="button"
               disabled={busy}
               onClick={() => void runVisionAnalysis('see')}
-              className="px-2.5 py-2 text-xs font-semibold rounded-lg bg-[#4cc2a1] text-[#06201a] hover:bg-[#5ed1b1] disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+              className="px-2.5 py-2 text-xs font-semibold rounded-lg bg-[#58d6b0] text-[#06251d] hover:bg-[#78e5c5] disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Eye className="w-3.5 h-3.5" aria-hidden="true" />
               Ce vezi?
@@ -406,7 +406,7 @@ export function SimulatorView({ pinConfig, events, onLogEvent }: SimulatorViewPr
               type="button"
               disabled={busy}
               onClick={() => void runVisionAnalysis('read')}
-              className="px-2.5 py-2 text-xs font-medium rounded-lg border border-[#262c33] bg-[#0e1114] text-[#eceff3] hover:border-[#4cc2a1] disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+              className="px-2.5 py-2 text-xs font-medium rounded-lg border border-[#263441] bg-[#0b1016] text-[#f1f5f7] hover:border-[#58d6b0] disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <FileText className="w-3.5 h-3.5" aria-hidden="true" />
               Citește
@@ -414,10 +414,10 @@ export function SimulatorView({ pinConfig, events, onLogEvent }: SimulatorViewPr
           </div>
         </section>
 
-        <section className="bg-[#15191e] border border-[#262c33] rounded-2xl p-6">
+        <section className="bg-[#111820] border border-[#263441] rounded-2xl p-6">
           <div className="flex items-baseline justify-between gap-2 mb-3">
-            <h2 className="text-sm font-semibold text-[#eceff3]">Wake-on-LAN (trezire PC)</h2>
-            <span className="text-xs font-mono text-[#94a0ad]">
+            <h2 className="text-sm font-semibold text-[#f1f5f7]">Wake-on-LAN (trezire PC)</h2>
+            <span className="text-xs font-mono text-[#9aa8b5]">
               {pinConfig.mac ? `MAC: ${pinConfig.mac}` : 'MAC nesetat'}
             </span>
           </div>
@@ -425,44 +425,44 @@ export function SimulatorView({ pinConfig, events, onLogEvent }: SimulatorViewPr
             type="button"
             disabled={busy}
             onClick={() => void handleSend('trezeste pc')}
-            className="w-full px-3 py-2.5 text-xs font-semibold rounded-lg bg-[#4cc2a1] text-[#06201a] hover:bg-[#5ed1b1] disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-1.5"
+            className="w-full px-3 py-2.5 text-xs font-semibold rounded-lg bg-[#58d6b0] text-[#06251d] hover:bg-[#78e5c5] disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-1.5"
           >
             <Power className="w-4 h-4" aria-hidden="true" />
             Trezește PC-ul (pachet WoL)
           </button>
-          <p className="mt-3 text-xs text-[#94a0ad] leading-relaxed">
+          <p className="mt-3 text-xs text-[#9aa8b5] leading-relaxed">
             Singura comandă reală a firmware-ului care acționează un PC este Wake-on-LAN. Comenzile vechi de blocare, sleep, volum sau deschidere aplicații veneau de la serverul <code className="font-mono">phone/</code> eliminat și nu există în firmware-ul pe placă.
           </p>
         </section>
 
-        <section className="bg-[#15191e] border border-[#262c33] rounded-2xl p-5">
+        <section className="bg-[#111820] border border-[#263441] rounded-2xl p-5">
           <div className="flex items-baseline justify-between gap-2 mb-3">
-            <h2 className="text-sm font-semibold text-[#eceff3]">Jurnal evenimente</h2>
-            <span className="text-xs font-mono text-[#94a0ad] tabular-nums">
+            <h2 className="text-sm font-semibold text-[#f1f5f7]">Jurnal evenimente</h2>
+            <span className="text-xs font-mono text-[#9aa8b5] tabular-nums">
               {events.length === 1 ? '1 intrare' : `${events.length} intrări`}
             </span>
           </div>
           {events.length === 0 ? (
-            <p className="text-xs text-[#94a0ad] py-4 text-center">
+            <p className="text-xs text-[#9aa8b5] py-4 text-center">
               Nicio acțiune încă. Trimite o comandă sau testează o expresie.
             </p>
           ) : (
-            <div className="divide-y divide-[#262c33] max-h-60 overflow-y-auto code-scroll pr-1">
+            <div className="divide-y divide-[#263441] max-h-60 overflow-y-auto code-scroll pr-1">
               {events.slice(0, 15).map((ev) => (
                 <div key={ev.id} className="py-2.5 first:pt-0 last:pb-0">
-                  <div className="flex items-center justify-between gap-2 text-xs text-[#94a0ad]">
+                  <div className="flex items-center justify-between gap-2 text-xs text-[#9aa8b5]">
                     <span className="font-mono tabular-nums">
                       {ev.time} · {ev.source}
                     </span>
-                    <span className="text-[#c5ced8]">{MOOD_LABELS[ev.mood]}</span>
+                    <span className="text-[#c7d2dc]">{MOOD_LABELS[ev.mood]}</span>
                   </div>
                   {ev.heard && (
-                    <div className="text-xs text-[#4cc2a1] mt-0.5 flex items-center gap-1">
+                    <div className="text-xs text-[#58d6b0] mt-0.5 flex items-center gap-1">
                       <Sparkles className="w-3 h-3 shrink-0" aria-hidden="true" />
                       <span>{ev.heard}</span>
                     </div>
                   )}
-                  <p className="text-xs text-[#eceff3] mt-0.5 leading-relaxed">{ev.text}</p>
+                  <p className="text-xs text-[#f1f5f7] mt-0.5 leading-relaxed">{ev.text}</p>
                 </div>
               ))}
             </div>

@@ -12,7 +12,7 @@ type Pose = [
 ];
 
 const POSES: Record<DeskbotMood, Pose> = {
-  neutral: [[26, 34, 10, 0, 0, 0, 0, 0], [26, 34, 10, 0, 0, 0, 0, 0], 10, 0.25, 0, 0],
+  neutral: [[26, 34, 12, 0, 0, 0, 0, 0], [26, 34, 12, 0, 0, 0, 0, 0], 12, 0.35, 0, 0],
   happy: [[28, 30, 13, 0, 0, 0.62, -2, 0], [28, 30, 13, 0, 0, 0.62, -2, 0], 24, 1, 0, 0],
   sad: [[24, 32, 10, 0.3, -0.9, 0, 3, 0], [24, 32, 10, 0.3, -0.9, 0, 3, 0], 16, -0.9, 0, 0],
   angry: [[30, 28, 5, 0.34, 1, 0, 1, 0], [30, 28, 5, 0.34, 1, 0, 1, 0], 22, -0.45, 0, 0],
@@ -605,7 +605,7 @@ export function OledEyesCanvas({
 
   return (
     <div
-      className="relative w-full aspect-[2/1] bg-[#000000] rounded-xl border border-[#2a343d] overflow-hidden cursor-crosshair select-none"
+      className="relative w-full aspect-[2/1] bg-[#000000] rounded-xl border border-[#354654] overflow-hidden cursor-crosshair select-none"
       onPointerMove={handlePointerMove}
       onPointerLeave={handlePointerLeave}
       data-testid="oled-bezel"
@@ -621,7 +621,7 @@ export function OledEyesCanvas({
       />
       {pixelGrid && <div className="pointer-events-none absolute inset-0 oled-grid-overlay" aria-hidden="true" />}
       <div
-        className="pointer-events-none absolute top-2.5 right-3 text-[11px] font-mono text-[#94a0ad]/60 tabular-nums"
+        className="pointer-events-none absolute top-2.5 right-3 text-[11px] font-mono text-[#9aa8b5]/60 tabular-nums"
         aria-hidden="true"
       >
         128×64 {isSh1106 ? 'SH1106' : 'SSD1306'}

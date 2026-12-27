@@ -23,6 +23,10 @@ float           thermal_soc_celsius(void);   /* NAN when the sensor has no valid
 const char     *thermal_state_name(thermal_state_t s);
 void            thermal_cam_set_continuous(bool on);
 bool            thermal_cam_allowed(const char **reason);
+/* Suggested wait (seconds) before the next camera request after a refusal —
+   the panel's Retry-After. Pure so the HTTP side and the host tests share one
+   table of numbers. 0 = unknown/undefined reason, caller picks a default. */
+int             thermal_cam_retry_after_s(const char *why);
 bool            thermal_cam_mark_active(void);
 void            thermal_cam_mark_standby(void);
 uint32_t        thermal_cam_active_ms_recent(void);

@@ -194,6 +194,13 @@ else
   echo "SKIP: node not installed"
 fi
 
+step "panel: live camera cadence fits the firmware thermal budget"
+if command -v node >/dev/null 2>&1; then
+  if node test_panel_live_cam.mjs; then :; else FAILED=1; fi
+else
+  echo "SKIP: node not installed"
+fi
+
 printf '\n'
 if [ "$FAILED" -ne 0 ]; then echo "RESULT: FAILURES"; exit 1; fi
 echo "RESULT: all host tests passed"

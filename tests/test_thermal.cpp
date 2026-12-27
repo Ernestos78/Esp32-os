@@ -81,6 +81,14 @@ int main() {
   CHECK(std::fabs(thermal_soc_celsius() - 76.0f) < 0.01f);
   CHECK(!thermal_cam_allowed(&why));          // still blocked (fail safe)
 
+  // Retry-After hints: one shared table for the HTTP handler and the panel
+  CHECK(thermal_cam_retry_after_s("duty_budget") > 0);
+  CHECK(thermal_cam_retry_after_s("duty_budget") <= 10);
+  CHECK(thermal_cam_retry_after_s("post_throttle_cooldown") >= 30);
+  CHECK(thermal_cam_retry_after_s("soc_critical") >= thermal_cam_retry_after_s("soc_limit"));
+  CHECK(thermal_cam_retry_after_s("ok") == 0);
+  CHECK(thermal_cam_retry_after_s(nullptr) == 0);
+
   printf(fails ? "test_thermal: %d FAILURES\n" : "test_thermal: ALL OK\n", fails);
   return fails ? 1 : 0;
 }

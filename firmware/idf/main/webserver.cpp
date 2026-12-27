@@ -2918,6 +2918,27 @@ static esp_err_t onCam(httpd_req_t *r) {
     httpd_resp_sendstr(r, "{\"error\":\"camera unavailable\"}");
     return ESP_OK;
   }
+  {
+    /* Thermal refusal is a deliberate "come back later", not a failure: tell the
+       panel how long to wait instead of letting it retry (and toast) every
+       second. The limits themselves are untouched. */
+    const char *why = nullptr;
+    if (!thermal_cam_allowed(&why)) {
+      int waitS = thermal_cam_retry_after_s(why);
+      if (waitS <= 0) waitS = 6;
+      char hdr[12];
+      snprintf(hdr, sizeof(hdr), "%d", waitS);
+      char body[128];
+      snprintf(body, sizeof(body),
+               "{\"error\":\"camera cooling\",\"reason\":\"%s\",\"retry_after\":%d}",
+               why ? why : "thermal", waitS);
+      httpd_resp_set_status(r, "429 Too Many Requests");
+      httpd_resp_set_hdr(r, "Retry-After", hdr);
+      httpd_resp_set_type(r, "application/json");
+      httpd_resp_sendstr(r, body);
+      return ESP_OK;
+    }
+  }
   uint8_t *jpg = nullptr;
   size_t len = 0;
   if (!cam_photo(&jpg, &len) || !jpg || len == 0) {

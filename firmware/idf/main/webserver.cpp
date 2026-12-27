@@ -2055,7 +2055,7 @@ if(now<camCoolUntil){$("camStamp").textContent="camera se răcește ("+Math.ceil
 const im=$("camImg");
 $("camStamp").textContent="se capturează…";
 try{
-const r=await apiOnce((S.base||"")+"/api/cam?t="+now,null,8000);
+const r=await apiOnce("/api/cam?t="+now,null,8000);   /* apiOnce() adds S.base — never double it */
 if(r.status===429||r.status===503){
 /* The robot refused on purpose (thermal guard): honour Retry-After and stay
    quiet — one toast per cooldown at most, never one per attempt. */

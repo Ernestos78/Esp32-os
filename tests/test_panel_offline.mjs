@@ -106,5 +106,51 @@ function demoContext() {
   check(apiCalls === 0, `offline live post makes no API request (got ${apiCalls})`);
 }
 
+{
+  let call = null;
+  const ctx = {
+    Date,
+    JSON,
+    S: { live: true },
+    api: async (...args) => { call = args; return { ok: true }; },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(fnSource('syncClock'), ctx);
+  await ctx.syncClock();
+  check(call?.[0] === '/api/time' && call[1].method === 'POST', 'clock synchronization uses the bounded API transport');
+}
+
+{
+  let syncCalls = 0;
+  const ctx = {
+    console,
+    S: { online: true },
+    syncClock: () => { syncCalls++; return new Promise(() => {}); },
+    holdMood: () => {},
+    setSub: () => {},
+    log: () => {},
+    toast: () => {},
+    releaseMood: () => {},
+    post: async () => ({ local: true, text: 'local reply', mood: 'happy' }),
+    POSE: { happy: true },
+    lastSub: '',
+  };
+  vm.createContext(ctx);
+  vm.runInContext(fnSource('quick'), ctx);
+  let timer;
+  const outcome = await Promise.race([
+    ctx.quick('ceas').then(() => 'done'),
+    new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), 100); }),
+  ]);
+  clearTimeout(timer);
+  check(outcome === 'done', 'local quick command does not await clock synchronization');
+  check(syncCalls === 0, 'local quick command does not start a competing clock request');
+}
+
+check(!script.includes('setInterval(()=>{if(!document.hidden)poll();},1300);'), 'status polling no longer uses an independent interval');
+check(/function schedulePoll/.test(script) && /finally\{polling=false;schedulePoll\(\);\}/.test(script), 'poll completion drives one scheduled loop');
+check(!/setInterval\(paint/.test(script), 'telemetry paint is updated with status rendering instead of a second timer');
+check(script.includes('apiOnce("/api/eyes"') && script.includes('eyesInFlight'), 'eye updates are bounded and cannot overlap');
+
 console.log(fails ? `test_panel_offline: ${fails} FAILURES` : 'test_panel_offline: ALL OK');
 process.exit(fails ? 1 : 0);

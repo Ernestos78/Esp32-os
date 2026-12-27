@@ -1,3 +1,9 @@
+set_source_files_properties(main.cpp ai.cpp webserver.cpp PROPERTIES COMPILE_OPTIONS "-fexceptions")
+set_source_files_properties(
+    assist.cpp behavior.cpp confirm.cpp intent.cpp ota.cpp overlay.cpp
+    portal.cpp remote.cpp thermal.cpp weather_net.cpp
+    PROPERTIES COMPILE_OPTIONS "-fno-exceptions")
+
 idf_component_register(
     SRCS
         "main.cpp"

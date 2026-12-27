@@ -955,7 +955,7 @@ const EPS=[["GET /","panou"],["GET /config","configurare"],["POST /save","NVS + 
 ["GET /api/status","telemetrie"],["GET /api/config","NVS json"],["GET /api/models","catalog live"],
 ["POST /api/model","provider + modele"],["POST /api/mood","expresie"],["POST /api/say","subtitru"],
 ["POST /api/wake","ascultare"],["POST /api/show-ip","IP pe OLED"],["POST /api/anim","animații OLED"],["POST /api/chat","comandă / AI"],
-["GET /api/cam","JPEG SVGA"],["GET /api/cam-flip","stare flip"],["POST /api/cam-flip","vflip / hmirror"],
+["GET /api/cam","JPEG SVGA / 202 pending"],["GET /api/cam-flip","stare flip"],["POST /api/cam-flip","vflip / hmirror"],
 ["POST /api/cam-mode","0 / 1 / 2"],["POST /api/reboot","restart"],["OPTIONS /api/*","CORS"],
 ["GET /api/thermal","SoC + duty"],["POST /api/ota","stream firmware (X-OTA-Token)"],
 ["POST /api/eyes","ochi live (banc optic)"],["POST /api/time","sincronizare ceas"],
@@ -1053,8 +1053,7 @@ function holdMood(m,ms){clearTimeout(moodTimer);S.manualMood=true;S.mood=m;
 moodTimer=setTimeout(()=>{S.manualMood=false;},ms||9000);}
 function releaseMood(){clearTimeout(moodTimer);S.manualMood=false;}
 function syncClock(){if(!S.live)return Promise.resolve();
-return fetch((S.base||"")+"/api/time",{method:"POST",cache:"no-store",
-headers:{"Content-Type":"application/json"},
+return api("/api/time",{method:"POST",headers:{"Content-Type":"application/json"},
 body:JSON.stringify({epoch:Math.floor(Date.now()/1000)})}).catch(()=>{});}
 
 /* telemetrie demo */
@@ -1435,14 +1434,17 @@ new IntersectionObserver(es=>{visible=es[0].isIntersecting;},{threshold:.02}).ob
 renderHealth({});           /* placeholders until the first /api/status arrives */
 
 /* banc optic */
-let eyesTimer=0;
+let eyesTimer=0,eyesInFlight=false;
 function pushEyes(immediate){
 if(S.demo||!S.live||!S.online)return;
 clearTimeout(eyesTimer);
-const send=()=>fetch((S.base||"")+"/api/eyes",{method:"POST",cache:"no-store",
-headers:{"Content-Type":"application/json"},
+const send=()=>{
+if(eyesInFlight)return;
+eyesInFlight=true;
+apiOnce("/api/eyes",{method:"POST",headers:{"Content-Type":"application/json"},
 body:JSON.stringify({gx:opt.gx,gy:opt.gy,scale:opt.scale,breath:opt.breath,
-blink:opt.blink,spark:!!opt.spark,compact:!!opt.compact})}).catch(()=>{});
+blink:opt.blink,spark:!!opt.spark,compact:!!opt.compact})},1500).catch(()=>{}).finally(()=>{eyesInFlight=false;});
+};
 if(immediate)send();
 else eyesTimer=setTimeout(send,120);
 }
@@ -1545,10 +1547,6 @@ function sayInput(){const v=$("sayIn").value.trim();if(!v){say("");return;}say(v
 function askInput(){const v=$("askIn").value.trim();if(!v)return;$("askIn").value="";quick(v);}
 async function quick(t){
 lastSub="";
-const n=normCmd(t);
-if(S.online&&(n.indexOf("ceas")>=0||/\bora\b/.test(n)||/\bore\b/.test(n))){
-await syncClock();
-}
 holdMood("think",9000);setSub("Gândesc…");log("ai","→ "+t);
 const r=await post("/api/chat",{message:t});
 if(!r){releaseMood();setSub("Comanda nu a putut fi trimisă.");return;}
@@ -1681,6 +1679,7 @@ wasBusy=!!s.busy;
 if(s.sub_on&&s.subtitle&&s.subtitle!==lastSub){lastSub=s.subtitle;setSub(s.subtitle);}
 else if(!s.sub_on){lastSub="";}
 renderAudit(s);
+if(typeof paint==="function")paint();
 }
 const heat=$("heat"),hctx=heat.getContext("2d");
 function ramp(v){
@@ -1762,19 +1761,26 @@ let camCoolUntil=0,camObjUrl="",camCoolTold=false;
 function liveCamInterval(){
 const m=(S.st&&typeof S.st.cam_mode==="number")?S.st.cam_mode:0;
 return m===2?LIVE_CAM_CONT_MS:LIVE_CAM_ECO_MS;}
-async function capture(){
+async function capture(pendingDeadline=0){
 $("camPh").style.display="none";
 if(S.demo||!S.live||!S.online){
 if(S.demo){const cv=demoFrame();cv.style.display="block";$("camImg").style.display="none";applyCamFx();
 $("camTime").textContent=new Date().toLocaleTimeString("ro-RO");$("camStamp").textContent="cadru simulat";}
 else{$("camStamp").textContent="robot offline — fără cadru";toast("Camera","Robotul nu răspunde.","warn");}
 return;}
-const now=Date.now();
+const now=Date.now(),deadline=pendingDeadline||now+8000;
+if(now>=deadline)throw new Error("capture timeout");
 if(now<camCoolUntil){$("camStamp").textContent="camera se răcește ("+Math.ceil((camCoolUntil-now)/1000)+"s)";return;}
 const im=$("camImg");
 $("camStamp").textContent="se capturează…";
 try{
-const r=await apiOnce("/api/cam?t="+now,null,8000);   /* apiOnce() adds S.base — never double it */
+const requestMs=Math.max(1000,Math.min(8000,deadline-now));
+const r=await apiOnce("/api/cam?t="+now,null,requestMs);   /* apiOnce() adds S.base — never double it */
+if(r.status===202){
+const wait=Math.min(2000,Math.max(250,parseInt(r.headers.get("Retry-After")||"1",10)*1000||750));
+await new Promise(resolve=>setTimeout(resolve,wait));
+return await capture(deadline);
+}
 if(r.status===429||r.status===503){
 /* The robot refused on purpose (thermal guard): honour Retry-After and stay
    quiet — one toast per cooldown at most, never one per attempt. */
@@ -1798,17 +1804,18 @@ im.style.display="none";$("camPh").style.display="grid";
 $("camStamp").textContent="captură eșuată";toast("Cameră","Nu am primit cadru JPEG.","err");
 }
 }
-function liveCamTick(){
+async function liveCamTick(){
+if(!liveCam)return;
+if(!document.hidden){try{await capture();}catch(e){}}
 if(!liveCam)return;
 const wait=Math.max(600,liveCamInterval(),camCoolUntil-Date.now());
 liveTimer=setTimeout(liveCamTick,wait);
-if(!document.hidden)capture();
 }
 function toggleLive(){
 liveCam=!liveCam;$("liveBtn").classList.toggle("on",liveCam);
 $("camRec").style.display=liveCam?"flex":"none";
-clearTimeout(liveTimer);clearInterval(liveTimer);
-if(liveCam){capture();liveTimer=setTimeout(liveCamTick,liveCamInterval());
+clearTimeout(liveTimer);
+if(liveCam){liveCamTick();
 toast("Live","O captură la ~4.5 s (mod Eco), cât permite bugetul termic al camerei.","warn");}
 }
 
@@ -2123,9 +2130,15 @@ finally{if(btn)btn.disabled=false;}
 }
 
 /* poll */
-let polling=false,failN=0,nextTryT=0;
+let polling=false,failN=0,nextTryT=0,pollTimer=0;
+function schedulePoll(delay=1300){
+clearTimeout(pollTimer);
+pollTimer=setTimeout(()=>{if(document.hidden){schedulePoll(5000);return;}poll();},delay);
+}
 async function poll(){
-if(polling)return;polling=true;
+if(polling){schedulePoll();return;}
+if(document.hidden){schedulePoll(5000);return;}
+polling=true;
 try{
 if(S.live){
 if(!S.online&&Date.now()<nextTryT)return;
@@ -2145,7 +2158,7 @@ if(failN===1)log("net","Răspuns întârziat — reîncerc","warn");
 else if(failN===3){log("net","Robot indisponibil ("+e.message+") — afișez ultimele date reale","err");
 toast("Robot indisponibil",e.message+" · reîncerc automat, datele demo nu sunt afișate.","err");}
 }
-}finally{polling=false;}
+}finally{polling=false;schedulePoll();}
 }
 
 /* navigație */
@@ -2238,8 +2251,7 @@ auditGrid.insertBefore(otaCard,auditGrid.children[auditGrid.children.length-1]);
 log("sys","Consolă pornită · motor OLED portat din eyes.h");
 log("sys",(S.demo?"Mod DEMO (previzualizare)":"Aștept telemetrie reală de la robot"));
 log("sys","Fără difuzor: feedback exclusiv vizual");
-poll();setInterval(()=>{if(!document.hidden)poll();},1300);
-setInterval(()=>{if(!document.hidden&&!S.online&&S.st)drawHeat(S.st);},700);
+poll();
 requestAnimationFrame(loop);
 spy();
 if(hosted||saved!==null)setTimeout(connect,350);
@@ -2338,8 +2350,8 @@ if(quick){quick.classList.add('quick');const K={'Hi ESP':'mic','Arată IP':'scre
  quick.querySelectorAll('button').forEach(b=>{const k=K[b.textContent.trim()];if(k)b.insertAdjacentHTML('afterbegin',svg(k));});}
 const stat=el('div',{id:'stat'});oled.append(stat);
 const val=i=>{const t=tele.children[i],v=t&&(t.querySelector('b,strong,.v')||t.children[1]);return v?v.textContent:'—';};
-const paint=()=>{stat.innerHTML='';[['Semnal',val(0)],['DRAM',val(1)],['PSRAM',val(2)]].forEach(([k,v])=>{const x=el('span',{textContent:k+' '});x.append(el('b',{textContent:v}));stat.append(x);});};
-paint();setInterval(paint,1500);
+function paint(){stat.innerHTML='';[['Semnal',val(0)],['DRAM',val(1)],['PSRAM',val(2)]].forEach(([k,v])=>{const x=el('span',{textContent:k+' '});x.append(el('b',{textContent:v}));stat.append(x);});}
+paint();
 const say=document.getElementById('sayIn').parentElement,ask=document.getElementById('askIn').parentElement,seg=el('div',{id:'chatseg'});
 [['Întreabă',ask],['Afișează',say]].forEach(([n,row],i)=>{const b=el('button',{type:'button',textContent:n});b.onclick=()=>{say.hidden=row!==say;ask.hidden=row!==ask;seg.querySelectorAll('button').forEach(x=>x.setAttribute('aria-selected',x===b));};b.setAttribute('aria-selected',!i);seg.append(b);});
 say.hidden=true;text.prepend(seg);text.classList.add('chat');

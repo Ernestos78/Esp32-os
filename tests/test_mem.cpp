@@ -8,7 +8,8 @@
 #include <vector>
 #include <utility>
 
-extern "C" int host_fail_spiram;     /* test hook in stubs/host_rtos.cpp */
+extern "C" int host_fail_spiram;     /* test hooks in stubs/host_rtos.cpp */
+extern "C" int host_fail_dram;
 
 static int gFail = 0, gCheck = 0;
 #define CHECK(cond, msg) do { gCheck++; if (!(cond)) { printf("FAIL: %s (line %d)\n", msg, __LINE__); gFail++; } } while (0)
@@ -74,6 +75,19 @@ int main() {
     mem::PsramAllocator<int> b;
     CHECK(a == b, "allocators compare equal");
   }
+
+  // Allocation failure is recoverable by callers instead of aborting the task.
+  host_fail_dram = 1;
+  bool badAlloc = false;
+  try {
+    mem::PsramAllocator<char> failing;
+    void *p = failing.allocate(32);
+    if (p) mem::release(p);
+  } catch (const std::bad_alloc &) {
+    badAlloc = true;
+  }
+  host_fail_dram = 0;
+  CHECK(badAlloc, "allocator reports std::bad_alloc on exhaustion");
 
   // churn: 2000 alloc/free cycles must not corrupt the heap
   for (int i = 0; i < 2000; i++) {

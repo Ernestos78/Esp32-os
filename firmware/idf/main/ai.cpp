@@ -11,6 +11,7 @@
 #include "behavior.h"
 #include "thermal.h"
 #include "mem.h"
+#include "rtos_guard.h"
 #include "confirm.h"
 #include <esp_timer.h>
 #include "b64.h"
@@ -200,19 +201,17 @@ struct ModelSnap {
 };
 
 static void modelSnapshot(ModelSnap &m) {
-  if (s_modelMux) xSemaphoreTake(s_modelMux, portMAX_DELAY);
+  MutexGuard lock(s_modelMux);
   snprintf(m.chat, sizeof(m.chat), "%s", gGroqChat);
   snprintf(m.fast, sizeof(m.fast), "%s", gGroqFast);
   snprintf(m.vision, sizeof(m.vision), "%s", gGroqVision);
   snprintf(m.gemMain, sizeof(m.gemMain), "%s", gGemMain);
   snprintf(m.gemLite, sizeof(m.gemLite), "%s", gGemLite);
-  if (s_modelMux) xSemaphoreGive(s_modelMux);
 }
 
 static void modelSet(char *dst, size_t cap, const char *src) {
-  if (s_modelMux) xSemaphoreTake(s_modelMux, portMAX_DELAY);
+  MutexGuard lock(s_modelMux);
   snprintf(dst, cap, "%s", src ? src : "");
-  if (s_modelMux) xSemaphoreGive(s_modelMux);
 }
 
 static std::string gemUrl(const char *model) { return std::string("https://generativelanguage.googleapis.com/v1beta/models/") + model + ":generateContent"; }
@@ -248,16 +247,20 @@ struct StringSink : BodySink {
 };
 
 static esp_err_t onHttp(esp_http_client_event_t *e) {
-  /* Groq reports the official daily quota left; Gemini does not send this header. */
-  if (e->event_id == HTTP_EVENT_ON_HEADER && e->header_key && e->header_value &&
-      strcasecmp(e->header_key, "x-ratelimit-remaining-day") == 0) {
-    int rem = atoi(e->header_value);
-    if (rem >= 0 && rem <= 100000000) s_groqRemainingDay.store(rem);
+  try {
+    /* Groq reports the official daily quota left; Gemini does not send this header. */
+    if (e->event_id == HTTP_EVENT_ON_HEADER && e->header_key && e->header_value &&
+        strcasecmp(e->header_key, "x-ratelimit-remaining-day") == 0) {
+      int rem = atoi(e->header_value);
+      if (rem >= 0 && rem <= 100000000) s_groqRemainingDay.store(rem);
+    }
+    if (e->event_id == HTTP_EVENT_ON_DATA && e->user_data && e->data_len > 0) {
+      static_cast<BodySink *>(e->user_data)->put((const char *)e->data, (size_t)e->data_len);
+    }
+    return ESP_OK;
+  } catch (...) {
+    return ESP_FAIL;
   }
-  if (e->event_id == HTTP_EVENT_ON_DATA && e->user_data && e->data_len > 0) {
-    static_cast<BodySink *>(e->user_data)->put((const char *)e->data, (size_t)e->data_len);
-  }
-  return ESP_OK;
 }
 
 template <typename S>
@@ -367,9 +370,9 @@ static bool sttGemini(const char *url, const char *key, const int16_t *pcm, int 
   if (!wav) { code = -2; return false; }
   wavHeader(wav, (uint32_t)dl);
   memcpy(wav + 44, pcm, dl);
-  /* A 12 s clip is 384 KB of PCM -> 512 KB of base64. Keep both in PSRAM:
-     an internal-DRAM string here aborts the firmware under -fno-exceptions.
-     Check first, so exhaustion degrades to "Memorie insuficienta" (code -2). */
+  /* A 12 s clip is 384 KB of PCM -> 512 KB of base64. Keep both in PSRAM and
+     check capacity first, so exhaustion degrades to "Memorie insuficienta"
+     (code -2) instead of depending on a late allocation failure. */
   if (!mem::can_alloc(b64::encoded_len(wlen) * 2 + 8192)) { mem::release(wav); code = -2; return false; }
   mem::PsString b64 = b64::encode<mem::PsString>(wav, wlen);
   mem::release(wav);
@@ -750,10 +753,8 @@ static mem::PsString s_modelsCache;
 static SemaphoreHandle_t s_modelsCacheMux = NULL;
 
 static void aiModelsCacheStore(const mem::PsString &j) {
-  if (s_modelsCacheMux && xSemaphoreTake(s_modelsCacheMux, portMAX_DELAY) == pdTRUE) {
-    s_modelsCache = j;
-    xSemaphoreGive(s_modelsCacheMux);
-  }
+  MutexGuard lock(s_modelsCacheMux);
+  if (lock.locked()) s_modelsCache = j;
 }
 
 void ai_mem_init(void) {
@@ -819,12 +820,15 @@ static bool refreshModelsCfg(const deskbot_cfg_t *c, mem::PsString &json) {
 
 bool ai_models_cached(const deskbot_cfg_t *c, mem::PsString &jsonOut) {
   if (!c) return false;
-  if (s_modelsCacheMux && xSemaphoreTake(s_modelsCacheMux, portMAX_DELAY) == pdTRUE) {
-    bool have = !s_modelsCache.empty();
-    if (have) jsonOut = s_modelsCache;
-    xSemaphoreGive(s_modelsCacheMux);
-    if (have && refreshModelsCfg(c, jsonOut)) return true;
+  bool have = false;
+  {
+    MutexGuard lock(s_modelsCacheMux);
+    if (lock.locked()) {
+      have = !s_modelsCache.empty();
+      if (have) jsonOut = s_modelsCache;
+    }
   }
+  if (have && refreshModelsCfg(c, jsonOut)) return true;
   /* Not detected yet: answer instantly from the built-in defaults instead of
      running blocking TLS inside the HTTP server task. */
   ModelSnap m;

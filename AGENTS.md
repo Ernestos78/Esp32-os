@@ -18,7 +18,7 @@ npm ci && npm run typecheck && npm test && npm run build
 
 # unelte de sincronizare (CI verifică ambele)
 python3 tools/build_patch.py    # regenerează data/deskbot_patch.json din repo
-bash tools/sync-panel.sh        # copiază index.html în webserver.cpp
+bash tools/sync-panel.sh        # generează panel_html.h din index.html
 ```
 `tests/run.sh` compilează modulele reale (`thermal.cpp`, `cam.c`, `overlay.cpp`,
 `intent.cpp`, `textutil.h`, `ota_auth.h`) împotriva stub-urilor din `tests/stubs/`,
@@ -34,9 +34,11 @@ CI (`.github/workflows/firmware.yml`) rulează `tests/run.sh` în jobul `host-te
 ## Reguli de lucru
 - **Nu modifica pinout-ul GPIO** și nu schimba harta hardware; schimbările trebuie să
   fie chirurgicale.
-- `firmware/idf/main/index.html` este **oglindit octet cu octet** în `webserver.cpp`
+- `firmware/idf/main/index.html` este **oglindit octet cu octet** în `panel_html.h`
   (raw string `R"DESKBOT_HTML(...)DESKBOT_HTML"`). După orice editare a panoului,
   rulează `bash tools/sync-panel.sh`; `tests/run.sh` eșuează dacă diferă.
+- Modulele `main.cpp`, `ai.cpp` și `webserver.cpp` folosesc excepții recoverable pentru
+  alocare; prinde `std::bad_alloc` la granițele HTTP/task și folosește `MutexGuard` pentru mutex-uri.
 - Tabela de partiții (`firmware/idf/partitions.csv`): offset-uri aliniate la 4 KB,
   fără suprapuneri; `nvs` 0x9000, `otadata` 0xf000, `phy_init` 0x11000, `ota_0`
   0x20000, `ota_1` 0x320000, `model` 0x620000, `storage` 0xA20000.

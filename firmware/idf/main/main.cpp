@@ -42,6 +42,7 @@
 #include "ota.h"
 #include "anim_pack.h"
 #include "mem.h"
+#include "rtos_guard.h"
 #include "power.h"
 #include "hud.h"
 #include "telemetry.h"
@@ -464,9 +465,8 @@ static void micTask(void *) {
 
 static void copyCfgSafe(deskbot_cfg_t *out) {
   if (!out) return;
-  if (stateMux) xSemaphoreTake(stateMux, portMAX_DELAY);
+  MutexGuard lock(stateMux);
   *out = cfg;
-  if (stateMux) xSemaphoreGive(stateMux);
 }
 
 // ---- fixed alarm helpers ----
@@ -873,10 +873,11 @@ static void setMoodAndText(const std::string &newText, const std::string &newMoo
   overlay_clear_low();
   /* never touch shownText/mood outside the lock: the UI task reads them while
      rendering, and a concurrent std::string assignment is a data race */
-  if (stateMux) xSemaphoreTake(stateMux, portMAX_DELAY);
-  shownText = newText;
-  mood = newMood;
-  if (stateMux) xSemaphoreGive(stateMux);
+  {
+    MutexGuard lock(stateMux);
+    shownText = newText;
+    mood = newMood;
+  }
   behavior_on_mood(moodIdFromName(newMood.c_str()));
 }
 
@@ -948,15 +949,17 @@ static void webGetStatus(deskbot_web_status_t *out) {
   net_ip(out->ip, sizeof(out->ip));
   snprintf(out->mdns, sizeof(out->mdns), "%s.local", DESKBOT_HOSTNAME);
   deskbot_cfg_t c = {};
-  if (stateMux && xSemaphoreTake(stateMux, portMAX_DELAY) == pdTRUE) {
-    c = cfg;   /* one coherent snapshot: webSetModel mutates cfg under this lock */
-    snprintf(out->ssid, sizeof(out->ssid), "%s", c.ssid);
-    snprintf(out->mood, sizeof(out->mood), "%s", activeFace.c_str());
-    snprintf(out->subtitle, sizeof(out->subtitle), "%s", shownText.c_str());
-    snprintf(out->ai_provider, sizeof(out->ai_provider), "%s", c.ai_provider[0] ? c.ai_provider : "auto");
-    snprintf(out->ai_model, sizeof(out->ai_model), "%s", c.ai_model);
-    snprintf(out->vis_model, sizeof(out->vis_model), "%s", c.vis_model);
-    xSemaphoreGive(stateMux);
+  {
+    MutexGuard lock(stateMux);
+    if (lock.locked()) {
+      c = cfg;   /* one coherent snapshot: webSetModel mutates cfg under this lock */
+      snprintf(out->ssid, sizeof(out->ssid), "%s", c.ssid);
+      snprintf(out->mood, sizeof(out->mood), "%s", activeFace.c_str());
+      snprintf(out->subtitle, sizeof(out->subtitle), "%s", shownText.c_str());
+      snprintf(out->ai_provider, sizeof(out->ai_provider), "%s", c.ai_provider[0] ? c.ai_provider : "auto");
+      snprintf(out->ai_model, sizeof(out->ai_model), "%s", c.ai_model);
+      snprintf(out->vis_model, sizeof(out->vis_model), "%s", c.vis_model);
+    }
   }
   out->rssi = net_rssi();
   out->wake_mode = c.wake;
@@ -1057,18 +1060,20 @@ static void webGetTelemetry(telemetry_t *out) {
 static void webSetMood(const char *m) {
   if (!m || !stateMux) return;
   webActivity = true;
-  xSemaphoreTake(stateMux, portMAX_DELAY);
-  webMoodReq = m;
-  xSemaphoreGive(stateMux);
+  {
+    MutexGuard lock(stateMux);
+    webMoodReq = m;
+  }
 }
 
 static void webSetSubtitle(const char *text, const char *m) {
   if (!stateMux) return;
   webActivity = true;
-  xSemaphoreTake(stateMux, portMAX_DELAY);
-  webSubReq = text ? text : "";
-  webSubMood = (m && m[0]) ? m : "happy";
-  xSemaphoreGive(stateMux);
+  {
+    MutexGuard lock(stateMux);
+    webSubReq = text ? text : "";
+    webSubMood = (m && m[0]) ? m : "happy";
+  }
 }
 
 static void webTriggerWake(void) { webWakeReq = true; webActivity = true; }
@@ -1077,12 +1082,12 @@ static void webPlayAnim(int id) { webAnimReq = id; webActivity = true; }
 
 static bool webQueueChat(const char *message) {
   if (!message || !message[0] || !stateMux) return false;
-  if (xSemaphoreTake(stateMux, portMAX_DELAY) != pdTRUE) return false;
+  MutexGuard lock(stateMux);
+  if (!lock.locked()) return false;
   /* Never overwrite a message that is still waiting for the worker, and never
      claim a free queue slot while an AI or voice request is still running. */
   bool freeSlot = !askBusy && !utterReady && webChatReq.empty();
   if (freeSlot) { webChatReq = message; webActivity = true; }
-  xSemaphoreGive(stateMux);
   return freeSlot;
 }
 
@@ -1095,11 +1100,12 @@ static void webSetModel(const char *provider, const char *model, const char *vis
   std::string vm = (visModel && strcmp(visModel, "auto") != 0) ? visModel : "";
   if (md.size() > sizeof(cfg.ai_model) - 1) md.resize(sizeof(cfg.ai_model) - 1);
   if (vm.size() > sizeof(cfg.vis_model) - 1) vm.resize(sizeof(cfg.vis_model) - 1);
-  if (stateMux) xSemaphoreTake(stateMux, portMAX_DELAY);
-  snprintf(cfg.ai_provider, sizeof(cfg.ai_provider), "%s", pv.c_str());
-  snprintf(cfg.ai_model, sizeof(cfg.ai_model), "%s", md.c_str());
-  snprintf(cfg.vis_model, sizeof(cfg.vis_model), "%s", vm.c_str());
-  if (stateMux) xSemaphoreGive(stateMux);
+  {
+    MutexGuard lock(stateMux);
+    snprintf(cfg.ai_provider, sizeof(cfg.ai_provider), "%s", pv.c_str());
+    snprintf(cfg.ai_model, sizeof(cfg.ai_model), "%s", md.c_str());
+    snprintf(cfg.vis_model, sizeof(cfg.vis_model), "%s", vm.c_str());
+  }
   bool saved = config_set_str("aiprov", pv.c_str());
   saved = config_set_str("aimodel", md.c_str()) && saved;
   saved = config_set_str("vismodel", vm.c_str()) && saved;
@@ -1108,9 +1114,10 @@ static void webSetModel(const char *provider, const char *model, const char *vis
 
 static void webSetCamMode(int mode) {
   if (mode < 0 || mode > 2) mode = 0;
-  if (stateMux) xSemaphoreTake(stateMux, portMAX_DELAY);
-  cfg.cam_mode = mode;
-  if (stateMux) xSemaphoreGive(stateMux);
+  {
+    MutexGuard lock(stateMux);
+    cfg.cam_mode = mode;
+  }
   config_set_int("cammode", mode);
   cam_set_mode(mode);
 }
@@ -1118,10 +1125,11 @@ static void webSetCamMode(int mode) {
 static void webSetEyes(const deskbot_eyes_cfg_t *ec) {
   if (!ec) return;
   webActivity = true;
-  if (stateMux) xSemaphoreTake(stateMux, portMAX_DELAY);
-  webEyesReq = *ec;
-  webEyesDirty = true;
-  if (stateMux) xSemaphoreGive(stateMux);
+  {
+    MutexGuard lock(stateMux);
+    webEyesReq = *ec;
+    webEyesDirty = true;
+  }
 }
 
 static bool webExecLocal(const char *message, char *outText, size_t outCap, char *outMood, size_t moodCap) {
@@ -1216,13 +1224,15 @@ static void remoteApplyCommand(const remote::Command &c) {
         return;
       }
       bool ok = false;
-      if (stateMux && xSemaphoreTake(stateMux, portMAX_DELAY) == pdTRUE) {
-        ok = webChatReq.empty();
-        if (ok) {
-          askTextReq = txt;
-          askRemoteOnly = true;
+      {
+        MutexGuard lock(stateMux);
+        if (lock.locked()) {
+          ok = webChatReq.empty();
+          if (ok) {
+            askTextReq = txt;
+            askRemoteOnly = true;
+          }
         }
-        xSemaphoreGive(stateMux);
       }
       if (!ok) {
         remote_send_reply(c.id, false, nullptr, nullptr, "busy");
@@ -1295,29 +1305,41 @@ static void askWorker(void *) {
        creating a second transient task at boot (internal RAM is tight). */
     if (modelDetectReq.exchange(false, std::memory_order_acq_rel)) {
       setStage("AI_MODELS");
-      deskbot_cfg_t c;
-      copyCfgSafe(&c);
       modelDetectBusy.store(true, std::memory_order_release);
-      remote_ai_begin();
-      ai_autodetect(&c);
+      try {
+        deskbot_cfg_t c;
+        copyCfgSafe(&c);
+        remote_ai_begin();
+        ai_autodetect(&c);
+      } catch (const std::bad_alloc &) {
+        ESP_LOGE(TAG, "AI model detection: insufficient memory");
+      } catch (...) {
+        ESP_LOGE(TAG, "AI model detection failed");
+      }
       modelDetectBusy.store(false, std::memory_order_release);
       setStage("IDLE");
       continue;
     }
     behavior_on_ai_start();
-    if (askIsVoice) {
-      int n = askVoiceSamples;
-      processAskVoice(n);
-    } else {
-      std::string msg;
-      if (stateMux) {
-        xSemaphoreTake(stateMux, portMAX_DELAY);
-        msg = askTextReq;
-        askTextReq.clear();
-        xSemaphoreGive(stateMux);
+    try {
+      if (askIsVoice) {
+        int n = askVoiceSamples;
+        processAskVoice(n);
+      } else {
+        std::string msg;
+        if (stateMux) {
+          MutexGuard lock(stateMux);
+          msg.swap(askTextReq);
+        }
+        if (askRemoteOnly.exchange(false, std::memory_order_acq_rel)) processAskRemoteText(msg);
+        else processAskText(msg);
       }
-      if (askRemoteOnly.exchange(false, std::memory_order_acq_rel)) processAskRemoteText(msg);
-      else processAskText(msg);
+    } catch (const std::bad_alloc &) {
+      askFailed = true;
+      setMoodAndText("Memorie insuficienta", "sad");
+    } catch (...) {
+      askFailed = true;
+      setMoodAndText("Eroare AI", "sad");
     }
     behavior_on_ai_done();
     setStage("IDLE");
@@ -1364,10 +1386,12 @@ static void ota_verify_task(void *arg) {
 // shows a local (offline) answer exactly like the web "show IP" does: subtitle + mood, no API call
 static void showLocalReply(const std::string &txt, const char *md, int64_t now) {
   overlay_clear_low();
-  if (stateMux && xSemaphoreTake(stateMux, portMAX_DELAY) == pdTRUE) {
-    shownText = txt;
-    mood = md;
-    xSemaphoreGive(stateMux);
+  {
+    MutexGuard lock(stateMux);
+    if (lock.locked()) {
+      shownText = txt;
+      mood = md;
+    }
   }
   manualMoodUntil = now + 6000;
   behavior_on_mood(moodIdFromName(md));
@@ -1397,11 +1421,17 @@ static void auditStackWatermarks(void) {
 }
 
 static void modelDetectTask(void *) {
-  deskbot_cfg_t c;
-  copyCfgSafe(&c);
   modelDetectBusy.store(true, std::memory_order_release);
-  remote_ai_begin();
-  ai_autodetect(&c);
+  try {
+    deskbot_cfg_t c;
+    copyCfgSafe(&c);
+    remote_ai_begin();
+    ai_autodetect(&c);
+  } catch (const std::bad_alloc &) {
+    ESP_LOGE(TAG, "AI model detection: insufficient memory");
+  } catch (...) {
+    ESP_LOGE(TAG, "AI model detection failed");
+  }
   modelDetectBusy.store(false, std::memory_order_release);
   vTaskDelete(nullptr);
 }
@@ -1693,6 +1723,7 @@ extern "C" void app_main(void) {
   int silentSeq = 0;
 
   for (;;) {
+    try {
     int64_t now = nowMs();
 
     /* Remote control: lifecycle/backoff + apply one validated MQTT command.
@@ -1758,17 +1789,19 @@ extern "C" void app_main(void) {
       net_ip(ipNow, sizeof(ipNow));
       std::string ipTxt = std::string("http://") + ipNow + " | " DESKBOT_HOSTNAME ".local";
       overlay_clear_low();
-      if (stateMux && xSemaphoreTake(stateMux, portMAX_DELAY) == pdTRUE) {
-        shownText = ipTxt;
-        mood = "happy";
-        xSemaphoreGive(stateMux);
+      {
+        MutexGuard lock(stateMux);
+        if (lock.locked()) {
+          shownText = ipTxt;
+          mood = "happy";
+        }
       }
       manualMoodUntil = now + 6000;
       behavior_on_mood(moodIdFromName("happy"));
       setSubtitle(ipTxt);
       ESP_LOGI(TAG, "Show IP: %s", ipTxt.c_str());
     }
-    if (stateMux && xSemaphoreTake(stateMux, 0) == pdTRUE) {
+    if (MutexGuard lock(stateMux, 0); lock.locked()) {
       if (webEyesDirty) {
         deskbot_eyes_cfg_t ec = webEyesReq;
         webEyesDirty = false;
@@ -1816,7 +1849,6 @@ extern "C" void app_main(void) {
           cam_pause_presence(micListening);
         }
       }
-      xSemaphoreGive(stateMux);
     }
 
     if (askBusy && askDone) {
@@ -1833,11 +1865,10 @@ extern "C" void app_main(void) {
       bool failedNow = askFailed;
       if (askFailed) { askFailed = false; eyes.confused(); }
       std::string subCopy, moodCopy;
-      if (stateMux && xSemaphoreTake(stateMux, portMAX_DELAY) == pdTRUE) {
+      if (MutexGuard lock(stateMux); lock.locked()) {
         subCopy = shownText;
         if (mood == "think" || mood.empty()) mood = "neutral";
         moodCopy = mood;
-        xSemaphoreGive(stateMux);
       }
       if (failedNow) {
         errStreak++;
@@ -1901,10 +1932,9 @@ extern "C" void app_main(void) {
       overlay_t ovl;
       if (overlay_pop_current(&ovl)) {
         const char *om = moodNameFromId(ovl.mood);
-        if (stateMux && xSemaphoreTake(stateMux, 0) == pdTRUE) {
+        if (MutexGuard lock(stateMux, 0); lock.locked()) {
           shownText = ovl.text;
           mood = om;
-          xSemaphoreGive(stateMux);
         }
         /* Hold the overlay's mood briefly: otherwise behavior_tick() overwrites
            it on this very frame (e.g. the thermal-critical "surprised" alert). */
@@ -1937,9 +1967,8 @@ extern "C" void app_main(void) {
       } else if (askBusy) {
         face = "think";
       } else if (now < manualMoodUntil) {
-        if (stateMux && xSemaphoreTake(stateMux, 0) == pdTRUE) {
+        if (MutexGuard lock(stateMux, 0); lock.locked()) {
           face = mood;
-          xSemaphoreGive(stateMux);
         } else {
           face = moodNameFromId(bf.mood);
         }
@@ -1949,9 +1978,8 @@ extern "C" void app_main(void) {
         face = moodNameFromId(bf.mood);
         if (pr.away && face == "neutral") face = "sleepy";
       }
-      if (stateMux && xSemaphoreTake(stateMux, 0) == pdTRUE) {
+      if (MutexGuard lock(stateMux, 0); lock.locked()) {
         activeFace = face;
-        xSemaphoreGive(stateMux);
       }
 
       eyes.setListening(micListening || bootListenActive(now));
@@ -2144,6 +2172,11 @@ extern "C" void app_main(void) {
 
       uint32_t iv = s_power.frame_interval_ms ? s_power.frame_interval_ms : (1000u / POWER_FPS_ACTIVE);
       nextFrame = now + (int64_t)iv;
+    }
+    } catch (const std::bad_alloc &) {
+      ESP_LOGE(TAG, "UI loop: insufficient memory");
+    } catch (...) {
+      ESP_LOGE(TAG, "UI loop iteration failed");
     }
 
     vTaskDelay(1);

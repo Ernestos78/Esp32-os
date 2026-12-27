@@ -490,6 +490,7 @@ static void alarmPersistLocked(const fixed_alarm_t &a) {
     ok = config_set_int_batch("alarm_min", (int)a.minute) && ok;
     ok = config_set_int_batch("alarm_daily", a.daily ? 1 : 0) && ok;
     ok = config_set_int_batch("alarm_last", (int)a.last_day) && ok;
+    ok = config_set_int_batch("alarm_date", (int)a.date_key) && ok;
     ok = config_commit_batch() && ok;
   } else {
     ok = config_set_int("alarm_on", a.enabled ? 1 : 0) && ok;
@@ -497,6 +498,7 @@ static void alarmPersistLocked(const fixed_alarm_t &a) {
     ok = config_set_int("alarm_min", (int)a.minute) && ok;
     ok = config_set_int("alarm_daily", a.daily ? 1 : 0) && ok;
     ok = config_set_int("alarm_last", (int)a.last_day) && ok;
+    ok = config_set_int("alarm_date", (int)a.date_key) && ok;
   }
   if (!ok) ESP_LOGW(TAG, "Alarma: scrierea in NVS a esuat");
 }
@@ -527,11 +529,24 @@ static bool alarmHandleCommand(const std::string &heard, std::string &outText, s
       return true;
     }
     int32_t dayKey = alarm_day_key(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
+    int32_t tomorrowKey = 0;
+    {
+      time_t t2 = tt + 86400;
+      struct tm lt2;
+      if (localtime_r(&t2, &lt2) != nullptr)
+        tomorrowKey = alarm_day_key(lt2.tm_year + 1900, lt2.tm_mon + 1, lt2.tm_mday);
+    }
     fixed_alarm_t a{};
     a.enabled = true;
     a.daily = ac.daily;
     a.hour = ac.hour;
     a.minute = ac.minute;
+    /* One-shot alarms remember their DAY: "maine la 7" said at 06:00 must not
+       ring one hour later, it must ring tomorrow. "o data" without "maine"
+       keeps the next-occurrence meaning. */
+    a.date_key = ac.daily ? 0
+                          : fixed_alarm_pick_date(ac.hour, ac.minute, lt.tm_hour, lt.tm_min,
+                                                  dayKey, tomorrowKey, ac.tomorrow);
     /* Arming exactly in the current minute starts from tomorrow. */
     a.last_day = (ac.hour == lt.tm_hour && ac.minute == lt.tm_min) ? dayKey : 0;
     alarmLock();
@@ -541,7 +556,7 @@ static bool alarmHandleCommand(const std::string &heard, std::string &outText, s
     alarmRingStop();
     char b[80];
     snprintf(b, sizeof(b), "Alarma la %02d:%02d, %s.", (int)ac.hour, (int)ac.minute,
-             ac.daily ? "zilnic" : "o data");
+             ac.daily ? "zilnic" : (ac.tomorrow ? "maine" : "o data"));
     outText = b; outMood = "happy";
     postAnim(EV_TIMER_SET);
     return true;
@@ -1254,7 +1269,7 @@ extern "C" void app_main(void) {
   config_load(&cfg);
   {
     nvs_handle_t nh; int32_t qc = 0, qd = -1, ts = 0, br = -1;
-    int32_t aon = 0, ahr = 0, amin = 0, adaily = 1, alast = 0;
+    int32_t aon = 0, ahr = 0, amin = 0, adaily = 1, alast = 0, adate = 0;
     if (nvs_open("deskbot", NVS_READONLY, &nh) == ESP_OK) {
       nvs_get_i32(nh, "qcnt", &qc);
       nvs_get_i32(nh, "qday", &qd);
@@ -1265,9 +1280,10 @@ extern "C" void app_main(void) {
       nvs_get_i32(nh, "alarm_min", &amin);
       nvs_get_i32(nh, "alarm_daily", &adaily);
       nvs_get_i32(nh, "alarm_last", &alast);
+      nvs_get_i32(nh, "alarm_date", &adate);
       nvs_close(nh);
     }
-    fixed_alarm_t alarmCfg = fixed_alarm_from_nvs(aon, ahr, amin, adaily, alast);
+    fixed_alarm_t alarmCfg = fixed_alarm_from_nvs(aon, ahr, amin, adaily, alast, adate);
     if (alarmCfg.enabled) {
       ESP_LOGI(TAG, "Alarma reluata: %02d:%02d %s", (int)alarmCfg.hour, (int)alarmCfg.minute,
                alarmCfg.daily ? "zilnic" : "o data");

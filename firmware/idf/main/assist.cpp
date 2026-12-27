@@ -391,15 +391,20 @@ assist_cmd_t assist_parse(const char *msg) {
             bool badTime = false;
             if (extract_clock_time(t, &h, &m, &badTime)) {
                 bool daily = true;
+                bool tomorrow = false;
                 if (has_words(n, "o data") || has_words(n, "doar o data") ||
                     has_words(n, "o singura data") || has_words(n, "maine") ||
                     has_words(n, "doar maine")) daily = false;
+                /* "maine" pins the DAY; "o data" only means "do not repeat", so
+                   it may still ring later today. */
+                if (has_words(n, "maine") || has_words(n, "doar maine")) tomorrow = true;
                 if (has_words(n, "zilnic") || has_words(n, "in fiecare zi") ||
-                    has_words(n, "in fiecare dimineata")) daily = true;
+                    has_words(n, "in fiecare dimineata")) { daily = true; tomorrow = false; }
                 out.kind = ASSIST_ALARM_SET;
                 out.hour = (uint8_t)h;
                 out.minute = (uint8_t)m;
                 out.daily = daily;
+                out.tomorrow = tomorrow && !daily;
                 return out;
             }
             if (badTime) {
@@ -428,9 +433,22 @@ int32_t alarm_day_key(int year, int month, int day) {
     return (int32_t)(year * 10000 + month * 100 + day);
 }
 
+int32_t fixed_alarm_pick_date(int hour, int minute, int now_hour, int now_minute,
+                              int32_t today_key, int32_t tomorrow_key, bool force_tomorrow) {
+    if (force_tomorrow) return tomorrow_key ? tomorrow_key : today_key;
+    /* still ahead today? (equal minutes already passed) */
+    bool ahead = (hour > now_hour) || (hour == now_hour && minute > now_minute);
+    return (ahead || !tomorrow_key) ? today_key : tomorrow_key;
+}
+
 bool fixed_alarm_due(const fixed_alarm_t &alarm, int hour, int minute, int32_t day_key) {
-    return alarm.enabled && alarm.hour == hour && alarm.minute == minute &&
-           alarm.last_day != day_key;
+    if (!alarm.enabled || alarm.hour != hour || alarm.minute != minute) return false;
+    if (alarm.last_day == day_key) return false;      /* once per day at most */
+    if (alarm.daily) return true;
+    /* One-shot: only on its own day. date_key 0 = an alarm armed by an older
+       firmware that stored no day; keep the old "next time this clock reads"
+       behaviour for it instead of leaving it dead. */
+    return alarm.date_key == 0 || alarm.date_key == day_key;
 }
 
 void fixed_alarm_mark_fired(fixed_alarm_t &alarm, int32_t day_key) {
@@ -439,15 +457,19 @@ void fixed_alarm_mark_fired(fixed_alarm_t &alarm, int32_t day_key) {
 }
 
 fixed_alarm_t fixed_alarm_from_nvs(int32_t on, int32_t hour, int32_t minute,
-                                   int32_t daily, int32_t last_day) {
+                                   int32_t daily, int32_t last_day, int32_t date_key) {
     fixed_alarm_t a{};
     bool valid = on == 1 && hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59 &&
                  (daily == 0 || daily == 1) && last_day >= 0;
+    /* A corrupt date key must never arm an alarm on a random day: keep only a
+       plausible YYYYMMDD, otherwise fall back to the old "any day" behaviour. */
+    if (date_key < 20000101 || date_key > 29991231) date_key = 0;
     if (!valid) return a;
     a.enabled = true;
     a.daily = daily != 0;
     a.hour = (uint8_t)hour;
     a.minute = (uint8_t)minute;
     a.last_day = last_day;
+    a.date_key = (daily != 0) ? 0 : date_key;
     return a;
 }

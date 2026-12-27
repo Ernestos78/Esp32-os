@@ -18,6 +18,7 @@ struct assist_cmd_t {
     uint8_t hour;
     uint8_t minute;
     bool daily;       /* valid for ASSIST_ALARM_SET */
+    bool tomorrow;    /* valid for ASSIST_ALARM_SET: "maine" was said */
     bool temp_only;   /* valid for ASSIST_WEATHER */
     bool bad_time;    /* kind == ASSIST_NONE: an alarm clock had an invalid time
                          (caller must answer an error, not start a timer) */
@@ -29,6 +30,11 @@ struct fixed_alarm_t {
     uint8_t hour;
     uint8_t minute;
     int32_t last_day;   /* YYYYMMDD when it last fired, 0 = never */
+    /* One-shot alarms must ring on one specific day: "alarma maine la 7" said
+       at 06:00 used to ring the same morning because only the clock time was
+       stored. 0 = "any day", which keeps alarms armed by an older firmware
+       working exactly as before. */
+    int32_t date_key;   /* YYYYMMDD the one-shot alarm must fire on, 0 = any */
 };
 
 /* Classifies Romanian voice/text phrases. Returns ASSIST_NONE for questions,
@@ -40,6 +46,11 @@ assist_cmd_t assist_parse(const char *msg);
 bool assist_ring_stop_phrase(const char *msg);
 
 int32_t alarm_day_key(int year, int month, int day);
+/* Day a one-shot alarm must ring on: `today_key` when the clock time is still
+   ahead, otherwise `tomorrow_key`. `force_tomorrow` ("maine") always picks
+   tomorrow. Pure arithmetic so the rule is testable on the host. */
+int32_t fixed_alarm_pick_date(int hour, int minute, int now_hour, int now_minute,
+                              int32_t today_key, int32_t tomorrow_key, bool force_tomorrow);
 bool fixed_alarm_due(const fixed_alarm_t &alarm, int hour, int minute, int32_t day_key);
 /* Daily alarms stay enabled; one-shot alarms disable themselves. */
 void fixed_alarm_mark_fired(fixed_alarm_t &alarm, int32_t day_key);
@@ -47,4 +58,4 @@ void fixed_alarm_mark_fired(fixed_alarm_t &alarm, int32_t day_key);
 /* Rebuild the alarm after a reboot from the persisted NVS values. Missing or
    out-of-range values (hour 24, minute 60, bad flags) give a disabled alarm. */
 fixed_alarm_t fixed_alarm_from_nvs(int32_t on, int32_t hour, int32_t minute,
-                                   int32_t daily, int32_t last_day);
+                                   int32_t daily, int32_t last_day, int32_t date_key);

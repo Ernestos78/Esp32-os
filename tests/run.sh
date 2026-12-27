@@ -96,6 +96,18 @@ run "test_cam (capture/wake/validation)" bash -c \
 run "test_wol (Wake-on-LAN MAC parsing)" bash -c \
   "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_wol test_wol.cpp && $OUT/test_wol"
 
+# Remote-control rules: broker/device validation, strict JSON, command schema,
+# 60 s replay window, duplicate-id ring, rate limiter, reply/state JSON and the
+# read-only rule for remote chat (only the clock is answered locally).
+step "test_remote (MQTT rules: validation, JSON, schema, 60 s window, dedupe, rate limit, read-only chat)"
+if $CXX "${CXXFLAGS[@]}" "${INC[@]}" -fsanitize=address,undefined -fno-omit-frame-pointer \
+     -o "$OUT/test_remote" test_remote.cpp 2>/dev/null; then
+  if ASAN_OPTIONS=detect_leaks=0 "$OUT/test_remote"; then :; else FAILED=1; fi
+else
+  echo "NOTE: no ASan/UBSan support, running without"
+  if $CXX "${CXXFLAGS[@]}" "${INC[@]}" -o "$OUT/test_remote" test_remote.cpp && "$OUT/test_remote"; then :; else FAILED=1; fi
+fi
+
 step "syntax: every firmware source compiles against the stubs"
 for src in "$FW"/*.c; do
   printf '  %-34s ' "$(basename "$src")"
@@ -226,6 +238,30 @@ fi
 step "panel: survives status/config payloads from another firmware version"
 if command -v node >/dev/null 2>&1; then
   if node test_panel_status.mjs; then :; else FAILED=1; fi
+else
+  echo "SKIP: node not installed"
+fi
+
+step "pwa: rules, MQTT codec, assets, CSP, parity with firmware"
+if command -v node >/dev/null 2>&1; then
+  if node test_remote_pwa.mjs; then :; else FAILED=1; fi
+else
+  echo "SKIP: node not installed"
+fi
+
+step "pwa: app behaviour over a fake WebSocket (connect, commands, replies, disconnect)"
+if command -v node >/dev/null 2>&1; then
+  if node test_remote_app.mjs; then :; else FAILED=1; fi
+else
+  echo "SKIP: node not installed"
+fi
+
+step "pwa: JavaScript syntax (ES modules)"
+if command -v node >/dev/null 2>&1; then
+  for f in ../docs/app.js ../docs/remote-core.js ../docs/mqtt-ws.js ../docs/sw.js; do
+    printf '  %-28s ' "$(basename "$f")"
+    if node --input-type=module --check < "$f"; then echo OK; else echo FAIL; FAILED=1; fi
+  done
 else
   echo "SKIP: node not installed"
 fi

@@ -37,6 +37,18 @@ run "test_weather_net (offline, HTTP errors, 15-minute cache)" bash -c \
 run "test_webguard (CSRF origin/host check)" bash -c \
   "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_webguard test_webguard.cpp && $OUT/test_webguard"
 
+# Body decoders: what turns a POST body into settings. Built with ASan/UBSan when
+# the compiler has them, so an out-of-bounds read or signed overflow in the
+# parsers fails here instead of corrupting NVS on the robot.
+step "test_webparams (body decoders, fuzz, sanitizers when available)"
+if $CXX "${CXXFLAGS[@]}" "${INC[@]}" -fsanitize=address,undefined -fno-omit-frame-pointer \
+     -o "$OUT/test_webparams" test_webparams.cpp 2>/dev/null; then
+  if ASAN_OPTIONS=detect_leaks=0 "$OUT/test_webparams"; then :; else FAILED=1; fi
+else
+  echo "NOTE: no ASan/UBSan support, running without"
+  if $CXX "${CXXFLAGS[@]}" "${INC[@]}" -o "$OUT/test_webparams" test_webparams.cpp && "$OUT/test_webparams"; then :; else FAILED=1; fi
+fi
+
 run "test_b64 (RFC 4648, 512 KB body, round-trip)" bash -c \
   "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_b64 test_b64.cpp && $OUT/test_b64"
 
@@ -207,6 +219,13 @@ fi
 step "panel: camera request URL is built once (behavioural)"
 if command -v node >/dev/null 2>&1; then
   if node test_panel_cam_url.mjs; then :; else FAILED=1; fi
+else
+  echo "SKIP: node not installed"
+fi
+
+step "panel: survives status/config payloads from another firmware version"
+if command -v node >/dev/null 2>&1; then
+  if node test_panel_status.mjs; then :; else FAILED=1; fi
 else
   echo "SKIP: node not installed"
 fi

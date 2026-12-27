@@ -28,6 +28,9 @@ run "test_logic (text, durations, intents, OTA auth)" bash -c \
 run "test_assist (alarm + weather commands, schedule, cache)" bash -c \
   "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_assist test_assist.cpp $FW/assist.cpp && $OUT/test_assist"
 
+run "test_confirm (Sigur? Spune da dialog, 10 s window)" bash -c \
+  "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_confirm test_confirm.cpp $FW/confirm.cpp $OUT/host_rtos.o -lpthread && $OUT/test_confirm"
+
 run "test_weather_net (offline, HTTP errors, 15-minute cache)" bash -c \
   "$CXX ${CXXFLAGS[*]} ${INC[*]} -I ../tools/idf_stubs -o $OUT/test_weather_net test_weather_net.cpp $FW/weather_net.cpp && $OUT/test_weather_net"
 

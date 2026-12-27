@@ -15,6 +15,9 @@ typedef enum {
 const char *ai_vision_prompt(vision_mode_t mode);
 /* Routes cJSON allocations to PSRAM (call once at boot). */
 void ai_mem_init(void);
+/* Erase the stored WiFi credentials and restart. Only the confirmation path
+   (main.cpp, after a clear "da") may call this. */
+void ai_erase_wifi_credentials(void);
 bool ai_dispatch_local(const char *msg, char *out_text, size_t out_cap, uint8_t *out_mood, bool *need_vision, vision_mode_t *vision_mode);
 bool ai_stt(const deskbot_cfg_t *c, const int16_t *pcm, int n, std::string &text, std::string &err);
 bool ai_chat(const deskbot_cfg_t *c, const std::string &user, std::string &reply, std::string &err);

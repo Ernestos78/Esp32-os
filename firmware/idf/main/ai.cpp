@@ -11,6 +11,8 @@
 #include "behavior.h"
 #include "thermal.h"
 #include "mem.h"
+#include "confirm.h"
+#include <esp_timer.h>
 #include "b64.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -111,12 +113,17 @@ bool ai_dispatch_local(const char *msg, char *out_text, size_t out_cap, uint8_t 
         char ipbuf[24] = {0};
         net_ip(ipbuf, sizeof(ipbuf));
         snprintf(text_buf, sizeof(text_buf), "IP: %s", ipbuf);
+    } else if (in == INTENT_RESET_WIFI) {
+        /* never erase on the spot: ask, and let main.cpp judge the answer */
+        snprintf(text_buf, sizeof(text_buf), "%s", CONFIRM_ASK_TEXT);
     } else {
         snprintf(text_buf, sizeof(text_buf), "%s", lr.text ? lr.text : "");
     }
 
-    overlay_prio_t prio = (in == INTENT_SHOW_IP) ? OVL_HIGH : OVL_LOW;
-    uint32_t ttl        = (in == INTENT_SHOW_IP) ? 5000 : 4000;
+    overlay_prio_t prio = (in == INTENT_SHOW_IP || in == INTENT_RESET_WIFI) ? OVL_HIGH : OVL_LOW;
+    /* the question has to stay on screen for as long as it can be answered */
+    uint32_t ttl        = (in == INTENT_SHOW_IP) ? 5000
+                        : (in == INTENT_RESET_WIFI) ? (CONFIRM_TIMEOUT_MS + 500) : 4000;
     overlay_push(prio, ttl, text_buf, lr.mood);
 
     bool state_handled = false;
@@ -124,18 +131,13 @@ bool ai_dispatch_local(const char *msg, char *out_text, size_t out_cap, uint8_t 
         case INTENT_ATTENTION:  behavior_trigger_attention(0, 0); state_handled = true; break;
         case INTENT_PAUSE:      behavior_pause(lr.param ? lr.param : 30); state_handled = true; break;
         case INTENT_NIGHT:      behavior_pause(3600); state_handled = true; break;
-        case INTENT_RESET_WIFI: {
-            /* Erase in one committed transaction before rebooting; without the
-               commit a shared batch handle could be reset with the keys intact. */
-            bool batched = config_begin_batch();
-            config_erase_key("ssid");
-            config_erase_key("pass");
-            if (batched) config_commit_batch();
-            vTaskDelay(pdMS_TO_TICKS(300));
-            esp_restart();
+        case INTENT_RESET_WIFI:
+            /* Open the "Sigur? Spune da" window. The erase happens only in
+               ai_erase_wifi_credentials(), called from main.cpp after a clear
+               "da"; silence, a "nu" or any other sentence cancels it. */
+            confirm_request(CONFIRM_KIND_WIFI_ERASE, esp_timer_get_time() / 1000);
             state_handled = true;
             break;
-        }
         default: break;
     }
     if (!state_handled) behavior_on_mood(lr.mood);
@@ -144,6 +146,19 @@ bool ai_dispatch_local(const char *msg, char *out_text, size_t out_cap, uint8_t 
     if (out_mood) *out_mood = lr.mood;
     if (need_vision) *need_vision = false;
     return true;
+}
+
+/* Performs the destructive action. Called only from the confirmation path in
+   main.cpp, after a clear "da"; never from the intent classifier. */
+void ai_erase_wifi_credentials(void) {
+    /* Erase in one committed transaction before rebooting; without the commit a
+       shared batch handle could be reset with the keys intact. */
+    bool batched = config_begin_batch();
+    config_erase_key("ssid");
+    config_erase_key("pass");
+    if (batched) config_commit_batch();
+    vTaskDelay(pdMS_TO_TICKS(300));
+    esp_restart();
 }
 
 static const char *TAG = "ai";

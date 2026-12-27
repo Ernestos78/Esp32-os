@@ -1239,14 +1239,18 @@ try{return await fetch((S.base||"")+path,Object.assign({cache:"no-store",signal:
 finally{clearTimeout(to);}
 }
 /* the robot handles one HTTP request at a time (AI/camera can hold the socket):
-   6 s and one retry, instead of failing the whole panel after 2.6 s */
+   GET requests get 6 s and one retry; other methods fail immediately. */
 async function api(path,init){
 try{return await apiOnce(path,init,6000);}
-catch(e){await new Promise(r=>setTimeout(r,400));return await apiOnce(path,init,6000);}
+catch(e){
+if(((init||{}).method||"GET").toUpperCase()!=="GET")throw e;
+await new Promise(r=>setTimeout(r,400));return await apiOnce(path,init,6000);
+}
 }
 async function post(path,body){
 if(S.demo)return demoEffect(path,body);
 if(!S.live){toast("Neconectat","Configurează adresa robotului din pastila DEMO/LIVE.","warn");return null;}
+if(!S.online){toast("Robot offline","Verifică conexiunea înainte de comandă.","warn");return null;}
 try{
 const r=await api(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body||{})});
 if(!r.ok){if(r.status===409)return await r.json().catch(()=>({ok:false,busy:true}));throw new Error("HTTP "+r.status);}
@@ -1283,12 +1287,12 @@ const txt="Trezesc PC-ul.";
 D.busy=false;D.mood="happy";D.sub=txt;D.subOn=true;
 res={ok:true,demo:true,local:true,text:txt,mood:"happy"};
 }else{
-D.busy=true;D.sub="Gândesc…";D.subOn=true;
-setTimeout(()=>{D.busy=false;
 const r="[happy] Demo: "+(n.indexOf("vezi")>=0?"văd un birou luminat și o siluetă în cadru.":
 n.indexOf("citeste")>=0?"textul din cadru este clar și lizibil.":"te ascult, sunt în mod demonstrativ.");
 const tag=r.match(/^\[(\w+)\]\s*/);if(tag&&POSE[tag[1]])D.mood=tag[1];
-D.sub=r.replace(/^\[\w+\]\s*/,"");D.subOn=true;},1300);
+const txt=r.replace(/^\[\w+\]\s*/,"");
+D.busy=false;D.sub=txt;D.subOn=true;
+res={ok:true,demo:true,local:true,text:txt,mood:D.mood};
 }
 }
 setTimeout(poll,120);

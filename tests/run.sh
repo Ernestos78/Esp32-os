@@ -235,6 +235,13 @@ else
   echo "SKIP: node not installed"
 fi
 
+step "panel: offline commands avoid retry and demo delays"
+if command -v node >/dev/null 2>&1; then
+  if node test_panel_offline.mjs; then :; else FAILED=1; fi
+else
+  echo "SKIP: node not installed"
+fi
+
 step "panel: survives status/config payloads from another firmware version"
 if command -v node >/dev/null 2>&1; then
   if node test_panel_status.mjs; then :; else FAILED=1; fi

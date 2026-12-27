@@ -813,7 +813,7 @@ static bool handleLocalCmd(const std::string &heard, std::string &outText, std::
     /* CONFIRM_OTHER: the question is closed; fall through to normal handling */
   }
   if (animTextHook(heard, outText, outMood)) return true;
-  if (tryInstantLocalCmd(heard, outText, outMood, true)) {
+  if (tryInstantLocalCmd(heard, outText, outMood, false)) {
     return true;
   }
   deskbot_cfg_t snapCfg;

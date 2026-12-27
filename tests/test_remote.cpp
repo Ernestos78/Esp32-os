@@ -373,6 +373,8 @@ static void testLocalChatKind() {
   CHECK(localChatKind("ce ora e") == LocalKind::Time);
   CHECK(localChatKind("Ce oră este acum?") == LocalKind::Time);
   CHECK(localChatKind("cat este ora") == LocalKind::Time);
+  CHECK(localChatKind("cât e ora?") == LocalKind::Time);
+  CHECK(localChatKind("Cât este ceasul acum?") == LocalKind::Time);
   CHECK(localChatKind("ora") == LocalKind::Time);
   CHECK(localChatKind("ceas") == LocalKind::Time);
   CHECK(localChatKind("ora.") == LocalKind::Time);
@@ -395,9 +397,11 @@ static void testLocalChatKind() {
     if (k != LocalKind::None) std::fprintf(stderr, "  must not be local: '%s'\n", s);
     CHECK(k == LocalKind::None);
   }
-  // word-boundary guard: "ce oras" is not a clock question
+  // word-boundary guard: "ce oras"/"cat e orasul" are not clock questions
   CHECK(localChatKind("ce oras") == LocalKind::None);
   CHECK(localChatKind("ce oras imi place") == LocalKind::None);
+  CHECK(localChatKind("cat e orasul") == LocalKind::None);
+  CHECK(localChatKind("cât e orașul") == LocalKind::None);
   // clock questions with extra words still work as Time (only when exact clock phrase present)
   CHECK(localChatKind("spune-mi ce ora e") == LocalKind::Time);
   CHECK(localChatKind("cat este ora acum") == LocalKind::Time);

@@ -49,32 +49,6 @@ export function validCmdId(s) {
   return /^[A-Za-z0-9_-]{1,32}$/.test(String(s || ""));
 }
 
-// Same host rules as remote_core.h: DNS labels only, no scheme/slash/space.
-export function validHost(host) {
-  const h = String(host || "");
-  const n = h.length;
-  if (n < 4 || n > LIMITS.maxHost) return false;
-  if (h[0] === "." || h[n - 1] === ".") return false;
-  let label = 0;
-  for (let i = 0; i < n; i++) {
-    const c = h[i];
-    if (c === ".") {
-      if (label === 0) return false;
-      label = 0;
-      continue;
-    }
-    if (c === "-") {
-      if (label === 0) return false;
-      if (i + 1 < n && (h[i + 1] === "." || h[i + 1] === "-")) return false;
-    } else if (!/[A-Za-z0-9]/.test(c)) {
-      return false;
-    }
-    label++;
-    if (label > 63) return false;
-  }
-  return label > 0;
-}
-
 // Broker URL for the browser: TLS WebSocket only, credentials never in the URL.
 export function validateWssUrl(raw) {
   const s = String(raw || "").trim();

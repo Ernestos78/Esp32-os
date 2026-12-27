@@ -211,6 +211,7 @@ static bool remoteChatActive = false;
 static std::atomic<bool> webWakeReq{false}, webShowIpReq{false};
 static std::atomic<int> webAnimReq{-1};
 static std::atomic<bool> modelDetectReq{false};
+static std::atomic<bool> modelDetectBusy{false};   // TLS model probe counts as AI load for MQTT RAM priority
 static std::atomic<bool> webEyesDirty{false};
 static deskbot_eyes_cfg_t webEyesReq = {0.0f, 0.0f, 1.0f, 1.0f, 1.0f, true, false};
 
@@ -1296,7 +1297,10 @@ static void askWorker(void *) {
       setStage("AI_MODELS");
       deskbot_cfg_t c;
       copyCfgSafe(&c);
+      modelDetectBusy.store(true, std::memory_order_release);
+      remote_ai_begin();
       ai_autodetect(&c);
+      modelDetectBusy.store(false, std::memory_order_release);
       setStage("IDLE");
       continue;
     }
@@ -1395,7 +1399,10 @@ static void auditStackWatermarks(void) {
 static void modelDetectTask(void *) {
   deskbot_cfg_t c;
   copyCfgSafe(&c);
+  modelDetectBusy.store(true, std::memory_order_release);
+  remote_ai_begin();
   ai_autodetect(&c);
+  modelDetectBusy.store(false, std::memory_order_release);
   vTaskDelete(nullptr);
 }
 
@@ -1690,7 +1697,8 @@ extern "C" void app_main(void) {
 
     /* Remote control: lifecycle/backoff + apply one validated MQTT command.
        MQTT is stopped automatically when RAM is needed by an AI request. */
-    remote_tick((uint32_t)now, askBusy.load(), net_connected(), net_time(nullptr, nullptr, nullptr, nullptr, nullptr));
+    remote_tick((uint32_t)now, askBusy.load() || modelDetectBusy.load(), net_connected(),
+                net_time(nullptr, nullptr, nullptr, nullptr, nullptr));
     {
       remote::Command rc;
       while (remote_poll_command(&rc)) remoteApplyCommand(rc);

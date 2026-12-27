@@ -617,7 +617,8 @@ inline LocalKind localChatKind(const char *msg) {
   std::string n = norm_text(msg ? msg : "");
   if (n.empty()) return LocalKind::None;
   if (n == "ceas" || n == "ora" || n.find("cat e ceasul") != std::string::npos ||
-      has_words(n, "ce ora") || n.find("cat este ora") != std::string::npos) return LocalKind::Time;
+      n.find("cat este ora") != std::string::npos || has_words(n, "ce ora") ||
+      has_words(n, "cat e ora") || has_words(n, "cat este ceasul")) return LocalKind::Time;
   return LocalKind::None;
 }
 

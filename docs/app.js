@@ -7,11 +7,15 @@ import { MqttWsClient } from "./mqtt-ws.js";
 const $ = (id) => document.getElementById(id);
 const STORE_KEY = "deskbot.remote.settings";
 const ACK_TIMEOUT_MS = 15000;
+// Chat can wait for a provider fallback on the robot; the AI request itself
+// uses a 30 s network timeout per provider.
+const CHAT_TIMEOUT_MS = 65000;
 
 let client = null;
 let topics = null;
 let settings = { url: "", user: "", pass: "", device: "" };
 const pending = new Map();
+const lateChat = new Set();          // chat ids that timed out but are still awaited
 
 function logLine(text, cls, meta) {
   const box = $("respLog");
@@ -40,6 +44,7 @@ function chatLine(text, cls, meta) {
     el.appendChild(sm);
   }
   box.appendChild(el);
+  while (box.children.length > 60) box.removeChild(box.firstChild);
   box.scrollTop = box.scrollHeight;
   return el;
 }
@@ -176,6 +181,14 @@ function onBrokerState(state, detail) {
   }
 }
 
+function showChatReply(rep) {
+  if (rep.ok) {
+    chatLine(rep.text || "(răspuns gol)", "bot", rep.mood ? "expresie: " + rep.mood : "");
+  } else {
+    chatLine("Eroare: " + (rep.error || "AI indisponibil") + (rep.text ? " — " + rep.text : ""), "err");
+  }
+}
+
 function failPending(reason) {
   for (const [id, p] of pending) {
     clearTimeout(p.timer);
@@ -209,18 +222,15 @@ function onMessage(topic, payload) {
       clearTimeout(p.timer);
       pending.delete(rep.id);
       if (p.kind === "chat") {
-        if (rep.ok) {
-          if (p.el) { p.el.classList.remove("me"); p.el.classList.add("bot"); }
-          chatLine(rep.text || "(răspuns gol)", "bot", rep.mood ? "expresie: " + rep.mood : "");
-        } else {
-          if (p.el) p.el.classList.add("err");
-          chatLine("Eroare: " + (rep.error || "AI indisponibil") + (rep.text ? " — " + rep.text : ""), "err");
-        }
+        showChatReply(rep);
       } else if (rep.ok) {
         logLine(`${p.kind}: OK`, "", rep.text || "");
       } else {
         logLine(`${p.kind}: eroare — ${rep.error || "necunoscută"}`, "err", rep.text || "");
       }
+    } else if (rep.id && lateChat.has(rep.id)) {
+      lateChat.delete(rep.id);
+      showChatReply(rep);
     } else {
       logLine("Răspuns: " + (rep.text || (rep.ok ? "OK" : rep.error || "eroare")), rep.ok ? "" : "err");
     }
@@ -253,16 +263,18 @@ function sendCommand(kind, fields) {
     el = chatLine(cmd.text, "me", "eu · " + new Date().toLocaleTimeString("ro-RO"));
   }
   const p = { kind, el, timer: 0 };
+  const waitMs = kind === "chat" ? CHAT_TIMEOUT_MS : ACK_TIMEOUT_MS;
   p.timer = setTimeout(() => {
     if (!pending.has(cmd.id)) return;
     pending.delete(cmd.id);
     if (kind === "chat") {
-      if (el) el.classList.add("err");
-      chatLine("Timeout: robotul nu a răspuns în 15 s.", "err");
+      chatLine("Răspunsul întârzie. Robotul încă procesează; răspunsul apare când vine.", "err");
+      lateChat.add(cmd.id);
+      while (lateChat.size > 16) lateChat.delete(lateChat.values().next().value);
     } else {
       logLine(`${kind}: timeout (fără răspuns de la robot)`, "err");
     }
-  }, ACK_TIMEOUT_MS);
+  }, waitMs);
   pending.set(cmd.id, p);
   logLine(`→ ${kind}`, "", payload);
 }
@@ -300,6 +312,7 @@ function connectBroker(ev) {
   saveSettings();
   if (client) client.disconnect();
   pending.clear();
+  lateChat.clear();
   topics = topicsFor(device);
   const tl = $("topicLine");
   if (tl) tl.textContent = `${topics.cmd}  ·  ${topics.state}  ·  ${topics.resp}`;

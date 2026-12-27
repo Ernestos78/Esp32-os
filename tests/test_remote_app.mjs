@@ -58,6 +58,7 @@ class FakeEl {
     return [];
   }
   get lastChild() { return this.children[this.children.length - 1] || null; }
+  get firstChild() { return this.children[0] || null; }
   click() { this.dispatch("click"); }
 }
 
@@ -133,8 +134,6 @@ function check(name, fn) {
 }
 const eq = assert.deepEqual;
 const ok = assert.ok;
-const tick = () => new Promise((r) => setTimeout(r, 0));
-
 await import("../docs/app.js");
 
 const el = (id) => els.get(id);
@@ -143,7 +142,6 @@ const logText = () => el("respLog").children.map(textOf);
 const chatText = () => el("chatLog").children.map(textOf);
 const lastSent = (ws) => mqtt.decodePacket(ws.sent[ws.sent.length - 1], 0);
 const sentTypes = (ws) => ws.sent.map((b) => mqtt.decodePacket(b, 0));
-const pubTopic = (ws, name) => "deskbot/" + name + "/" + ({ cmd: "cmd", state: "state", resp: "resp" }[name]);
 const CMD = "deskbot/deskbot-a1b2c3/cmd";
 const STATE = "deskbot/deskbot-a1b2c3/state";
 const RESP = "deskbot/deskbot-a1b2c3/resp";
@@ -353,8 +351,9 @@ check("chat: text goes to cmd, reply replaces the pending bubble", () => {
   const last = el("chatLog").children[1];
   ok(last.classList.contains("bot"));
   ok(textOf(last).includes("Nu pot face asta de la distanță."));
-  ok(!el("chatLog").children[0].classList.contains("me"));
-  ok(el("chatLog").children[0].classList.contains("bot"));
+  // the user's own bubble stays a user bubble
+  ok(el("chatLog").children[0].classList.contains("me"));
+  ok(!el("chatLog").children[0].classList.contains("bot"));
 
   // AI failure reply is shown as an error and marks the bubble
   el("chatText").value = "ce vezi";
@@ -364,6 +363,7 @@ check("chat: text goes to cmd, reply replaces the pending bubble", () => {
   const lastErr = el("chatLog").children[el("chatLog").children.length - 1];
   ok(lastErr.classList.contains("err"));
   ok(textOf(lastErr).includes("Eroare: ai"));
+  ok(el("chatLog").children[2].classList.contains("me"));
 
   // a reply for an unknown id is logged, not dropped silently
   const n = el("respLog").children.length;
@@ -435,6 +435,4 @@ if (failed) {
   process.exit(1);
 }
 console.log(`test_remote_app: ${checks} checks passed`);
-void tick;
-void pubTopic;
 process.exit(0);

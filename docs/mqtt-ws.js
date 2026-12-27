@@ -194,6 +194,8 @@ export class MqttWsClient {
 
   _open() {
     this._clearPing();
+    this.rx = new Uint8Array(0);          // never mix bytes from an old socket
+    this.pingPending = false;
     try {
       if (typeof WebSocket === "undefined") throw new Error("WebSocket indisponibil");
       this.ws = new WebSocket(this.url, "mqtt");

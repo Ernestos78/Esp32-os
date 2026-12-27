@@ -30,19 +30,6 @@ const ok = assert.ok;
 const NOW = 1800000000;
 
 // ---------------------------------------------------------------- validation
-check("host rules match firmware cases", () => {
-  for (const h of ["abc123.s1.eu.hivemq.cloud", "broker.example.com", "mqtt.local", "a-b.c-d.example"]) {
-    ok(core.validHost(h), h);
-  }
-  for (const h of ["", "abc", "mqtts://broker.example.com", "wss://b.example.com:8884/mqtt", "b.example.com/path",
-    "b.example.com:8883", "bad host.com", ".example.com", "example.com.", "exa..mple.com", "-bad.example.com",
-    "bad-.example.com", "bad..example.com", "a".repeat(97), "a".repeat(64) + ".com"]) {
-    ok(!core.validHost(h), h);
-  }
-  ok(core.validHost("a".repeat(63)));
-  ok(core.validHost("a".repeat(63) + ".com"));
-});
-
 check("device id rules", () => {
   for (const d of ["deskbot-a1b2c3", "abc", "a-1", "123456789012345678901234"]) ok(core.validDeviceId(d), d);
   for (const d of ["ab", "1234567890123456789012345", "Deskbot", "-abc", "abc-", "a b", "a/b", "a#b", "a+b", "", null]) {
@@ -410,6 +397,11 @@ check("index.html: CSP, no inline script, local assets only", () => {
 });
 
 check("app.js / remote-core.js / mqtt-ws.js / sw.js stay offline and secret-free", () => {
+  // chat waits longer than a simple ack because the AI request can take up to 30 s per provider
+  const appSrc = read("app.js");
+  const ack = Number((appSrc.match(/ACK_TIMEOUT_MS = (\d+)/) || [])[1]);
+  const chat = Number((appSrc.match(/CHAT_TIMEOUT_MS = (\d+)/) || [])[1]);
+  ok(ack > 0 && chat > 30000 && chat > ack, `timeouts ack=${ack} chat=${chat}`);
   for (const f of ["app.js", "remote-core.js", "mqtt-ws.js", "sw.js", "style.css"]) {
     const txt = read(f);
     ok(!/https?:\/\//.test(txt), f + " must not contain http(s) URLs");

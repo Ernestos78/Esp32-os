@@ -193,8 +193,8 @@ void onMqttData(const esp_mqtt_event_t *e) {
   /* Clean-session rule: retained commands are never executed (a retained
      "say"/"alarm" left on the broker must not replay on every subscribe). */
   if (e->retain) return;
-  if (e->topic_len != (int)strlen(g_topics.cmd) ||
-      !e->topic || strncmp(e->topic, g_topics.cmd, (size_t)e->topic_len) != 0) return;
+  if (!e->topic || e->topic_len != (int)strlen(g_topics.cmd) ||
+      strncmp(e->topic, g_topics.cmd, (size_t)e->topic_len) != 0) return;
   /* Fragmented (larger than the 1 KB buffer) or empty frames are dropped. */
   if (e->current_data_offset != 0 || e->data_len != e->total_data_len) return;
   if (!e->data || e->data_len <= 0 || e->data_len > (int)remote::kMaxMsgBytes) return;
@@ -504,7 +504,7 @@ void remote_tick(uint32_t now_ms, bool ai_busy, bool net_ok, bool time_ok) {
   }
 
   if (!g_client) {
-    if (g_nextAttempt != 0 && now_ms < g_nextAttempt) {
+    if (g_nextAttempt != 0 && (int32_t)(now_ms - g_nextAttempt) < 0) {
       /* waiting out a start failure/backoff */
       unlock(g_lifeMux);
       return;
@@ -560,13 +560,22 @@ void remote_tick(uint32_t now_ms, bool ai_busy, bool net_ok, bool time_ok) {
     unlock(g_lifeMux);
     return;
   }
-  if (now_ms >= g_nextAttempt) {
+  if ((int32_t)(now_ms - g_nextAttempt) >= 0) {
     g_nextAttempt = 0;
     g_startedAt = now_ms;
     if (esp_mqtt_client_reconnect(g_client) == ESP_OK) {
       setState(State::Connecting);
     } else {
-      scheduleRetry(now_ms);   /* client not waiting for reconnect yet */
+      /* The client is not waiting for a reconnect (for example its task
+         already stopped). Drop it; the next retry starts a fresh client. */
+      esp_mqtt_client_disconnect(g_client);
+      esp_mqtt_client_stop(g_client);
+      esp_mqtt_client_destroy(g_client);
+      g_client = nullptr;
+      g_connected.store(false);
+      g_prevConnected = false;
+      scheduleRetry(now_ms);
+      setState(State::Backoff);
     }
   }
   unlock(g_lifeMux);

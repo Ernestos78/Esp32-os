@@ -156,6 +156,19 @@ static void test_intents() {
   CHECK(intent_classify("citeste asta", &r) == INTENT_VISION_READ && r.vision_mode == 1);
   CHECK(intent_classify("verifica piesa", &r) == INTENT_VISION_DEFECT && r.vision_mode == 2);
   CHECK(intent_classify("numara persoane", &r) == INTENT_VISION_COUNT && r.vision_mode == 3);
+  // the vision phrases are orders, not topics: they must open the sentence
+  CHECK(intent_classify("ce vezi acum", &r) == INTENT_VISION_SEE);
+  CHECK(intent_classify("Ce vezi?", &r) == INTENT_VISION_SEE);
+  CHECK(intent_classify("hei, ce vezi?", &r) == INTENT_VISION_SEE);
+  CHECK(intent_classify("de ce vezi asa de bine", &r) == INTENT_NONE);      // was VISION_SEE
+  CHECK(intent_classify("nu stiu ce vezi tu", &r) == INTENT_NONE);          // was VISION_SEE
+  CHECK(intent_classify("de ce citeste asta mereu", &r) == INTENT_NONE);    // same shape
+  CHECK(intent_classify("poti sa citesti asta", &r) == INTENT_NONE);        // question, not order
+  CHECK(intent_classify("spune-mi ce vezi", &r) == INTENT_VISION_SEE);      // two call-in words
+  CHECK(intent_classify("ce vezi tu?", &r) == INTENT_VISION_SEE);
+  CHECK(intent_classify("citește asta", &r) == INTENT_VISION_READ);
+  CHECK(intent_classify("numără persoane", &r) == INTENT_VISION_COUNT);
+  CHECK(intent_classify("verifică piesa", &r) == INTENT_VISION_DEFECT);
   // normal chat is not hijacked
   CHECK(intent_classify("spune-mi o gluma", &r) == INTENT_NONE);
   CHECK(intent_classify("", &r) == INTENT_NONE);

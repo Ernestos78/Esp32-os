@@ -114,24 +114,24 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen text-[#eceff3] flex flex-col">
+    <div className="min-h-screen text-[#f1f5f7] flex flex-col">
       {/* Exact 3-zone Top Bar Contract */}
-      <header className="sticky top-0 z-20 bg-[#0e1114]/95 backdrop-blur-sm border-b border-[#262c33]">
+      <header className="sticky top-0 z-20 bg-[#0b1016]/95 backdrop-blur-sm border-b border-[#263441]">
         <div className="max-w-[1200px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
           {/* Zone 1: Single text element wordmark */}
           <button
             type="button"
             onClick={() => handleTabChange('preview')}
-            className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-[#eceff3] whitespace-nowrap shrink-0 hover:text-[#4cc2a1] transition-colors"
+            className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-[#f1f5f7] whitespace-nowrap shrink-0 hover:text-[#58d6b0] transition-colors"
             style={{ fontFamily: 'var(--font-display)' }}
           >
             {/* Ochii Deskbot care clipesc (aceeași animație ca în panoul robotului) */}
             <svg className="deskbot-eyes shrink-0" width="27" height="19" viewBox="0 0 38 26" aria-hidden="true">
-              <rect x="2" y="6" width="13" height="15" rx="4" fill="#4cc2a1" />
-              <rect x="23" y="6" width="13" height="15" rx="4" fill="#4cc2a1" />
+              <rect x="2" y="6" width="13" height="15" rx="4" fill="#58d6b0" />
+              <rect x="23" y="6" width="13" height="15" rx="4" fill="#58d6b0" />
               <rect className="lid" x="2" y="6" width="13" height="15" rx="4" />
               <rect className="lid" x="23" y="6" width="13" height="15" rx="4" />
-              <rect x="16" y="22" width="6" height="2" rx="1" fill="#4cc2a1" />
+              <rect x="16" y="22" width="6" height="2" rx="1" fill="#58d6b0" />
             </svg>
             Deskbot Studio
           </button>
@@ -148,8 +148,8 @@ export default function App() {
                   aria-current={active ? 'page' : undefined}
                   className={`py-1 text-sm font-medium transition-colors whitespace-nowrap shrink-0 border-b-2 ${
                     active
-                      ? 'text-[#eceff3] border-[#4cc2a1]'
-                      : 'text-[#94a0ad] border-transparent hover:text-[#eceff3]'
+                      ? 'text-[#f1f5f7] border-[#58d6b0]'
+                      : 'text-[#9aa8b5] border-transparent hover:text-[#f1f5f7]'
                   }`}
                 >
                   {item.label}
@@ -163,7 +163,7 @@ export default function App() {
             type="button"
             onClick={() => void handleDownloadZip()}
             disabled={zipBusy}
-            className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#4cc2a1] text-[#06201a] hover:bg-[#5ed1b1] disabled:opacity-60 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#58d6b0] text-[#06251d] hover:bg-[#78e5c5] disabled:opacity-60 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
             {zipBusy ? 'Se generează...' : 'Descarcă ZIP'}
@@ -172,7 +172,7 @@ export default function App() {
 
         {/* Mobile secondary row only (< md) */}
         <nav
-          className="md:hidden border-t border-[#1e242b] px-4 flex items-center gap-4 overflow-x-auto h-11"
+          className="md:hidden border-t border-[#263441] px-4 flex items-center gap-4 overflow-x-auto h-11"
           aria-label="Navigare mobilă"
         >
           {NAV_ITEMS.map((item) => {
@@ -184,7 +184,7 @@ export default function App() {
                 onClick={() => handleTabChange(item.id)}
                 aria-current={active ? 'page' : undefined}
                 className={`py-1.5 text-xs font-medium whitespace-nowrap shrink-0 border-b-2 transition-colors ${
-                  active ? 'text-[#eceff3] border-[#4cc2a1]' : 'text-[#94a0ad] border-transparent'
+                  active ? 'text-[#f1f5f7] border-[#58d6b0]' : 'text-[#9aa8b5] border-transparent'
                 }`}
               >
                 {item.label}
@@ -196,15 +196,15 @@ export default function App() {
 
       {tab === 'preview' ? (
         <main className="flex-1 w-full flex flex-col min-h-0">
-          <div className="bg-[#11151a] border-b border-[#262c33] px-4 sm:px-6 h-10 flex items-center justify-between gap-4 text-xs text-[#94a0ad]">
+          <div className="bg-[#0f151c] border-b border-[#263441] px-4 sm:px-6 h-10 flex items-center justify-between gap-4 text-xs text-[#9aa8b5]">
             <span className="truncate">
-              Preview live: <code className="text-[#eceff3]">firmware/idf/main/index.html</code> (oglinda din <code className="text-[#eceff3]">webserver.cpp</code>)
+              Preview live: <code className="text-[#f1f5f7]">firmware/idf/main/index.html</code> (oglinda din <code className="text-[#f1f5f7]">webserver.cpp</code>)
             </span>
             <a
               href="/api/preview-html"
               target="_blank"
               rel="noopener noreferrer"
-              className="text-[#4cc2a1] hover:underline whitespace-nowrap shrink-0 font-medium"
+              className="text-[#58d6b0] hover:underline whitespace-nowrap shrink-0 font-medium"
             >
               Deschide pe ecran complet
             </a>
@@ -212,16 +212,16 @@ export default function App() {
           <iframe
             src="/api/preview-html"
             title="Deskbot Web UI Preview"
-            className="w-full flex-1 border-0 bg-[#0b0e12]"
+            className="w-full flex-1 border-0 bg-[#0b1016]"
             style={{ minHeight: 'calc(100vh - 6.5rem)' }}
           />
         </main>
       ) : (
         <main className="flex-1 w-full max-w-[1200px] mx-auto px-4 sm:px-6 py-6 sm:py-8">
           {dlError && (
-            <div role="alert" className="mb-4 rounded-xl border border-[#e06c75]/50 bg-[#211416] px-4 py-3 text-xs text-[#f29aa2] flex items-center justify-between gap-3">
+            <div role="alert" className="mb-4 rounded-xl border border-[#f08080]/50 bg-[#2b1b20] px-4 py-3 text-xs text-[#f4a3a3] flex items-center justify-between gap-3">
               <span>{dlError}</span>
-              <button type="button" onClick={() => setDlError('')} className="text-[#eceff3] hover:underline shrink-0">
+              <button type="button" onClick={() => setDlError('')} className="text-[#f1f5f7] hover:underline shrink-0">
                 Închide
               </button>
             </div>
@@ -237,11 +237,11 @@ export default function App() {
           {(tab === 'files' || tab === 'audit' || tab === 'flash') && (
             <>
               {bundleError ? (
-                <div className="rounded-2xl border border-[#e06c75]/50 bg-[#211416] p-6 text-sm text-[#f29aa2]">
+                <div className="rounded-2xl border border-[#f08080]/50 bg-[#2b1b20] p-6 text-sm text-[#f4a3a3]">
                   Nu am putut încărca pachetul de fișiere: {bundleError}
                 </div>
               ) : !bundle ? (
-                <div className="rounded-2xl border border-[#262c33] bg-[#15191e] p-12 text-center text-sm text-[#94a0ad]">
+                <div className="rounded-2xl border border-[#263441] bg-[#111820] p-12 text-center text-sm text-[#9aa8b5]">
                   Se încarcă fișierele Deskbot...
                 </div>
               ) : tab === 'files' ? (
@@ -257,8 +257,8 @@ export default function App() {
       )}
 
       {tab !== 'preview' && (
-        <footer className="border-t border-[#1e242b] py-5">
-          <div className="max-w-[1200px] mx-auto px-4 sm:px-6 flex flex-wrap items-center justify-between gap-2 text-xs text-[#7c8794]">
+        <footer className="border-t border-[#263441] py-5">
+          <div className="max-w-[1200px] mx-auto px-4 sm:px-6 flex flex-wrap items-center justify-between gap-2 text-xs text-[#82929f]">
             <span>Deskbot ESP-IDF · Licență {bundle?.licenta ?? 'GPL-3.0'} · Studio local · robot: http://deskbot.local</span>
             <span className="tabular-nums">
               {bundle ? `${bundle.totalFiles} fișiere verificate` : 'ESP32-S3 N16R8'}

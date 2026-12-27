@@ -60,14 +60,14 @@ export function BundleExplorerView({ bundle }: BundleExplorerViewProps) {
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-[#eceff3] tracking-tight">Fișiere pachet Deskbot</h1>
-          <p className="text-sm text-[#94a0ad] mt-1 tabular-nums">
+          <h1 className="text-xl font-semibold text-[#f1f5f7] tracking-tight">Fișiere pachet Deskbot</h1>
+          <p className="text-sm text-[#9aa8b5] mt-1 tabular-nums">
             {bundle.totalFiles} fișiere · {formatBytes(bundle.totalBytes)} · Licență {bundle.licenta}
           </p>
         </div>
 
         <div className="relative w-full sm:w-72">
-          <Search className="w-4 h-4 text-[#7c8794] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
+          <Search className="w-4 h-4 text-[#82929f] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
           <label htmlFor="bundle-search" className="sr-only">Caută fișier sau cod</label>
           <input
             id="bundle-search"
@@ -75,7 +75,7 @@ export function BundleExplorerView({ bundle }: BundleExplorerViewProps) {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Caută nume fișier sau cod..."
-            className="w-full pl-9 pr-3 py-2 text-sm bg-[#15191e] border border-[#262c33] rounded-lg text-[#eceff3] placeholder:text-[#6f7b89] focus:outline-none focus:border-[#4cc2a1]"
+            className="w-full pl-9 pr-3 py-2 text-sm bg-[#111820] border border-[#263441] rounded-lg text-[#f1f5f7] placeholder:text-[#6f7f8d] focus:outline-none focus:border-[#58d6b0]"
           />
         </div>
       </div>
@@ -91,8 +91,8 @@ export function BundleExplorerView({ bundle }: BundleExplorerViewProps) {
             onClick={() => setCategory(cat)}
             className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
               category === cat
-                ? 'bg-[#122923] border-[#4cc2a1] text-[#4cc2a1]'
-                : 'bg-[#15191e] border-[#262c33] text-[#94a0ad] hover:text-[#eceff3]'
+                ? 'bg-[#12352c] border-[#58d6b0] text-[#58d6b0]'
+                : 'bg-[#111820] border-[#263441] text-[#9aa8b5] hover:text-[#f1f5f7]'
             }`}
           >
             {cat}
@@ -102,13 +102,13 @@ export function BundleExplorerView({ bundle }: BundleExplorerViewProps) {
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         {/* File list */}
-        <aside className="lg:col-span-4 bg-[#15191e] border border-[#262c33] rounded-2xl overflow-hidden flex flex-col max-h-[640px]">
-          <div className="px-4 py-3 border-b border-[#262c33] text-xs text-[#94a0ad] tabular-nums">
+        <aside className="lg:col-span-4 bg-[#111820] border border-[#263441] rounded-2xl overflow-hidden flex flex-col max-h-[640px]">
+          <div className="px-4 py-3 border-b border-[#263441] text-xs text-[#9aa8b5] tabular-nums">
             {filtered.length} din {bundle.totalFiles} afișate
           </div>
-          <div className="overflow-y-auto code-scroll divide-y divide-[#20262d] flex-1">
+          <div className="overflow-y-auto code-scroll divide-y divide-[#263441] flex-1">
             {filtered.length === 0 ? (
-              <p className="p-6 text-sm text-[#94a0ad] text-center">Niciun fișier nu corespunde căutării.</p>
+              <p className="p-6 text-sm text-[#9aa8b5] text-center">Niciun fișier nu corespunde căutării.</p>
             ) : (
               filtered.map((file) => {
                 const isActive = activeFile?.path === file.path;
@@ -118,18 +118,18 @@ export function BundleExplorerView({ bundle }: BundleExplorerViewProps) {
                     type="button"
                     onClick={() => setSelectedPath(file.path)}
                     className={`w-full text-left px-4 py-2.5 transition-colors flex items-start justify-between gap-3 ${
-                      isActive ? 'bg-[#122923]' : 'hover:bg-[#1b2026]'
+                      isActive ? 'bg-[#12352c]' : 'hover:bg-[#17212b]'
                     }`}
                   >
                     <div className="min-w-0">
-                      <div className={`text-sm font-mono truncate ${isActive ? 'text-[#4cc2a1] font-medium' : 'text-[#eceff3]'}`}>
+                      <div className={`text-sm font-mono truncate ${isActive ? 'text-[#58d6b0] font-medium' : 'text-[#f1f5f7]'}`}>
                         {file.name}
                       </div>
-                      <div className="text-[11px] font-mono text-[#7c8794] truncate mt-0.5">{file.path}</div>
+                      <div className="text-[11px] font-mono text-[#82929f] truncate mt-0.5">{file.path}</div>
                     </div>
-                    <div className="text-[11px] font-mono text-[#94a0ad] tabular-nums text-right shrink-0 mt-0.5">
+                    <div className="text-[11px] font-mono text-[#9aa8b5] tabular-nums text-right shrink-0 mt-0.5">
                       <div>{file.lines} ln</div>
-                      <div className="text-[#7c8794]">{formatBytes(file.bytes)}</div>
+                      <div className="text-[#82929f]">{formatBytes(file.bytes)}</div>
                     </div>
                   </button>
                 );
@@ -139,45 +139,45 @@ export function BundleExplorerView({ bundle }: BundleExplorerViewProps) {
         </aside>
 
         {/* Code viewer */}
-        <section className="lg:col-span-8 bg-[#15191e] border border-[#262c33] rounded-2xl overflow-hidden flex flex-col max-h-[640px]">
+        <section className="lg:col-span-8 bg-[#111820] border border-[#263441] rounded-2xl overflow-hidden flex flex-col max-h-[640px]">
           {activeFile ? (
             <>
-              <div className="px-4 py-3 border-b border-[#262c33] flex flex-wrap items-center justify-between gap-3">
+              <div className="px-4 py-3 border-b border-[#263441] flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0 flex items-center gap-2">
-                  <FileCode className="w-4 h-4 text-[#4cc2a1] shrink-0" aria-hidden="true" />
-                  <span className="text-sm font-mono text-[#eceff3] truncate">{activeFile.path}</span>
+                  <FileCode className="w-4 h-4 text-[#58d6b0] shrink-0" aria-hidden="true" />
+                  <span className="text-sm font-mono text-[#f1f5f7] truncate">{activeFile.path}</span>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <span className="text-xs font-mono text-[#94a0ad] tabular-nums hidden sm:inline">
+                  <span className="text-xs font-mono text-[#9aa8b5] tabular-nums hidden sm:inline">
                     {activeFile.lines} linii · {formatBytes(activeFile.bytes)}
                   </span>
                   <button
                     type="button"
                     onClick={() => void handleCopy()}
-                    className="px-2.5 py-1.5 text-xs font-medium rounded-md border border-[#262c33] bg-[#0e1114] text-[#eceff3] hover:border-[#4cc2a1] transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    className="px-2.5 py-1.5 text-xs font-medium rounded-md border border-[#263441] bg-[#0b1016] text-[#f1f5f7] hover:border-[#58d6b0] transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
                   >
-                    {copied ? <Check className="w-3.5 h-3.5 text-[#4cc2a1]" aria-hidden="true" /> : <Copy className="w-3.5 h-3.5" aria-hidden="true" />}
+                    {copied ? <Check className="w-3.5 h-3.5 text-[#58d6b0]" aria-hidden="true" /> : <Copy className="w-3.5 h-3.5" aria-hidden="true" />}
                     {copied ? 'Copiat' : 'Copiază'}
                   </button>
                   <button
                     type="button"
                     onClick={handleDownloadFile}
-                    className="px-2.5 py-1.5 text-xs font-medium rounded-md border border-[#262c33] bg-[#0e1114] text-[#eceff3] hover:border-[#4cc2a1] transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    className="px-2.5 py-1.5 text-xs font-medium rounded-md border border-[#263441] bg-[#0b1016] text-[#f1f5f7] hover:border-[#58d6b0] transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
                   >
                     <Download className="w-3.5 h-3.5" aria-hidden="true" />
                     Descarcă
                   </button>
                 </div>
               </div>
-              <div className="flex-1 overflow-auto code-scroll bg-[#0e1114] p-4">
+              <div className="flex-1 overflow-auto code-scroll bg-[#0b1016] p-4">
                 <table className="w-full border-collapse font-mono text-xs leading-5">
                   <tbody>
                     {codeLines.map((line, i) => (
-                      <tr key={i} className="hover:bg-[#15191e]/60">
-                        <td className="select-none pr-4 text-right text-[#596470] tabular-nums align-top w-10">
+                      <tr key={i} className="hover:bg-[#111820]/60">
+                        <td className="select-none pr-4 text-right text-[#6f7f8d] tabular-nums align-top w-10">
                           {i + 1}
                         </td>
-                        <td className="whitespace-pre text-[#dce2ea]">{line || ' '}</td>
+                        <td className="whitespace-pre text-[#d7e0e7]">{line || ' '}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -185,7 +185,7 @@ export function BundleExplorerView({ bundle }: BundleExplorerViewProps) {
               </div>
             </>
           ) : (
-            <div className="p-8 text-sm text-[#94a0ad] text-center">Selectează un fișier pentru vizualizare.</div>
+            <div className="p-8 text-sm text-[#9aa8b5] text-center">Selectează un fișier pentru vizualizare.</div>
           )}
         </section>
       </div>

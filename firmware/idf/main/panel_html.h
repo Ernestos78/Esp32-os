@@ -5,7 +5,7 @@ static const char INDEX_HTML[] = R"DESKBOT_HTML(<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#0a0a0c">
+<meta name="theme-color" content="#0b1016">
 <meta name="color-scheme" content="dark">
 <title>Deskbot · Consolă ESP32-S3</title>
 <style>
@@ -2307,6 +2307,32 @@ main .sec-head{display:none}
 .chatrow .mic{background:var(--bg-2);border:1px solid var(--bd-2);color:var(--tx-1);cursor:pointer}
 .chatrow .send{background:#8fb4ff;color:#0b1630;border:0}
 #faceTitle{display:none;margin:0;font:700 21px system-ui,sans-serif}@media(min-width:900px){#faceTitle{display:block}}
+:root{
+--bg-0:#0b1016;--bg-1:#111820;--bg-2:#17212b;--bg-3:#1d2935;--bg-4:#263441;
+--bd-1:#263441;--bd-2:#354654;--bd-3:#465867;
+--tx-1:#f1f5f7;--tx-2:#9aa8b5;--tx-3:#6f7f8d;--tx-4:#52616e;
+--ok:#58d6b0;--ok-hi:#78e5c5;--ok-lo:#2f8f76;--ok-bg:rgba(88,214,176,.12);--ok-bd:rgba(88,214,176,.32);
+--warn:#e5b96f;--warn-bg:rgba(229,185,111,.10);--warn-bd:rgba(229,185,111,.30);
+--err:#f08080;--err-bg:rgba(240,128,128,.11);--err-bd:rgba(240,128,128,.32);
+--info:#8ab7ff;--info-bg:rgba(138,183,255,.10);--info-bd:rgba(138,183,255,.30);
+--ink:var(--bg-0);--ink2:var(--bg-1);--surf:var(--bg-1);--surf2:var(--bg-2);--surf3:var(--bg-3);
+--line:var(--bd-1);--line2:var(--bd-2);--fg:var(--tx-1);--warm:var(--tx-1);--mut:var(--tx-2);--dim:var(--tx-3);
+--acc:var(--ok);--acc2:var(--ok-hi);--teal:var(--ok);--cyan:var(--info);--lime:var(--ok);--amber:var(--warn);
+--magenta:var(--err);--red:var(--err);--violet:var(--info)}
+body{background:radial-gradient(1100px 560px at 50% -180px,rgba(88,214,176,.08),transparent 68%),var(--bg-0)}
+header{background:rgba(11,16,22,.9);border-bottom-color:rgba(88,214,176,.14);box-shadow:0 8px 28px rgba(0,0,0,.18)}
+.links a:hover,.links a.on{background:#12352c;color:var(--tx-1)}
+.links a.on{box-shadow:inset 0 0 0 1px rgba(88,214,176,.14)}
+.btn.pri,.mood.on{color:#06251d;box-shadow:0 5px 14px rgba(88,214,176,.14)}
+.btn.dan:hover{background:rgba(240,128,128,.16)}
+.bezel-wrap,.tl,.kvi,.ep{background:#111820;border-color:#263441}
+input:not([type=range]):not([type=checkbox]):not([type=file]),textarea,select{background-color:#0b1016!important}
+input:focus,select:focus,textarea:focus{background:#17212b;border-color:var(--ok);box-shadow:0 0 0 3px rgba(88,214,176,.10)}
+footer{background:#0b1016}
+#tabbar button[aria-current=true]{color:#58d6b0;background:#17212b}
+.chatrow .send{background:#58d6b0;color:#06251d}
+.pill.ok,.pill.live,.pill.on{color:#58d6b0}
+.cam .hud b{border-color:rgba(88,214,176,.7)}
 </style>
 <script>
 /* companion layout: only moves existing nodes, so every ID and listener stays */

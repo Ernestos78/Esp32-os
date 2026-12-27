@@ -1,32 +1,34 @@
 @import "tailwindcss";
 
 @theme {
-  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
-  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-display: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
-  --color-canvas: #0e1114;
-  --color-surface: #12161b;
-  --color-surface-elevated: #161b22;
-  --color-border-subtle: #21262d;
-  --color-border-strong: #2a3039;
-  --color-accent: #4cc2a1;
-  --color-accent-dim: #122923;
-  --color-accent-ink: #06201a;
-  --color-fg: #f4f6f8;
-  --color-fg-muted: #788490;
+  --color-canvas: #0b1016;
+  --color-surface: #111820;
+  --color-surface-elevated: #17212b;
+  --color-border-subtle: #263441;
+  --color-border-strong: #354654;
+  --color-accent: #58d6b0;
+  --color-accent-dim: #12352c;
+  --color-accent-ink: #06251d;
+  --color-fg: #f1f5f7;
+  --color-fg-muted: #9aa8b5;
+  --color-fg-dim: #6f7f8d;
   --color-oled: #000000;
   --color-oled-eye: #e8f4ff;
-  --color-danger: #e06c75;
-  --color-warn: #d99b38;
-  --color-card: rgba(18, 22, 27, 0.8);
-  --color-card-hover: rgba(22, 27, 33, 0.9);
+  --color-danger: #f08080;
+  --color-warn: #e5b96f;
+  --color-info: #8ab7ff;
+  --color-card: rgba(17, 24, 32, 0.88);
+  --color-card-hover: rgba(23, 33, 43, 0.94);
 }
 
 @layer base {
   html {
-    background-color: #0e1114;
-    color: #eceff3;
+    background-color: #0b1016;
+    color: #f1f5f7;
     font-family: var(--font-sans);
     scroll-behavior: smooth;
     -webkit-font-smoothing: antialiased;
@@ -36,10 +38,10 @@
   body {
     /* Layered ambient glow with a subtle top sheen for a refined dark surface. */
     background:
-      radial-gradient(900px 480px at 12% -8%, rgba(76, 194, 161, 0.09), transparent 62%),
-      radial-gradient(760px 420px at 92% -4%, rgba(91, 155, 217, 0.06), transparent 58%),
-      radial-gradient(1200px 600px at 50% 115%, rgba(76, 194, 161, 0.04), transparent 70%),
-      linear-gradient(180deg, #10151a 0%, #0e1114 40%, #0b0e12 100%);
+      radial-gradient(900px 480px at 12% -8%, rgba(88, 214, 176, 0.08), transparent 62%),
+      radial-gradient(760px 420px at 92% -4%, rgba(138, 183, 255, 0.045), transparent 58%),
+      radial-gradient(1200px 600px at 50% 115%, rgba(88, 214, 176, 0.035), transparent 70%),
+      linear-gradient(180deg, #0f151c 0%, #0b1016 40%, #0b1016 100%);
     background-attachment: fixed;
     min-height: 100vh;
   }
@@ -81,15 +83,15 @@
   }
 
   ::selection {
-    background: rgba(76, 194, 161, 0.28);
-    color: #eceff3;
+    background: rgba(88, 214, 176, 0.28);
+    color: #f1f5f7;
   }
 }
 
 /* Thin themed scrollbars everywhere (not just the code inspector). */
 * {
   scrollbar-width: thin;
-  scrollbar-color: #262c36 transparent;
+  scrollbar-color: #263441 transparent;
 }
 *::-webkit-scrollbar {
   width: 8px;
@@ -99,20 +101,20 @@
   background: transparent;
 }
 *::-webkit-scrollbar-thumb {
-  background: #262c36;
+  background: #263441;
   border-radius: 9999px;
   border: 2px solid transparent;
   background-clip: padding-box;
 }
 *::-webkit-scrollbar-thumb:hover {
-  background: #343c47;
+  background: #354654;
   border: 2px solid transparent;
   background-clip: padding-box;
 }
 
 /* Blinking Deskbot eyes (header logo + panel mark share this motion). */
 .deskbot-eyes .lid {
-  fill: #0e1114;
+  fill: #0b1016;
   transform-box: fill-box;
   transform-origin: center;
   transform: scaleY(0);
@@ -158,18 +160,18 @@
 }
 
 .code-scroll::-webkit-scrollbar-track {
-  background: #0e1114;
+  background: #0b1016;
 }
 
 .code-scroll::-webkit-scrollbar-thumb {
-  background: #262c36;
+  background: #263441;
   border-radius: 9999px;
   border: 2px solid transparent;
   background-clip: padding-box;
 }
 
 .code-scroll::-webkit-scrollbar-thumb:hover {
-  background: #343c47;
+  background: #354654;
   border: 2px solid transparent;
   background-clip: padding-box;
 }

@@ -41,6 +41,14 @@ static void test_durations() {
   CHECK(secs("porneste timerul") == 0);       // nothing numeric: not a duration
   CHECK(secs("pune timer 25 ore") == -1);     // over the 24 h cap
   CHECK(secs("ce faci") == 0);
+  // reported bug: a bare number AFTER a unit is the next smaller unit
+  CHECK(secs("pune 1 ora 30") == 5400);             // was 3600
+  CHECK(secs("pune 2 ore 15") == 8100);             // was 7200
+  CHECK(secs("pune un minut 30") == 90);            // was 60
+  CHECK(secs("pune 5 minute 30") == 330);           // was 300
+  CHECK(secs("pune 1 ora 30 de minute") == 5400);   // explicit unit still wins
+  CHECK(secs("pune 90 de secunde") == 90);          // no trailing number: untouched
+  CHECK(secs("pune 24 de ore") == 86400);
   CHECK(secs("pune timer de o jumatate de ora") == 1800);   // was 31 min
   CHECK(secs("pune timer trei sferturi de ora") == 2700);   // was 18 min
   CHECK(secs("o ora si trei sferturi") == 6300);

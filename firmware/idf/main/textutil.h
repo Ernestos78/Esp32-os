@@ -181,11 +181,12 @@ inline int spoken_duration_sec(const std::string &n, int *outUnitSecs = nullptr,
 
   int h = 0, m = 0, s = 0, bare = -1, lastUnit = 60;
   bool anyCount = false;
+  size_t lastUnitPos = SIZE_MAX;      /* token index of the last unit word */
   for (size_t i = 0; i < t.size(); i++) {
     bool f = false;
-    if (is_hour(t[i])) { int v = count_before(i, &f); if (f) { h = v; anyCount = true; } lastUnit = 3600; }
-    else if (is_min(t[i])) { int v = count_before(i, &f); if (f) { m = v; anyCount = true; } lastUnit = 60; }
-    else if (is_sec(t[i])) { int v = count_before(i, &f); if (f) { s = v; anyCount = true; } lastUnit = 1; }
+    if (is_hour(t[i])) { int v = count_before(i, &f); if (f) { h = v; anyCount = true; } lastUnit = 3600; lastUnitPos = i; }
+    else if (is_min(t[i])) { int v = count_before(i, &f); if (f) { m = v; anyCount = true; } lastUnit = 60; lastUnitPos = i; }
+    else if (is_sec(t[i])) { int v = count_before(i, &f); if (f) { s = v; anyCount = true; } lastUnit = 1; lastUnitPos = i; }
     /* a bare number may not start at a filler ("de"/"si" would reach a following
        article and read "... si un cronometru" as 1 minute), and the count in
        "trei sferturi" belongs to the fraction */
@@ -195,6 +196,27 @@ inline int spoken_duration_sec(const std::string &n, int *outUnitSecs = nullptr,
       if (count_at(i, &v)) bare = v;
     }
   }
+  /* "pune 1 ora 30" / "pune 5 minute 30": a bare number spoken AFTER the last
+     unit belongs to the next smaller unit (hours -> minutes, minutes ->
+     seconds). It used to be dropped, so "1 ora 30" armed a 1-hour timer. */
+  if (lastUnitPos != SIZE_MAX && anyCount) {
+    for (size_t k = lastUnitPos + 1; k < t.size(); k++) {
+      if (t[k] == "si" || t[k] == "de") continue;
+      int v = num(t[k]);
+      if (v < 0) break;                    /* next word is not a number */
+      /* "un sfert" / "trei sferturi" / "jumatate" is a FRACTION of the unit,
+         not a count of the next unit: never read it as minutes/seconds. */
+      if (k + 1 < t.size() &&
+          (t[k + 1] == "sfert" || t[k + 1] == "sferturi" ||
+           t[k + 1] == "jumatate" || t[k + 1] == "jumate")) break;
+      if (v <= 59) {
+        if (lastUnit == 3600 && m == 0) m = v;
+        else if (lastUnit == 60 && s == 0) s = v;
+      }
+      break;
+    }
+  }
+
   int quarters = 1;                          /* "trei sferturi" = 3 x 1/4 */
   bool unitSaid = false;
   int halfUnit = 0, quartUnit = 0;

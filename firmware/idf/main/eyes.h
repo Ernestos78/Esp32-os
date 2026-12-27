@@ -393,11 +393,11 @@ private:
 
   void applyTarget(Expr e, Pose &p) const {
     float dr = (float)defaultR_;
-    EyeP base = {26.0f, 34.0f, std::max(dr, 10.0f), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    EyeP base = {26.0f, 34.0f, std::max(dr, 12.0f), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
     p.eye[0] = base;
     p.eye[1] = base;
-    p.mouthW = 10.0f;
-    p.mouthC = 0.25f;
+    p.mouthW = 12.0f;
+    p.mouthC = 0.35f;
     p.mouthO = 0.0f;
 
     switch (e) {

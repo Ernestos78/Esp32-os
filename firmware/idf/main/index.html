@@ -962,7 +962,7 @@ const EPS=[["GET /","panou"],["GET /config","configurare"],["POST /save","NVS + 
 ["GET /api/telemetry","telemetrie sistem"],["POST /api/brightness","luminozitate OLED"]];
 
 const POSE={
-neutral:[[26,34,10,0,0,0,0,0],[26,34,10,0,0,0,0,0],10,.25,0],
+neutral:[[26,34,12,0,0,0,0,0],[26,34,12,0,0,0,0,0],12,.35,0],
 happy:[[28,30,12,0,0,.62,-2,0],[28,30,12,0,0,.62,-2,0],20,1,0],
 sad:[[24,32,10,.30,-.90,0,3,0],[24,32,10,.30,-.90,0,3,0],14,-.85,0],
 angry:[[30,28,5,.34,1,0,1,0],[30,28,5,.34,1,0,1,0],18,-.45,0],
@@ -2331,6 +2331,20 @@ footer{background:#0b1016}
 .chatrow .send{background:#58d6b0;color:#06251d}
 .pill.ok,.pill.live,.pill.on{color:#58d6b0}
 .cam .hud b{border-color:rgba(88,214,176,.7)}
+body{background:radial-gradient(1100px 560px at 50% -180px,rgba(88,214,176,.08),transparent 68%),radial-gradient(800px 420px at 85% 110%,rgba(138,183,255,.05),transparent 70%),var(--bg-0);background-attachment:fixed}
+.card,.tl,.kvi,.ep,.chain{box-shadow:0 1px 0 rgba(255,255,255,.02) inset,0 10px 30px rgba(0,0,0,.22)}
+.bezel-wrap{box-shadow:0 18px 50px rgba(0,0,0,.35),0 0 0 1px rgba(88,214,176,.05)}
+.links a{transition:background .15s,color .15s,box-shadow .15s}
+#tabbar button{transition:color .15s,background .15s}
+.btn{transition:border-color .15s,background .15s,transform .12s,box-shadow .15s}
+.btn:hover{transform:translateY(-1px)}
+.btn:active{transform:translateY(0)}
+.btn.pri:hover{background:var(--ok-hi)}
+input:not([type=range]):not([type=checkbox]):not([type=file]),textarea,select{transition:border-color .15s,background .15s,box-shadow .15s}
+.mood{transition:border-color .15s,background .15s,color .15s,transform .12s}
+.mood:hover{transform:translateY(-1px)}
+.mood.on{box-shadow:0 5px 14px rgba(88,214,176,.14)}
+@media(prefers-reduced-motion:reduce){.btn:hover,.mood:hover{transform:none}}
 </style>
 <script>
 /* companion layout: only moves existing nodes, so every ID and listener stays */

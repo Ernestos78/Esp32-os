@@ -10,6 +10,16 @@ interface SimulatorViewProps {
   onLogEvent: (ev: Omit<DeskbotEvent, 'id' | 'time'>) => void;
 }
 
+async function fetchAI(url: string, init: RequestInit, timeoutMs = 30_000): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 const SAMPLE_HW_IMAGE = '/src/assets/images/deskbot_esp32s3_hardware_1797665577626.jpg';
 
 export function SimulatorView({ pinConfig, events, onLogEvent }: SimulatorViewProps) {
@@ -63,11 +73,11 @@ export function SimulatorView({ pinConfig, events, onLogEvent }: SimulatorViewPr
         });
       }
 
-      const resp = await fetch('/api/deskbot/vision', {
+      const resp = await fetchAI('/api/deskbot/vision', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ imageBase64: base64, mimeType: mime, mode }),
-      });
+      }, 60_000);
       const data = await resp.json();
       if (!resp.ok) {
         throw new Error(data.error || `Eroare HTTP ${resp.status}`);
@@ -119,7 +129,7 @@ export function SimulatorView({ pinConfig, events, onLogEvent }: SimulatorViewPr
     setMood('think');
     setLastReply('Gândesc...');
     try {
-      const resp = await fetch('/api/deskbot/chat', {
+      const resp = await fetchAI('/api/deskbot/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: query, history: chatHistoryRef.current }),

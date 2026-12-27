@@ -52,7 +52,7 @@ Licență: **GNU GPL v3.0** (`LICENSE`).
 | `/api/wake` | `POST` | Declanșează ascultarea microfonului |
 | `/api/show-ip` | `POST` | Afișează IP-ul și `deskbot.local` pe ecranul OLED |
 | `/api/anim` | `POST` | Pornește o animație pe OLED (`{"id":0..21}`) |
-| `/api/cam` | `GET` | Captură JPEG live de la camera OV5640 |
+| `/api/cam` | `GET` | Captură JPEG live; răspunde `202` până când workerul camerei termină, apoi JPEG |
 | `/api/cam-mode` | `POST` | Schimbă modul de putere/răcire cameră (`0` Eco, `1` Doar poză 0°C, `2` Continuu 10MHz) |
 | `/api/telemetry` | `GET` | Instantaneu de sănătate în JSON: DRAM/PSRAM (liber, cel mai mare bloc, minim istoric), watermark-urile stivei pentru fiecare task, FPS, cadre sărite, temperatură SoC, pagini OLED scrise, uptime |
 | `/api/brightness` | `POST` | Plafon de luminozitate OLED `{"value":0..100}`, persistat în NVS; `100` = auto (dimming adaptiv) |
@@ -310,7 +310,7 @@ npm run dev        # server pe http://localhost:3000 (cere Node >= 22.18)
 - `npm run typecheck` — verifică tipurile; `npm test` — testele de logică;
   `npm run build` — build de producție în `dist/`.
 - Panoul embedded (`firmware/idf/main/index.html`) e oglindit octet-cu-octet în
-  `webserver.cpp`: după orice editare rulează `bash tools/sync-panel.sh`.
+  `panel_html.h`: după orice editare rulează `bash tools/sync-panel.sh`.
 - Pachetul servit în „Fișiere/Audit” (`data/deskbot_patch.json`) se regenerează
   din repo cu `python3 tools/build_patch.py` (CI verifică cu `--check`).
 

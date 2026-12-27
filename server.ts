@@ -27,14 +27,77 @@ interface DeskbotPatch {
 
 let cachedPatch: DeskbotPatch | null = null;
 let cachedMtime = 0;
+let patchRevision = 0;
 function getPatch(): DeskbotPatch {
   const stat = fs.statSync(PATCH_PATH);
   if (!cachedPatch || stat.mtimeMs !== cachedMtime) {
     const raw = fs.readFileSync(PATCH_PATH, 'utf8');
     cachedPatch = JSON.parse(raw) as DeskbotPatch;
     cachedMtime = stat.mtimeMs;
+    patchRevision++;
   }
   return cachedPatch;
+}
+
+let bundleCache: { revision: number; payload: unknown } | null = null;
+let zipCache: { revision: number; buffer: Buffer } | null = null;
+let zipPending: { revision: number; promise: Promise<Buffer> } | null = null;
+
+function getBundlePayload(patch: DeskbotPatch) {
+  if (!bundleCache || bundleCache.revision !== patchRevision) {
+    const entries = Object.entries(patch.files).map(([filePath, content]) => {
+      const meta = classifyFile(filePath);
+      return {
+        path: filePath,
+        name: path.basename(filePath),
+        category: meta.category,
+        language: meta.language,
+        bytes: Buffer.byteLength(content, 'utf8'),
+        lines: content.split('\n').length,
+        content,
+      };
+    });
+    bundleCache = {
+      revision: patchRevision,
+      payload: {
+        status: patch.status,
+        licenta: patch.licenta,
+        rezumat_ro: patch.rezumat_ro,
+        pasi_aplicare: patch.pasi_aplicare,
+        cum_compilezi_si_flashezi: patch.cum_compilezi_si_flashezi,
+        totalFiles: entries.length,
+        totalBytes: entries.reduce((sum, e) => sum + e.bytes, 0),
+        files: entries,
+      },
+    };
+  }
+  return bundleCache.payload;
+}
+
+async function getExportZip(patch: DeskbotPatch): Promise<Buffer> {
+  if (zipCache?.revision === patchRevision) return zipCache.buffer;
+  if (zipPending?.revision === patchRevision) return zipPending.promise;
+  const revision = patchRevision;
+  const promise = (async () => {
+    const zip = new JSZip();
+    for (const [filePath, content] of Object.entries(patch.files)) {
+      zip.file(filePath, content, { compression: 'DEFLATE' });
+    }
+    return zip.generateAsync({
+      type: 'nodebuffer',
+      compression: 'DEFLATE',
+      compressionOptions: { level: 6 },
+      platform: 'DOS',
+    });
+  })();
+  zipPending = { revision, promise };
+  try {
+    const buffer = await promise;
+    if (patchRevision === revision) zipCache = { revision, buffer };
+    return buffer;
+  } finally {
+    if (zipPending?.promise === promise) zipPending = null;
+  }
 }
 
 const SYSTEM_PROMPT =
@@ -64,10 +127,27 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
   if (msg.includes('401') || msg.includes('403') || msg.includes('PERMISSION_DENIED') || msg.includes('API_KEY_INVALID')) {
     return { status: 403, message: 'Cheia API a serverului nu este validă sau nu are permisiuni.' };
   }
+  if (msg.includes('timed out')) {
+    return { status: 504, message: 'Serviciul AI a depășit timpul de răspuns; încearcă din nou.' };
+  }
   // Never echo upstream error text to callers (it can carry key/quota details);
   // keep it in the server log for debugging instead.
   console.error('[deskbot-ai]', msg);
   return { status: 502, message: 'Eroare comunicare AI; încearcă din nou mai târziu.' };
+}
+
+async function withTimeout<T>(operation: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('AI request timed out')), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function classifyFile(filePath: string): { category: string; language: string } {
@@ -144,28 +224,7 @@ async function createServer() {
   app.get('/api/bundle', (_req, res) => {
     try {
       const patch = getPatch();
-      const entries = Object.entries(patch.files).map(([filePath, content]) => {
-        const meta = classifyFile(filePath);
-        return {
-          path: filePath,
-          name: path.basename(filePath),
-          category: meta.category,
-          language: meta.language,
-          bytes: Buffer.byteLength(content, 'utf8'),
-          lines: content.split('\n').length,
-          content,
-        };
-      });
-      res.json({
-        status: patch.status,
-        licenta: patch.licenta,
-        rezumat_ro: patch.rezumat_ro,
-        pasi_aplicare: patch.pasi_aplicare,
-        cum_compilezi_si_flashezi: patch.cum_compilezi_si_flashezi,
-        totalFiles: entries.length,
-        totalBytes: entries.reduce((sum, e) => sum + e.bytes, 0),
-        files: entries,
-      });
+      res.json(getBundlePayload(patch));
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Nu pot citi pachetul Deskbot.' });
     }
@@ -174,16 +233,7 @@ async function createServer() {
   app.get('/api/export-zip', async (_req, res) => {
     try {
       const patch = getPatch();
-      const zip = new JSZip();
-      for (const [filePath, content] of Object.entries(patch.files)) {
-        zip.file(filePath, content, { compression: 'DEFLATE' });
-      }
-      const buffer = await zip.generateAsync({
-        type: 'nodebuffer',
-        compression: 'DEFLATE',
-        compressionOptions: { level: 6 },
-        platform: 'DOS',
-      });
+      const buffer = await getExportZip(patch);
       res.setHeader('Content-Type', 'application/zip');
       res.setHeader('Content-Disposition', 'attachment; filename="deskbot-esp32s3-idf-patch.zip"');
       res.setHeader('Content-Length', String(buffer.length));
@@ -277,13 +327,13 @@ async function createServer() {
         content: [{ type: 'text', text: message.slice(0, 500) }],
       });
 
-      const interaction = await ai.interactions.create({
+      const interaction = await withTimeout(ai.interactions.create({
         model: 'gemini-helium',
         system_instruction: SYSTEM_PROMPT,
         input: inputBlocks.length > 1 ? inputBlocks : message.slice(0, 500),
         generation_config: { thinking_level: 'minimal' },
         store: false,
-      });
+      }), 30_000);
 
       const rawText = interaction.output_text ?? '';
       const parsed = parseMoodReply(rawText);
@@ -315,7 +365,7 @@ async function createServer() {
 
     try {
       const ai = getGeminiClient();
-      const interaction = await ai.interactions.create({
+      const interaction = await withTimeout(ai.interactions.create({
         model: 'gemini-helium',
         system_instruction: SYSTEM_PROMPT,
         input: [
@@ -331,7 +381,7 @@ async function createServer() {
         ],
         generation_config: { thinking_level: 'low' },
         store: false,
-      });
+      }), 60_000);
 
       const rawText = interaction.output_text ?? '';
       const parsed = parseMoodReply(rawText);
@@ -369,8 +419,9 @@ async function createServer() {
   }
 
   const port = Number(process.env.PORT || 3000);
-  app.listen(port, '0.0.0.0', () => {
-    console.log(`Deskbot Studio server listening on http://localhost:${port}`);
+  const host = process.env.HOST || '127.0.0.1';
+  app.listen(port, host, () => {
+    console.log(`Deskbot Studio server listening on http://${host}:${port}`);
   });
 }
 

@@ -45,7 +45,7 @@ const el = (id) => {
   return elements.get(id);
 };
 
-async function captureUrl(base) {
+async function captureUrl(base, fetchImpl = null, timer = setTimeout) {
   const seen = [];
   const ctx = {
     console,
@@ -53,11 +53,12 @@ async function captureUrl(base) {
     Math,
     JSON,
     AbortController,
-    setTimeout,
-    clearTimeout,
+    setTimeout: timer,
+    clearTimeout: () => {},
     S: { base, demo: false, live: true, online: true, st: { cam_mode: 0 } },
     fetch: async (url) => {
       seen.push(String(url));
+      if (fetchImpl) return fetchImpl(url);
       return {
         ok: true,
         status: 200,
@@ -104,6 +105,20 @@ const noBase = await captureUrl('');
 check(noBase.length === 1, `one request per capture on same-origin (got ${noBase.length})`);
 const u2 = noBase[0] || '';
 check(/^\/api\/cam\?t=\d+$/.test(u2), `same-origin request is root-relative: ${u2}`);
+
+/* 3. The firmware can return 202 while a capture worker is running. The panel
+   must retry within its deadline and still accept the final JPEG response. */
+const asyncResponses = [
+  { ok: true, status: 202, headers: { get: () => '1' }, blob: async () => ({ type: 'application/json' }) },
+  { ok: true, status: 200, headers: { get: () => null }, blob: async () => ({ type: 'image/jpeg', size: 16 }) },
+];
+let asyncIndex = 0;
+const asyncUrls = await captureUrl(
+  '',
+  async () => asyncResponses[Math.min(asyncIndex++, asyncResponses.length - 1)],
+  (fn, ms) => { if (ms <= 2000) fn(); return 0; },
+);
+check(asyncUrls.length === 2, `202 capture retries until the JPEG arrives (got ${asyncUrls.length} requests)`);
 
 console.log(fails ? `test_panel_cam_url: ${fails} FAILURES` : 'test_panel_cam_url: ALL OK');
 process.exit(fails ? 1 : 0);

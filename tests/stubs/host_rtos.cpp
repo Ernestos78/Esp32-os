@@ -66,7 +66,9 @@ const char *esp_err_to_name(esp_err_t e) {
 
 /* Test hook: pretend PSRAM is exhausted so the DRAM fallback path is covered. */
 int host_fail_spiram = 0;
+int host_fail_dram = 0;
 void *heap_caps_malloc(size_t size, uint32_t caps) {
+  if (host_fail_dram) return nullptr;
   if (host_fail_spiram && (caps & MALLOC_CAP_SPIRAM)) return nullptr;
   return malloc(size);
 }

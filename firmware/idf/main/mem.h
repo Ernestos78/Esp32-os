@@ -39,9 +39,9 @@ inline void *alloc_zero(size_t n) {
   return p;
 }
 
-// True when `n` bytes look allocatable without hitting the allocator's abort()
-// path (std::string reserve -> PsramAllocator, -fno-exceptions). Callers use it
-// to fail gracefully with code -2 instead of resetting the firmware.
+// True when `n` bytes look allocatable before a large std::string/PsString
+// reserve. Callers use it to fail gracefully with code -2 instead of relying on
+// an allocation exception during a time-critical operation.
 inline bool can_alloc(size_t n) {
   if (psram_present() && heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) >= n) return true;
   return heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) >= n + 24576;   // keep Wi-Fi/TLS/FreeRTOS headroom
@@ -65,21 +65,9 @@ struct PsramAllocator {
   template <typename U> PsramAllocator(const PsramAllocator<U> &) noexcept {}
 
   T *allocate(size_t n) {
-    if (n > SIZE_MAX / sizeof(T)) {
-#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
-      throw std::bad_alloc();
-#else
-      abort();
-#endif
-    }
+    if (n > SIZE_MAX / sizeof(T)) throw std::bad_alloc();
     void *p = alloc(n * sizeof(T));
-    if (!p) {
-#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
-      throw std::bad_alloc();
-#else
-      abort();   /* ESP-IDF builds with -fno-exceptions: fail loudly, never silently */
-#endif
-    }
+    if (!p) throw std::bad_alloc();
     return static_cast<T *>(p);
   }
   void deallocate(T *p, size_t) noexcept { release(p); }

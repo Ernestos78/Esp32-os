@@ -16,7 +16,7 @@ step() { printf '\n=== %s\n' "$*"; }
 run() { step "$1"; shift; if "$@"; then :; else FAILED=1; fi; }
 
 INC=(-I stubs -I "$FW")
-CXXFLAGS=(-std=c++17 -Wall -Wextra -Wno-unused-parameter -O1 -g)
+CXXFLAGS=(-std=c++17 -Wall -Wextra -Wno-unused-parameter -fno-exceptions -O1 -g)
 CFLAGS=(-std=c11 -Wall -Wextra -Wno-unused-parameter -O1 -g)
 
 step "building host stubs"
@@ -62,7 +62,7 @@ run "test_thermal_nosensor (sensor missing)" bash -c \
   "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_thermal_nosensor test_thermal_nosensor.cpp $FW/thermal.cpp $OUT/host_rtos.o -lpthread && $OUT/test_thermal_nosensor"
 
 run "test_mem (PSRAM-first policy + allocator)" bash -c \
-  "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_mem test_mem.cpp $OUT/host_rtos.o -lpthread && $OUT/test_mem"
+  "$CXX ${CXXFLAGS[*]} -fexceptions ${INC[*]} -o $OUT/test_mem test_mem.cpp $OUT/host_rtos.o -lpthread && $OUT/test_mem"
 
 run "test_ease (motion primitives)" bash -c \
   "$CXX ${CXXFLAGS[*]} ${INC[*]} -o $OUT/test_ease test_ease.cpp -lm && $OUT/test_ease"
@@ -119,9 +119,12 @@ for src in "$FW"/*.c; do
 done
 for src in "$FW"/*.cpp; do
   printf '  %-34s ' "$(basename "$src")"
-  # -fno-exceptions / -fno-rtti mirror the ESP-IDF build flags (see log from
-  # build-idf in Actions); without them a `throw` only explodes on the device.
-  if $CXX -std=gnu++17 -fno-exceptions -fno-rtti -fsyntax-only -Wall -Wextra \
+  case "$(basename "$src")" in
+    main.cpp|ai.cpp|webserver.cpp) EXC=-fexceptions ;;
+    *) EXC=-fno-exceptions ;;
+  esac
+  # Match the per-source ESP-IDF exception/RTTI configuration used by build-idf.
+  if $CXX -std=gnu++17 "$EXC" -fno-rtti -fsyntax-only -Wall -Wextra \
      -Wno-unused-parameter "${INC[@]}" -I ../tools/idf_stubs "$src"; then
     echo OK
   else
@@ -133,13 +136,16 @@ step "panel: embedded HTML matches index.html"
 if python3 - "$FW" <<'PY'
 import re, sys
 fw = sys.argv[1]
-cpp = open(fw + '/webserver.cpp', encoding='utf-8').read()
+panel = open(fw + '/panel_html.h', encoding='utf-8').read()
+server = open(fw + '/webserver.cpp', encoding='utf-8').read()
 html = open(fw + '/index.html', encoding='utf-8').read()
-m = re.search(r'R"DESKBOT_HTML\((.*)\)DESKBOT_HTML"', cpp, re.S)
+if '#include "panel_html.h"' not in server:
+    print("FAIL: webserver.cpp does not include panel_html.h"); sys.exit(1)
+m = re.search(r'R"DESKBOT_HTML\((.*)\)DESKBOT_HTML"', panel, re.S)
 if not m:
-    print("FAIL: panel HTML raw string not found in webserver.cpp"); sys.exit(1)
+    print("FAIL: panel HTML raw string not found in panel_html.h"); sys.exit(1)
 if m.group(1) != html:
-    print("FAIL: webserver.cpp embeds a different index.html (%d vs %d bytes)"
+    print("FAIL: panel_html.h embeds a different index.html (%d vs %d bytes)"
           % (len(m.group(1)), len(html))); sys.exit(1)
 print("OK: panel HTML identical (%d bytes)" % len(html))
 PY

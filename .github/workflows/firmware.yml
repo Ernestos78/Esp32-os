@@ -40,6 +40,7 @@ jobs:
             "$BASE/main/cam.c"
             "$BASE/main/ai.cpp"
             "$BASE/main/webserver.cpp"
+            "$BASE/main/panel_html.h"
             "$BASE/main/display.c"
             "$BASE/main/audio.c"
             "$BASE/main/net.c"
@@ -60,6 +61,7 @@ jobs:
             "$BASE/main/ota_auth.h"
             "$BASE/main/wol.h"
             "$BASE/main/remote_core.h"
+            "$BASE/main/rtos_guard.h"
             "$BASE/main/remote.h"
             "$BASE/main/remote.cpp"
             "docs/index.html"
@@ -249,7 +251,7 @@ jobs:
 
   # Publicare automată: doar pe tag `v*`, după ce build-ul și testele au trecut.
   release:
-    needs: [verify-structure, host-tests, build-idf]
+    needs: [verify-structure, host-tests, frontend, build-idf]
     # tag v* = release numerotat; fiecare push pe main actualizeaza release-ul "latest"
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
@@ -302,7 +304,8 @@ jobs:
             în modul download.
 
   package-source:
-    needs: [verify-structure, build-idf]
+    needs: [verify-structure, host-tests, frontend, build-idf]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

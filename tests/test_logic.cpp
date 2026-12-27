@@ -172,6 +172,11 @@ static void test_intents() {
   CHECK(intent_classify("mod noapte", &r) == INTENT_NIGHT);
   CHECK(intent_classify("intra in mod noapte", &r) == INTENT_NIGHT);
   CHECK(intent_classify("ce inseamna mod noapte", &r) == INTENT_NONE);  // was NIGHT
+  // "mod noapte" is also a noun: a statement about the state must not flip it
+  CHECK(intent_classify("am mod noapte activ", &r) == INTENT_NONE);       // was NIGHT
+  CHECK(intent_classify("e mod noapte", &r) == INTENT_NONE);              // was NIGHT
+  CHECK(intent_classify("sunt in mod noapte", &r) == INTENT_NONE);        // was NIGHT
+  CHECK(intent_classify("pune mod noapte", &r) == INTENT_NIGHT);          // a command prefix
   CHECK(intent_classify("noapte buna", &r) == INTENT_NONE);            // sleep, not night mode
 
   // the vision phrases are orders, not topics: they must open the sentence

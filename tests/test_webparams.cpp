@@ -90,6 +90,17 @@ static void test_param_precedence() {
     CHECK(getParam("text=hi", "text") == "hi");
     CHECK(getParam("", "text") == "");
 
+    // a JSON number must be a whole number for an integer setting: the digits
+    // have to run into a delimiter, so 12.5 does not become 12
+    CHECK(getIntParam("{\"bright\":12.5}", "bright", 75) == 75);
+    CHECK(getIntParam("{\"bright\":8.5e1}", "bright", 75) == 75);
+    CHECK(getIntParam("{\"bright\":\"12.5\"}", "bright", 75) == 75);
+    CHECK(getIntParam("{\"bright\":85}", "bright", 75) == 85);
+    CHECK(getIntParam("{\"bright\":85,\"x\":1}", "bright", 75) == 85);
+    CHECK(getFloatParam("{\"x\":1.5}", "x", 0.0f) == 1.5f);
+    CHECK(getFloatParam("{\"x\":1.5e1}", "x", 0.0f) == 15.0f);
+    CHECK(getFloatParam("{\"x\":\"1.5junk\"}", "x", 9.0f) == 9.0f);
+
     CHECK(getIntParam("{\"mode\":2}", "mode", -1) == 2);
     CHECK(getIntParam("{\"mode\":\"2\"}", "mode", -1) == 2);
     CHECK(getIntParam("{\"mode\":-1}", "mode", 99) == -1);

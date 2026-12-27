@@ -146,6 +146,14 @@ inline bool bodyIsJson(const std::string &body) {
   return i < body.size() && (body[i] == '{' || body[i] == '[');
 }
 
+/* A JSON number has to end at a delimiter. "12.5" is not an integer setting:
+   it used to be truncated to 12, so a fractional brightness moved the panel
+   instead of leaving it alone. */
+inline bool jsonNumberEnds(char c) {
+  return c == '\0' || c == ',' || c == '}' || c == ']' || c == ' ' || c == '\t' ||
+         c == '\r' || c == '\n';
+}
+
 /* Strict numeric conversion for parameter values: the WHOLE string must be a
    number, otherwise the caller's fallback is used. The loose strtol() form it
    replaced read "abc" as 0, so {"bright":"max"} silently set the panel to 0 %
@@ -207,10 +215,11 @@ inline int getIntParam(const std::string &body, const char *key, int fallback) {
   size_t pos = jsonValuePos(body, key);
   if (pos != std::string::npos && pos < body.size() &&
       (body[pos] == '-' || (body[pos] >= '0' && body[pos] <= '9'))) {
-    /* bare JSON number: stop at the first non-numeric character (',' or '}') */
+    /* bare JSON number: the digits must run straight into a delimiter, so
+       {"bright":12.5} is rejected instead of becoming 12 */
     char *end = nullptr;
     long long n = strtoll(body.c_str() + pos, &end, 10);
-    if (end && end != body.c_str() + pos) return (int)n;
+    if (end && end != body.c_str() + pos && jsonNumberEnds(*end)) return (int)n;
     return fallback;
   }
   if (bodyIsJson(body)) return fallback;
@@ -228,7 +237,7 @@ inline float getFloatParam(const std::string &body, const char *key, float fallb
       (body[pos] == '-' || body[pos] == '.' || (body[pos] >= '0' && body[pos] <= '9'))) {
     char *end = nullptr;
     float f2 = strtof(body.c_str() + pos, &end);
-    if (end && end != body.c_str() + pos) return f2;
+    if (end && end != body.c_str() + pos && jsonNumberEnds(*end)) return f2;
     return fallback;
   }
   if (bodyIsJson(body)) return fallback;
@@ -246,7 +255,7 @@ inline int64_t getInt64Param(const std::string &body, const char *key, int64_t f
       (body[pos] == '-' || (body[pos] >= '0' && body[pos] <= '9'))) {
     char *end = nullptr;
     long long n = strtoll(body.c_str() + pos, &end, 10);
-    if (end && end != body.c_str() + pos) return (int64_t)n;
+    if (end && end != body.c_str() + pos && jsonNumberEnds(*end)) return (int64_t)n;
     return fallback;
   }
   if (bodyIsJson(body)) return fallback;

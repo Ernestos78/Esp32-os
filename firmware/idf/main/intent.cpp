@@ -55,6 +55,25 @@ static int phrase_index(const std::string &n, const char *phrase) {
     }
 }
 
+/* Every word before token `idx` is a command or a call-in word ("intra in mod
+   noapte", "pune mod noapte"), not a statement about the state ("am mod noapte
+   activ", "sunt in mod noapte"). */
+static bool only_command_prefix(const std::string &n, int idx) {
+    static const char *ok[] = {"pune", "pun", "intra", "activeaza", "porneste", "seteaza",
+                               "treci", "baga", "da", "hai", "in", "pe", "mod", "modul",
+                               "acum", "si", "ok", "te", "rog"};
+    size_t pos = 0;
+    for (int i = 0; i < idx; i++) {
+        size_t sp = n.find(' ', pos);
+        std::string w = (sp == std::string::npos) ? n.substr(pos) : n.substr(pos, sp - pos);
+        bool found = false;
+        for (const char *c : ok) if (w == c) { found = true; break; }
+        if (!found) return false;
+        pos = (sp == std::string::npos) ? n.size() : sp + 1;
+    }
+    return true;
+}
+
 /* A sentence about an action is not an order to perform it: "daca sterg wifi
    pierd parola" (a question about losing the password), "as vrea sa sterg wifi
    maine" (a wish), "nu fa o pauza" (a refusal), "ce inseamna mod noapte" (a
@@ -146,7 +165,10 @@ local_intent_t intent_classify(const char *msg, local_intent_reply_t *out) {
             return INTENT_PAUSE;
         }
         int ni = phrase_index(folded, "mod noapte");
-        if (ni >= 0 && ni <= 2) {
+        /* "mod noapte" is also a noun phrase: "am mod noapte activ", "e mod
+           noapte", "sunt in mod noapte" describe the state, they do not ask for
+           it. Only the phrase alone or behind a command word may switch it on. */
+        if (ni >= 0 && ni <= 2 && (ni == 0 || only_command_prefix(folded, ni))) {
             out->text = "Noapte buna."; out->mood = 6;
             return INTENT_NIGHT;
         }

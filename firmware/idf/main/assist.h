@@ -46,6 +46,11 @@ assist_cmd_t assist_parse(const char *msg);
 bool assist_ring_stop_phrase(const char *msg);
 
 int32_t alarm_day_key(int year, int month, int day);
+/* Next calendar day (proleptic Gregorian), pure arithmetic. Adding 86 400 s to
+   a time_t is wrong on the night the clocks go back: 25 Oct 2026, 00:30 EEST
+   + 24 h is 25 Oct 23:30 EET, so "alarma maine la 7" still targeted that day. */
+void alarm_next_date(int year, int month, int day,
+                     int *next_year, int *next_month, int *next_day);
 /* Day a one-shot alarm must ring on: `today_key` when the clock time is still
    ahead, otherwise `tomorrow_key`. `force_tomorrow` ("maine") always picks
    tomorrow. Pure arithmetic so the rule is testable on the host. */

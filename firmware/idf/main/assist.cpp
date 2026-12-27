@@ -433,6 +433,22 @@ int32_t alarm_day_key(int year, int month, int day) {
     return (int32_t)(year * 10000 + month * 100 + day);
 }
 
+void alarm_next_date(int year, int month, int day,
+                     int *next_year, int *next_month, int *next_day) {
+    static const int MDAYS[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (!next_year || !next_month || !next_day) return;
+    if (month < 1 || month > 12 || day < 1) {
+        *next_year = year; *next_month = month; *next_day = day;
+        return;
+    }
+    bool leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+    int dim = MDAYS[month - 1] + ((month == 2 && leap) ? 1 : 0);
+    int y = year, m = month, d = day + 1;
+    if (d > dim) { d = 1; m++; }
+    if (m > 12) { m = 1; y++; }
+    *next_year = y; *next_month = m; *next_day = d;
+}
+
 int32_t fixed_alarm_pick_date(int hour, int minute, int now_hour, int now_minute,
                               int32_t today_key, int32_t tomorrow_key, bool force_tomorrow) {
     if (force_tomorrow) return tomorrow_key ? tomorrow_key : today_key;

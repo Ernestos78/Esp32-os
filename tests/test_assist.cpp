@@ -174,6 +174,29 @@ static void test_alarm_day() {
     CHECK(fixed_alarm_pick_date(7, 0, 7, 0, today, tomorrow, false) == tomorrow);
     CHECK(fixed_alarm_pick_date(7, 0, 7, 1, today, tomorrow, false) == tomorrow);
     CHECK(fixed_alarm_pick_date(6, 30, 6, 29, today, tomorrow, false) == today);
+    /* Tomorrow is a calendar date: adding 86 400 s on the night the clocks go
+       back (25 Oct 2026, EET) lands on the SAME date, which is how "maine" ended
+       up targeting today. */
+    {
+        int y = 0, m = 0, d = 0;
+        alarm_next_date(2026, 10, 25, &y, &m, &d);
+        CHECK(y == 2026 && m == 10 && d == 26);          // the DST-change case
+        alarm_next_date(2026, 10, 24, &y, &m, &d);
+        CHECK(y == 2026 && m == 10 && d == 25);
+        alarm_next_date(2026, 12, 31, &y, &m, &d);
+        CHECK(y == 2027 && m == 1 && d == 1);            // year rollover
+        alarm_next_date(2028, 2, 28, &y, &m, &d);
+        CHECK(y == 2028 && m == 2 && d == 29);           // leap year
+        alarm_next_date(2026, 2, 28, &y, &m, &d);
+        CHECK(y == 2026 && m == 3 && d == 1);            // non-leap
+        alarm_next_date(2000, 2, 28, &y, &m, &d);
+        CHECK(y == 2000 && m == 2 && d == 29);           // 400-year rule
+        alarm_next_date(2026, 4, 30, &y, &m, &d);
+        CHECK(y == 2026 && m == 5 && d == 1);
+        alarm_next_date(2026, 1, 31, &y, &m, &d);
+        CHECK(y == 2026 && m == 2 && d == 1);
+    }
+
     /* a daily alarm ignores the day field entirely */
     fixed_alarm_t daily{};
     daily.enabled = true; daily.daily = true; daily.hour = 7; daily.minute = 0;

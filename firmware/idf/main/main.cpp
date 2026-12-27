@@ -529,13 +529,12 @@ static bool alarmHandleCommand(const std::string &heard, std::string &outText, s
       return true;
     }
     int32_t dayKey = alarm_day_key(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
-    int32_t tomorrowKey = 0;
-    {
-      time_t t2 = tt + 86400;
-      struct tm lt2;
-      if (localtime_r(&t2, &lt2) != nullptr)
-        tomorrowKey = alarm_day_key(lt2.tm_year + 1900, lt2.tm_mon + 1, lt2.tm_mday);
-    }
+    /* Tomorrow is a CALENDAR date, not "now + 86 400 s": on the night the clocks
+       go back (25 Oct 2026 in EET) the sum lands at 23:30 the same day and
+       "maine" would target today. */
+    int nY = 0, nM = 0, nD = 0;
+    alarm_next_date(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday, &nY, &nM, &nD);
+    int32_t tomorrowKey = alarm_day_key(nY, nM, nD);
     fixed_alarm_t a{};
     a.enabled = true;
     a.daily = ac.daily;

@@ -69,6 +69,7 @@ static std::string readBody(httpd_req_t *r, size_t maxLen, bool *ok = nullptr) {
 #include "behavior.h"
 #include "ota.h"
 #include "ota_auth.h"
+#include "remote.h"
 #include "webguard.h"
 #include "b64.h"
 #include "nvs.h"
@@ -967,6 +968,38 @@ kbd{border-radius:7px;padding:6px 8px}
 </div>
 </section>
 
+<section id="remote">
+<div class="sec-head">
+<span class="sec-idx">06</span>
+<div><h2>Telecomandă</h2><p>MQTT peste TLS + aplicația instalabilă din <code class="mono">docs/</code> (GitHub Pages). Oprită implicit. Când RAM internă e puțină, o cerere AI are prioritate și MQTT se deconectează.</p></div>
+<div class="grow"></div>
+<span class="badge b-i" id="rmBadge">—</span>
+</div>
+<div class="card">
+<div class="ch"><h3>Stare MQTT</h3><span class="meta">TLS 8883 · broker extern</span></div>
+<div class="kv">
+<div class="kvi"><u>Stare</u><b id="rmState">—</b></div>
+<div class="kvi"><u>Detaliu</u><b id="rmDetail">—</b></div>
+<div class="kvi"><u>RAM internă</u><b id="rmHeap">—</b></div>
+<div class="kvi"><u>Dispozitiv</u><b id="rmDevNow">—</b></div>
+</div>
+<p class="meta" style="margin:11px 0 0">Când starea este „Deconectat: cerere AI prioritară” sau „RAM internă redusă”, robotul oprește MQTT ca să nu pice cererea AI; revine singur după ce memoria se eliberează.</p>
+</div>
+<div class="card">
+<div class="ch"><h3>Broker MQTT</h3><span class="meta">NVS · parola nu se afișează</span></div>
+<div class="grid2">
+<div><label>Telecomandă</label><select id="rmOn"><option value="0">Oprită (implicit)</option><option value="1">Pornită</option></select></div>
+<div><label>Host broker (fără scheme)</label><input id="rmHost" placeholder="abc123.s1.eu.hivemq.cloud" spellcheck="false" maxlength="96" autocomplete="off"></div>
+<div><label>Utilizator</label><input id="rmUser" maxlength="64" spellcheck="false" autocomplete="off"></div>
+<div><label>Parolă (gol = păstrează, „-” = șterge)</label><input id="rmPass" type="password" maxlength="128" autocomplete="new-password"></div>
+<div><label>ID dispozitiv (litere mici, cifre, -)</label><input id="rmDev" maxlength="24" spellcheck="false" autocomplete="off" placeholder="deskbot-xxxxxx"></div>
+</div>
+<button class="btn pri" type="button" id="rmSave" onclick="saveRemote()" style="width:100%;margin-top:12px">Salvează &amp; aplică</button>
+<p class="meta" style="margin:9px 0 0">Subiecte: <code id="rmTopics">—</code></p>
+<p class="meta" style="margin:6px 0 0">Aplicația din <code>docs/</code> se conectează la același broker prin <code>wss://</code> (HiveMQ: port 8884, cale <code>/mqtt</code>) cu aceleași date și același ID de dispozitiv.</p>
+</div>
+</section>
+
 <section id="audit">
 <div class="sec-head">
 <span class="sec-idx">05</span>
@@ -1272,7 +1305,7 @@ S.st=await r.json();S.online=true;setPill("live");
 toast("Conectat","Telemetrie reală de la "+(S.st.ip||"robot"),"ok");
 log("net","Conectat la "+(S.base||"same-origin"));
 $("conn").classList.remove("on");
-syncClock();loadCfg();loadModels(false);poll();
+syncClock();loadCfg();loadModels(false);loadRemote(true);poll();
 }catch(e){
 S.online=false;setPill("off");nextTryT=Date.now()+4000;
 /* IMPORTANT: no auto-DEMO here. Demo values must never overwrite the real settings. */
@@ -1283,6 +1316,7 @@ log("net","Conectare eșuată — reîncerc, fără mod demo","err");
 function useDemo(){S.live=false;S.online=false;S.demo=true;S.base="";
 try{localStorage.removeItem("deskbot.base");}catch(e){}
 setPill("demo");$("conn").classList.remove("on");S.cfg=Object.assign({},DEMO_CFG);fillPins(S.cfg);
+loadRemote(false);
 toast("Mod demo","Telemetrie simulată, toate comenzile răspund local.","warn");}
 function setPill(k){const p=$("pill");p.className="pill "+k;
 p.innerHTML='<i></i><span>'+(k==="live"?"LIVE":k==="demo"?"DEMO":"OFFLINE")+"</span>";}
@@ -2175,6 +2209,51 @@ toast("OTA eșuat",e.message,"err");
 }
 }
 
+/* telecomandă MQTT (setări în NVS, stare + motivul deconectării) */
+const RM_LABELS={disabled:"Oprită",no_config:"Neconfigurată",starting:"Se așteaptă pornirea",no_wifi:"Fără WiFi",no_time:"Se așteaptă ceasul (NTP)",connecting:"Se conectează…",online:"Online",backoff:"Reconectare…",paused_ram:"Deconectat: RAM internă redusă",paused_ai:"Deconectat: cerere AI prioritară (RAM)",auth:"Deconectat: utilizator sau parolă greșită",error:"Deconectat: eroare rețea/TLS"};
+let rmLastPoll=0;
+function rmKB(v){const n=Number(v);return Number.isFinite(n)&&n>0?kb(n):"—";}
+function renderRemote(rm){
+rm=(rm&&typeof rm==="object")?rm:{};
+const state=typeof rm.state==="string"?rm.state:"";
+const badge=$("rmBadge");
+if(badge){badge.textContent=state==="online"?"ONLINE":state==="disabled"?"OPRIT":"—";badge.className="badge "+(state==="online"?"b-ok":state==="disabled"?"b-i":"b-w");}
+const st=$("rmState");if(st)st.textContent=RM_LABELS[state]||state||"—";
+const dt=$("rmDetail");if(dt){const p=[];if(rm.detail)p.push(String(rm.detail));if(rm.error)p.push("err: "+String(rm.error));if(rm.has_pass===false&&rm.enabled)p.push("parolă lipsă");dt.textContent=p.length?p.join(" · "):"—";}
+const hp=$("rmHeap");if(hp)hp.textContent=(rm.free_heap!=null?rmKB(rm.free_heap)+" liber":"—")+(rm.largest_heap!=null?" · bloc "+rmKB(rm.largest_heap):"");
+const dn=$("rmDevNow");if(dn)dn.textContent=rm.device_id?String(rm.device_id):"—";
+const tp=$("rmTopics");if(tp){const t=(rm.topics&&typeof rm.topics==="object")?rm.topics:null;tp.textContent=t&&t.cmd?String(t.cmd)+" · "+String(t.state||"")+" · "+String(t.resp||""):"—";}
+}
+async function loadRemote(fill){
+try{
+if(S.demo){renderRemote({state:"disabled",detail:"demo",device_id:"deskbot-demo",free_heap:76000,largest_heap:43000,topics:{cmd:"deskbot/deskbot-demo/cmd",state:"deskbot/deskbot-demo/state",resp:"deskbot/deskbot-demo/resp"}});return;}
+if(!S.live||(!S.online&&!fill))return;
+const r=await api("/api/remote");
+if(!r.ok)throw new Error("HTTP "+r.status);
+const rm=await r.json();
+renderRemote(rm);
+if(fill){
+const set=(id,v)=>{const el=$(id);if(el&&document.activeElement!==el)el.value=v==null?"":String(v);};
+set("rmOn",rm.enabled?"1":"0");set("rmHost",rm.host);set("rmUser",rm.user);set("rmDev",rm.device_id);set("rmPass","");
+}
+}catch(e){}
+}
+async function saveRemote(){
+if(S.demo){toast("Mod demo","Telecomanda nu se salvează în demo.","warn");return;}
+if(!S.live){toast("Neconectat","Conectează-te la robot mai întâi.","warn");return;}
+const body={enabled:$("rmOn").value==="1",host:$("rmHost").value.trim(),user:$("rmUser").value.trim(),password:$("rmPass").value,device_id:$("rmDev").value.trim()};
+const btn=$("rmSave");if(btn)btn.disabled=true;
+try{
+const r=await api("/api/remote",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+const j=await r.json().catch(()=>({ok:false,error:"HTTP "+r.status}));
+if(!r.ok||!j.ok){toast("Telecomandă",j.error||("HTTP "+r.status),"err");log("net","Telecomandă: "+(j.error||r.status),"err");}
+else{toast("Telecomandă","Setări salvate în NVS.","ok");log("net","Telecomandă salvată: "+(j.enabled?"pornită":"oprită"));renderRemote(j);}
+const p=$("rmPass");if(p)p.value="";
+await loadRemote(true);
+}catch(e){toast("Telecomandă",e&&e.message?e.message:"eroare","err");}
+finally{if(btn)btn.disabled=false;}
+}
+
 /* poll */
 let polling=false,failN=0,nextTryT=0;
 async function poll(){
@@ -2185,8 +2264,9 @@ if(!S.online&&Date.now()<nextTryT)return;
 const r=await api("/api/status");
 if(!r.ok)throw new Error("HTTP "+r.status);
 S.st=await r.json();
-if(!S.online){S.online=true;failN=0;log("net","Conexiune reală restabilită");loadCfg();}
+if(!S.online){S.online=true;failN=0;log("net","Conexiune reală restabilită");loadCfg();loadRemote(true);}
 failN=0;renderStatus(S.st);setPill("live");
+if(Date.now()-rmLastPoll>3000){rmLastPoll=Date.now();loadRemote(false);}
 }else if(S.demo){S.st=demoStatus();renderStatus(S.st);}
 }catch(e){
 if(S.live){
@@ -2203,7 +2283,7 @@ toast("Robot indisponibil",e.message+" · reîncerc automat, datele demo nu sunt
 /* navigație */
 function go(id){const el=$(id);if(el)window.scrollTo({top:el.offsetTop-78,behavior:"smooth"});}
 function closeMob(){$("mob").classList.remove("on");}
-const SEC=["console","vision","brain","pins","audit"];
+const SEC=["console","vision","brain","pins","remote","audit"];
 function spy(){
 let cur=SEC[0];
 for(const id of SEC){const el=$(id);if(el&&el.getBoundingClientRect().top<=140)cur=id;}
@@ -2365,7 +2445,8 @@ tabs.setAttribute('role','tablist');B.append(tabs);A.append(oled,text);
 });
 box.replaceChildren(A,B);
 const V=[["console","Acasă",'<path d="M3 11l9-7 9 7v9H3z"/>'],["vision","Cameră",'<path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="4"/>'],
-["brain","AI",'<path d="M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z"/>'],["pins","Setări",'<path d="M4 7h16M4 17h16M9 4v6M15 14v6"/>'],["audit","Sistem",'<path d="M3 12h4l3-8 4 16 3-8h4"/>']];
+["brain","AI",'<path d="M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z"/>'],["pins","Setări",'<path d="M4 7h16M4 17h16M9 4v6M15 14v6"/>'],
+["remote","Remote",'<path d="M5 12a7 7 0 0114 0M8.5 15a3.5 3.5 0 017 0M12 19h.01"/>'],["audit","Sistem",'<path d="M3 12h4l3-8 4 16 3-8h4"/>']];
 const bar=el('nav',{id:'tabbar'});let cur='';
 function show(id){
  if(!V.some(v=>v[0]===id)||id===cur)return;cur=id;
@@ -3075,6 +3156,52 @@ static esp_err_t onEyes(httpd_req_t *r) {
   return ESP_OK;
 }
 
+/* ---- MQTT remote control settings (password is write-only) ---- */
+static esp_err_t onRemoteGet(httpd_req_t *r) {
+  addCors(r);
+  char buf[1024];
+  if (!remote_status_json(buf, sizeof(buf))) {
+    httpd_resp_set_status(r, "500 Internal Server Error");
+    httpd_resp_set_type(r, "application/json; charset=utf-8");
+    httpd_resp_sendstr(r, "{\"ok\":false,\"error\":\"status too large\"}");
+    return ESP_OK;
+  }
+  httpd_resp_set_type(r, "application/json; charset=utf-8");
+  httpd_resp_sendstr(r, buf);
+  return ESP_OK;
+}
+
+static esp_err_t onRemotePost(httpd_req_t *r) {
+  addCors(r);
+  bool ok = false;
+  std::string body = readBody(r, 1024, &ok);
+  if (!ok) return bodyError(r);
+  std::string host = getParam(body, "host");
+  std::string user = getParam(body, "user");
+  std::string pass = getParam(body, "password");
+  std::string dev  = getParam(body, "device_id");
+  bool enabled = getBoolParam(body, "enabled", false);
+  char err[64] = {0};
+  ESP_LOGI(TAG, "API /api/remote: %s host=%s dev=%s", enabled ? "on" : "off", host.c_str(), dev.c_str());
+  if (!remote_save(host.c_str(), user.c_str(), pass.c_str(), dev.c_str(), enabled, err, sizeof(err))) {
+    httpd_resp_set_status(r, "400 Bad Request");
+    httpd_resp_set_type(r, "application/json; charset=utf-8");
+    std::string out = std::string("{\"ok\":false,\"error\":\"") + jsonEsc(err) + "\"}";
+    httpd_resp_send(r, out.c_str(), out.size());
+    return ESP_OK;
+  }
+  char buf[1024];
+  if (!remote_status_json(buf, sizeof(buf)) || buf[0] != '{') {
+    httpd_resp_set_type(r, "application/json");
+    httpd_resp_sendstr(r, "{\"ok\":true}");
+    return ESP_OK;
+  }
+  std::string out = std::string("{\"ok\":true,") + (buf + 1);
+  httpd_resp_set_type(r, "application/json; charset=utf-8");
+  httpd_resp_send(r, out.c_str(), out.size());
+  return ESP_OK;
+}
+
 static esp_err_t onReboot(httpd_req_t *r) {
   addCors(r);
   httpd_resp_set_type(r, "application/json");
@@ -3455,6 +3582,8 @@ bool webserver_start(const deskbot_web_hooks_t *hooks) {
   reg("/api/ota", HTTP_POST, ota_handler);
   reg("/api/eyes", HTTP_POST, onEyes);
   reg("/api/time", HTTP_POST, onTimePost);
+  reg("/api/remote", HTTP_GET, onRemoteGet);
+  reg("/api/remote", HTTP_POST, onRemotePost);
   reg("/api/reboot", HTTP_POST, onReboot);
   reg("/api/*", HTTP_OPTIONS, onOptions);
 

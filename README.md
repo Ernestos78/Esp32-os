@@ -62,6 +62,7 @@ Licență: **GNU GPL v3.0** (`LICENSE`).
 | `/api/thermal` | `GET` | Starea termică: temperatură SoC, prag, dacă camera e permisă și de ce |
 | `/api/time` | `POST` | Setează ceasul (`{"epoch":...}`) când NTP nu e disponibil |
 | `/api/reboot` | `POST` | Repornește robotul (răspuns trimis înainte de reset) |
+| `/api/remote` | `GET` / `POST` | Telecomanda MQTT peste TLS: `GET` întoarce starea (fără parolă, doar `has_pass`), `POST` salvează în NVS host/utilizator/parolă/ID dispozitiv/`enabled` și repornește clientul |
 | `/api/ota` | `POST` | Streaming firmware; cere header `X-OTA-Token` = parola reală a panoului (min. 8 caractere, nu implicită); upload blocat după 20 s fără progres |
 | `/api/*` | `OPTIONS` | Răspuns `204` pentru preflight (fără `Access-Control-Allow-Origin: *`) |
 | `/license` | `GET` | Notă licență GNU GPL v3.0 |
@@ -82,6 +83,80 @@ coincide cu `Host` (protecție CSRF: un site vizitat nu poate porni robotul sau
 greșite în 10 minute**, rutele protejate răspund `503` timp de **30 s**. Un
 succes resetează contoarele (politica e în `ota_auth.h`, testată pe host în
 `tests/test_logic.cpp`).
+
+---
+
+## Telecomandă de la distanță (MQTT peste TLS + PWA)
+
+Robotul se conectează **el însuși** (outbound) la un broker MQTT public cu TLS
+(`mqtts://host:8883`, certificatele din bundle-ul ESP-IDF, verificare CN pornită),
+iar telefonul/PC-ul folosește aplicația instalabilă din `docs/` prin WebSocket
+securizat (`wss://host:8884/mqtt`). Nu ai nevoie de PC sau server propriu.
+
+**Oprită implicit.** Se activează din panoul robotului → fila **Remote**
+(`GET`/`POST /api/remote`). Datele (host, utilizator, parolă, ID dispozitiv) stau
+în NVS; parola nu se mai afișează după salvare (se trimite doar `has_pass`).
+
+### Pași cu HiveMQ Cloud (free tier)
+
+1. Cont pe <https://console.hivemq.cloud> → creează un cluster free.
+2. În cluster → **Access Management**: creează un utilizator + parolă (nu folosi
+   utilizatorul de admin pentru robot).
+3. În panoul robotului (fila **Remote**): host = `abc123.s1.eu.hivemq.cloud`
+   (fără schemă/port), utilizatorul și parola create, ID dispozitiv
+   (`deskbot-xxxxxx` implicit din MAC sau altul: 3–24 caractere `a-z`, `0-9`, `-`),
+   apoi **Salvează & aplică**.
+4. Aplicația PWA: deschide-o din GitHub Pages (vezi mai jos) și pune **URL
+   WebSocket securizat** `wss://abc123.s1.eu.hivemq.cloud:8884/mqtt`, același
+   utilizator, parolă și **același ID dispozitiv**. Datele rămân doar în
+   `localStorage`-ul browserului.
+
+### Subiecte și comenzi
+
+- `deskbot/<id>/cmd` — comenzi (JSON plat, max. 384 bytes): `say` (text + mood),
+  `mood`, `anim` (`0..21`), `chat` (text), `alarm` (`hour`, `minute`, `daily`),
+  `alarm_off`. Fiecare are `id` (1–32 caractere) și `ts` (epoch secunde).
+- `deskbot/<id>/state` — stare reținută (`{"online":true}` /
+  `{"online":false,"reason":"lost|ai_ram|low_ram|no_wifi|no_time|boot|config|disabled"}`);
+  `lost` vine din LWT când legătura cade.
+- `deskbot/<id>/resp` — confirmări și răspunsuri (`ok`, `text`, `mood`, `error`).
+
+Reguli de siguranță:
+
+- **Sesiune MQTT curată** (`clean_session=true`), mesajele **reținute pe `cmd`
+  sunt ignorate**, comenzile mai vechi (sau mai noi) de **60 s** sunt aruncate,
+  ID-urile repetate sunt ignorate (ring de 16), iar traficul e limitat la
+  5 comenzi în rafală + 1 la 2 s. Câmpurile necunoscute sunt respinse.
+- **Chat-ul de la distanță merge doar la AI** (plus ora, citită local). Nu rulează
+  comenzile locale: „șterge WiFi”, „ce vezi” (camera), „restart”, pauză, mod
+  noapte, trezire PC, alarmă/timer, setări sau OTA. Testat în
+  `tests/test_remote.cpp`.
+- **RAM internă prioritară pentru AI**: când o cerere AI pornește sau rulează și
+  memoria internă liberă e sub prag (44 KB / 28 KB normal; 68 KB / 48 KB în timpul
+  unei cereri AI), MQTT se deconectează și publică starea
+  `{"online":false,"reason":"ai_ram"}` (sau `low_ram`). Panoul arată „Deconectat:
+  cerere AI prioritară” / „RAM internă redusă”, iar MQTT revine singur după ce
+  memoria se eliberează.
+- Fără cameră, OTA, ștergere WiFi sau reboot de la distanță.
+
+### Aplicația PWA (`docs/`)
+
+`docs/` e un site static complet (fără CDN, fără scripturi inline, CSP strict cu
+`connect-src wss:`), cu client MQTT 3.1.1 propriu peste WebSocket (`mqtt-ws.js`) și
+service worker pentru offline. Ca s-o instalezi pe telefon:
+
+1. După merge, în GitHub → **Settings → Pages** alege sursa **Deploy from a
+   branch**: branch `main`, folder `/docs`.
+2. Deschide `https://<utilizator>.github.io/<repo>/` pe telefon (Chrome/Safari)
+   → *Adaugă la ecranul principal* / *Install app*. Merge doar peste HTTPS
+   (de aceea GitHub Pages).
+
+### Notă de compilare
+
+`remote.cpp` folosește componenta **`mqtt` inclusă în ESP-IDF 5.4.3** (imaginea din
+CI); nu e nevoie de `idf_component.yml`. În ESP-IDF **5.4.5+** `esp-mqtt` a fost
+mutat în componenta gestionată `espressif/mqtt` — dacă actualizezi IDF-ul, adaugă
+`espressif/mqtt` în `firmware/idf/main/idf_component.yml`.
 
 ---
 

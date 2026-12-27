@@ -45,6 +45,7 @@
 #include "power.h"
 #include "hud.h"
 #include "telemetry.h"
+#include "remote.h"
 
 static const char *MOOD_NAMES_15[15] = {
   "neutral", "happy", "sad", "think", "angry", "sleepy", "love", "surprised", "wink",
@@ -201,9 +202,16 @@ static std::atomic<bool> askIsVoice{false};
 static std::atomic<int>  askVoiceSamples{0};
 static std::string askTextReq;
 static std::string webMoodReq, webSubReq, webSubMood, webChatReq;
+/* Remote (MQTT) chat: AI only + read-only clock, never local state/hardware
+   intents. The id is kept by the UI loop until the ask worker finishes so the
+   answer can be published on the /resp topic. */
+static std::atomic<bool> askRemoteOnly{false};
+static std::string remoteChatId;
+static bool remoteChatActive = false;
 static std::atomic<bool> webWakeReq{false}, webShowIpReq{false};
 static std::atomic<int> webAnimReq{-1};
 static std::atomic<bool> modelDetectReq{false};
+static std::atomic<bool> modelDetectBusy{false};   // TLS model probe counts as AI load for MQTT RAM priority
 static std::atomic<bool> webEyesDirty{false};
 static deskbot_eyes_cfg_t webEyesReq = {0.0f, 0.0f, 1.0f, 1.0f, 1.0f, true, false};
 
@@ -893,6 +901,47 @@ static void processAskText(const std::string &heard) {
   }
 }
 
+/* The only local answer a remote chat may get: the clock (read-only). */
+static bool remoteReadOnlyAnswer(const std::string &heard, std::string &outText, std::string &outMood) {
+  if (remote::localChatKind(heard.c_str()) != remote::LocalKind::Time) return false;
+  int h = 0, m = 0;
+  if (net_time(&h, &m, nullptr, nullptr, nullptr)) {
+    char buf[32];
+    snprintf(buf, sizeof(buf), "Este ora %02d:%02d.", h, m);
+    outText = buf;
+    outMood = "neutral";
+  } else {
+    outText = "Nu stiu inca ora.";
+    outMood = "sad";
+  }
+  return true;
+}
+
+/* Remote chat goes ONLY to the AI (plus the clock shortcut). It deliberately
+   does not call handleLocalCmd(): no "sterge wifi"/confirm erase, no camera or
+   vision ("ce vezi"), no reboot ("restart"), no alarm/timer, no WoL, no sleep,
+   no settings, no animations triggered by text. */
+static void processAskRemoteText(const std::string &heard) {
+  std::string outText, outMood, err;
+  askFailed = false;
+  if (heard.empty()) return;
+  if (remoteReadOnlyAnswer(heard, outText, outMood)) {
+    setMoodAndText(outText, outMood);
+    return;
+  }
+  deskbot_cfg_t snapCfg;
+  copyCfgSafe(&snapCfg);
+  std::string raw;
+  setStage("ASK_CHAT");
+  if (!ai_chat(&snapCfg, heard, raw, err)) {
+    askFailed = true;
+    setMoodAndText(err, "sad");
+  } else {
+    parse_mood_reply(raw, outMood, outText);
+    setMoodAndText(outText, outMood);
+  }
+}
+
 static void webGetStatus(deskbot_web_status_t *out) {
   if (!out) return;
   memset(out, 0, sizeof(*out));
@@ -1086,6 +1135,114 @@ static bool webExecLocal(const char *message, char *outText, size_t outCap, char
   return true;
 }
 
+static void remoteApplyAlarm(const remote::Command &c) {
+  int64_t now = nowMs();
+  if (c.kind == remote::CmdKind::AlarmOff) {
+    alarmLock();
+    fixed_alarm_t a = alarmSnapshot();
+    bool active = a.enabled || alarmRingActive(now);
+    if (a.enabled) {
+      a.enabled = false;
+      a.last_day = 0;
+      alarmStoreLocked(a);
+      alarmPersistLocked(a);
+    }
+    alarmUnlock();
+    if (alarmRingActive(now)) alarmRingStop();
+    const char *txt = active ? "Alarma oprita." : "Nu am alarma pornita.";
+    webSetSubtitle(txt, "neutral");
+    remote_send_reply(c.id, true, txt, "neutral", nullptr);
+    return;
+  }
+  time_t tt = time(nullptr);
+  struct tm lt;
+  if (tt < 1700000000 || localtime_r(&tt, &lt) == nullptr) {
+    remote_send_reply(c.id, false, nullptr, nullptr, "clock");
+    return;
+  }
+  int32_t dayKey = alarm_day_key(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
+  int nY = 0, nM = 0, nD = 0;
+  alarm_next_date(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday, &nY, &nM, &nD);
+  int32_t tomorrowKey = alarm_day_key(nY, nM, nD);
+  fixed_alarm_t a{};
+  a.enabled = true;
+  a.daily = c.daily;
+  a.hour = (uint8_t)c.hour;
+  a.minute = (uint8_t)c.minute;
+  a.date_key = c.daily ? 0 : fixed_alarm_pick_date(c.hour, c.minute, lt.tm_hour, lt.tm_min, dayKey, tomorrowKey, false);
+  a.last_day = (c.hour == lt.tm_hour && c.minute == lt.tm_min) ? dayKey : 0;
+  alarmLock();
+  alarmStoreLocked(a);
+  alarmPersistLocked(a);
+  alarmUnlock();
+  alarmRingStop();
+  char txt[80];
+  snprintf(txt, sizeof(txt), "Alarma la %02d:%02d, %s.", c.hour, c.minute, c.daily ? "zilnic" : "o data");
+  postAnim(EV_TIMER_SET);
+  webSetSubtitle(txt, "happy");
+  remote_send_reply(c.id, true, txt, "happy", nullptr);
+}
+
+/* Applies one validated command from the MQTT task in the UI loop (the only
+   task that touches the display, mood, alarm and the AI queue). */
+static void remoteApplyCommand(const remote::Command &c) {
+  switch (c.kind) {
+    case remote::CmdKind::Say:
+      webSetSubtitle(c.text, c.mood);
+      remote_send_reply(c.id, true, nullptr, nullptr, nullptr);
+      return;
+    case remote::CmdKind::Mood:
+      webSetMood(c.mood);
+      remote_send_reply(c.id, true, nullptr, nullptr, nullptr);
+      return;
+    case remote::CmdKind::Anim:
+      webPlayAnim(c.anim);
+      remote_send_reply(c.id, true, nullptr, nullptr, nullptr);
+      return;
+    case remote::CmdKind::AlarmSet:
+    case remote::CmdKind::AlarmOff:
+      remoteApplyAlarm(c);
+      return;
+    case remote::CmdKind::Chat: {
+      std::string txt(c.text);
+      std::string answer, md;
+      if (remoteReadOnlyAnswer(txt, answer, md)) {
+        webSetSubtitle(answer.c_str(), md.c_str());
+        remote_send_reply(c.id, true, answer.c_str(), md.c_str(), nullptr);
+        return;
+      }
+      if (askBusy || utterReady || !askWorkerReady || !askSem) {
+        remote_send_reply(c.id, false, nullptr, nullptr, "busy");
+        return;
+      }
+      bool ok = false;
+      if (stateMux && xSemaphoreTake(stateMux, portMAX_DELAY) == pdTRUE) {
+        ok = webChatReq.empty();
+        if (ok) {
+          askTextReq = txt;
+          askRemoteOnly = true;
+        }
+        xSemaphoreGive(stateMux);
+      }
+      if (!ok) {
+        remote_send_reply(c.id, false, nullptr, nullptr, "busy");
+        return;
+      }
+      remoteChatId = c.id;
+      remoteChatActive = true;
+      askIsVoice = false;
+      askBusy = true;
+      askDone = false;
+      remote_ai_begin();
+      cam_pause_presence(true);
+      xSemaphoreGive(askSem);
+      return;
+    }
+    default:
+      return;
+  }
+}
+
 static void processAskVoice(int n) {
   std::string heard, outText, outMood, err;
   askFailed = false;
@@ -1140,7 +1297,10 @@ static void askWorker(void *) {
       setStage("AI_MODELS");
       deskbot_cfg_t c;
       copyCfgSafe(&c);
+      modelDetectBusy.store(true, std::memory_order_release);
+      remote_ai_begin();
       ai_autodetect(&c);
+      modelDetectBusy.store(false, std::memory_order_release);
       setStage("IDLE");
       continue;
     }
@@ -1156,7 +1316,8 @@ static void askWorker(void *) {
         askTextReq.clear();
         xSemaphoreGive(stateMux);
       }
-      processAskText(msg);
+      if (askRemoteOnly.exchange(false, std::memory_order_acq_rel)) processAskRemoteText(msg);
+      else processAskText(msg);
     }
     behavior_on_ai_done();
     setStage("IDLE");
@@ -1238,7 +1399,10 @@ static void auditStackWatermarks(void) {
 static void modelDetectTask(void *) {
   deskbot_cfg_t c;
   copyCfgSafe(&c);
+  modelDetectBusy.store(true, std::memory_order_release);
+  remote_ai_begin();
   ai_autodetect(&c);
+  modelDetectBusy.store(false, std::memory_order_release);
   vTaskDelete(nullptr);
 }
 
@@ -1481,6 +1645,7 @@ extern "C" void app_main(void) {
     webPlayAnim,
   };
   webserver_start(&webHooks);
+  remote_init();
   char ipbuf[24] = {0};
   net_ip(ipbuf, sizeof(ipbuf));
   showStatus("Web server activ!", ipbuf, "http://" DESKBOT_HOSTNAME ".local");
@@ -1529,6 +1694,15 @@ extern "C" void app_main(void) {
 
   for (;;) {
     int64_t now = nowMs();
+
+    /* Remote control: lifecycle/backoff + apply one validated MQTT command.
+       MQTT is stopped automatically when RAM is needed by an AI request. */
+    remote_tick((uint32_t)now, askBusy.load() || modelDetectBusy.load(), net_connected(),
+                net_time(nullptr, nullptr, nullptr, nullptr, nullptr));
+    {
+      remote::Command rc;
+      while (remote_poll_command(&rc)) remoteApplyCommand(rc);
+    }
 
     bool dn = (gpio_get_level(BOOT_GPIO) == 0);
     if (dn && !btnDown) {
@@ -1630,8 +1804,10 @@ extern "C" void app_main(void) {
           askTextReq = webChatReq;
           webChatReq.clear();
           askIsVoice = false;
+          askRemoteOnly = false;
           askBusy = true;
           askDone = false;
+          remote_ai_begin();
           cam_pause_presence(true);
           xSemaphoreGive(askSem);
         } else {
@@ -1674,6 +1850,12 @@ extern "C" void app_main(void) {
       /* Also clear the old subtitle when the worker finished with empty text
          (e.g. "vizionare"): leaving the previous answer on screen is stale. */
       setSubtitle(subCopy);
+      if (remoteChatActive) {
+        remoteChatActive = false;
+        remote_send_reply(remoteChatId.c_str(), !failedNow, subCopy.c_str(), moodCopy.c_str(),
+                          failedNow ? "ai" : nullptr);
+        remoteChatId.clear();
+      }
       auditStackWatermarks();
     }
 
@@ -1682,11 +1864,13 @@ extern "C" void app_main(void) {
       if (askWorkerReady && askSem) {
         askVoiceSamples = n;
         askIsVoice = true;
+        askRemoteOnly = false;
         askBusy = true;          /* before clearing utterReady: micTask must never see
                                     both flags down, or it starts overwriting pcm while
                                     the worker is still reading it for STT */
         utterReady = false;
         askDone = false;
+        remote_ai_begin();
         cam_pause_presence(true);
         xSemaphoreGive(askSem);
       } else {

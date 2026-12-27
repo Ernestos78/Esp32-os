@@ -155,6 +155,33 @@ if (booted) {
       call('S.cfg = ' + json + '; fillPins(S.cfg); syncRanges(); syncToggles(); syncSw(); fillSelects();');
     }, `settings form survives ${name}`);
   }
+
+  /* Remote tab: status payloads from another firmware version must not throw,
+     and the low-RAM / AI-priority disconnect reasons must be spelled out. */
+  const remotes = {
+    empty: '{}',
+    nulls: '{"state":null,"detail":null,"free_heap":null,"largest_heap":null,"topics":null,"device_id":null,"enabled":null,"has_pass":null}',
+    wrongTypes: '{"state":5,"detail":{},"free_heap":"many","largest_heap":[],"topics":"nope","device_id":[],"enabled":"yes"}',
+    pausedAi: '{"state":"paused_ai","detail":"ai_ram","free_heap":41000,"largest_heap":26000,"device_id":"deskbot-a1b2c3","topics":{"cmd":"deskbot/deskbot-a1b2c3/cmd","state":"deskbot/deskbot-a1b2c3/state","resp":"deskbot/deskbot-a1b2c3/resp"}}',
+    pausedRam: '{"state":"paused_ram","detail":"low_ram","free_heap":30000,"largest_heap":18000}',
+  };
+  for (const [name, json] of Object.entries(remotes)) {
+    check(() => {
+      call('renderRemote(' + json + ');');
+    }, `renderRemote survives ${name}`);
+  }
+  check(() => {
+    const ai = call('RM_LABELS.paused_ai');
+    const ram = call('RM_LABELS.paused_ram');
+    const online = call('RM_LABELS.online');
+    if (!/AI/.test(ai) || !/RAM/.test(ai)) throw new Error('paused_ai label: ' + ai);
+    if (!/RAM/.test(ram)) throw new Error('paused_ram label: ' + ram);
+    if (online !== 'Online') throw new Error('online label: ' + online);
+    if (!call('RM_LABELS.auth')) throw new Error('auth label missing');
+  }, 'remote panel explains AI-priority and low-RAM disconnect');
+  check(() => {
+    call('renderRemote({state:"paused_ai",detail:"ai_ram",enabled:true,has_pass:false});');
+  }, 'renderRemote shows paused_ai with missing password');
 }
 
 console.log(fails ? `test_panel_status: ${fails} FAILURES` : 'test_panel_status: ALL OK');

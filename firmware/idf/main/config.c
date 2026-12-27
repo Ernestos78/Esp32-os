@@ -236,6 +236,35 @@ void config_load(deskbot_cfg_t *out) {
            out->ai_provider, out->ai_model[0] ? out->ai_model : "auto", out->cam_mode, out->wake);
 }
 
+bool config_get_str(const char *key, char *out, size_t cap, const char *def) {
+  if (!key || !out || cap == 0) return false;
+  cfg_lock();
+  nvs_handle_t h;
+  bool ok = false;
+  if (nvs_open(NS, NVS_READONLY, &h) == ESP_OK) {
+    get_str(h, key, out, cap, def ? def : "");
+    nvs_close(h);
+    ok = true;
+  } else {
+    copy_str(out, cap, def);
+  }
+  cfg_unlock();
+  return ok;
+}
+
+int config_get_int(const char *key, int def) {
+  if (!key) return def;
+  cfg_lock();
+  nvs_handle_t h;
+  int v = def;
+  if (nvs_open(NS, NVS_READONLY, &h) == ESP_OK) {
+    v = get_int(h, key, def);
+    nvs_close(h);
+  }
+  cfg_unlock();
+  return v;
+}
+
 bool config_set_str(const char *key, const char *val) {
   if (!key || !val) return false;
   cfg_lock();

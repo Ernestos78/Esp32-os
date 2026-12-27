@@ -59,6 +59,15 @@ jobs:
             "$BASE/main/intent.h"
             "$BASE/main/ota_auth.h"
             "$BASE/main/wol.h"
+            "$BASE/main/remote_core.h"
+            "$BASE/main/remote.h"
+            "$BASE/main/remote.cpp"
+            "docs/index.html"
+            "docs/app.js"
+            "docs/remote-core.js"
+            "docs/mqtt-ws.js"
+            "docs/sw.js"
+            "docs/manifest.webmanifest"
             "data/patch_meta.json"
             "data/deskbot_patch.json"
             "tools/build_patch.py"
@@ -109,7 +118,7 @@ jobs:
           CM="firmware/idf/main/CMakeLists.txt"
           for s in main.cpp config.c display.c audio.c net.c portal.cpp \
                    webserver.cpp ai.cpp cam.c thermal.cpp behavior.cpp \
-                   overlay.cpp ota.cpp intent.cpp; do
+                   overlay.cpp ota.cpp intent.cpp remote.cpp; do
             if ! grep -q "\"$s\"" "$CM"; then
               echo "::error file=$CM::Missing source: $s"
               exit 1

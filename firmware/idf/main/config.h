@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 
 #ifndef DESKBOT_WAKEWORD
 #define DESKBOT_WAKEWORD 1
@@ -43,6 +44,9 @@ typedef struct {
 void config_load(deskbot_cfg_t *out);
 bool config_set_str(const char *key, const char *val);
 bool config_set_int(const char *key, int val);
+/* Read one NVS key (namespace "deskbot") with a default when missing/corrupt. */
+bool config_get_str(const char *key, char *out, size_t cap, const char *def);
+int  config_get_int(const char *key, int def);
 /* True for -1 (unused) and for GPIOs that are safe on this board; rejects
    flash/PSRAM, USB, UART0 and strapping pins. Inline so the pure camera/audio
    modules can validate pins without pulling in the NVS layer. */

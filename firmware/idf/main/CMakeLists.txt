@@ -17,5 +17,6 @@ idf_component_register(
         "behavior.cpp"
         "overlay.cpp"
         "ota.cpp"
+        "remote.cpp"
     INCLUDE_DIRS "."
 )

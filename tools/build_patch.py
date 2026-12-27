@@ -29,9 +29,11 @@ ROOT_FILES = [
 ]
 TREES = [
     ("firmware/idf/", "firmware/idf/"),
+    ("docs/", "docs/"),          # PWA-ul de telecomandă (GitHub Pages, text only)
 ]
 EXCLUDE_DIRS = {"build", "__pycache__", ".git", "dist", "node_modules"}
-EXCLUDE_SUFFIX = {".o", ".a", ".elf", ".map", ".bin"}
+# Binary artifacts and images are not embedded as text in the JSON bundle.
+EXCLUDE_SUFFIX = {".o", ".a", ".elf", ".map", ".bin", ".png", ".jpg", ".jpeg"}
 
 
 def collect() -> dict:

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src wss:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
+<meta name="theme-color" content="#0e1114">
+<meta name="description" content="Telecomandă Deskbot prin MQTT peste TLS">
+<title>Deskbot Remote</title>
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" type="image/png" href="./icons/icon-192.png">
+<link rel="apple-touch-icon" href="./icons/icon-192.png">
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<header>
+<div class="brand"><b>DESKBOT</b><span>REMOTE</span></div>
+<span id="brokerPill" class="pill">Neconectat</span>
+</header>
+<main>
+<section class="card">
+<h2>Broker MQTT</h2>
+<p class="hint">Datele rămân doar în acest browser (localStorage). Folosește TLS: <code>wss://</code> (HiveMQ Cloud: port 8884, calea <code>/mqtt</code>).</p>
+<form id="cfgForm" autocomplete="off">
+<label for="cfgUrl">URL WebSocket securizat</label>
+<input id="cfgUrl" type="url" placeholder="wss://abc123.s1.eu.hivemq.cloud:8884/mqtt" spellcheck="false" required>
+<label for="cfgUser">Utilizator</label>
+<input id="cfgUser" maxlength="64" spellcheck="false" required>
+<label for="cfgPass">Parolă</label>
+<input id="cfgPass" type="password" maxlength="128" autocomplete="current-password" required>
+<label for="cfgDevice">ID dispozitiv</label>
+<input id="cfgDevice" maxlength="24" spellcheck="false" placeholder="deskbot-xxxxxx" required>
+<div class="row">
+<button type="submit" class="primary" id="btnConnect">Conectează</button>
+<button type="button" id="btnDisconnect" disabled>Deconectează</button>
+</div>
+</form>
+</section>
+<section class="card">
+<h2>Stare robot</h2>
+<div class="status"><span id="devDot" class="dot"></span><b id="devState">Neconectat</b></div>
+<p class="hint" id="devDetail">Conectează-te la broker ca să vezi robotul.</p>
+<p class="topics" id="topicLine">—</p>
+</section>
+<section class="card">
+<h2>Text pe OLED</h2>
+<div class="row wrap">
+<input id="sayText" maxlength="200" placeholder="Text afișat pe ecran">
+<select id="sayMood" aria-label="Expresie"></select>
+<button id="btnSay" class="primary" type="button">Trimite</button>
+</div>
+</section>
+<section class="card">
+<h2>Expresii</h2>
+<div id="moodGrid" class="grid"></div>
+</section>
+<section class="card">
+<h2>Animații</h2>
+<div id="animGrid" class="grid"></div>
+</section>
+<section class="card">
+<h2>Chat</h2>
+<p class="hint">Chat-ul de la distanță merge doar la AI (și ora). Nu poate șterge WiFi, nu pornește camera, nu repornește robotul și nu schimbă setări.</p>
+<div class="row wrap">
+<input id="chatText" maxlength="200" placeholder="Întrebare pentru AI…">
+<button id="btnChat" class="primary" type="button">Trimite</button>
+</div>
+<div id="chatLog" class="log"></div>
+</section>
+<section class="card">
+<h2>Alarmă</h2>
+<div class="row wrap">
+<input id="alarmHour" class="num" type="number" min="0" max="23" value="7" inputmode="numeric" aria-label="Ora">
+<span>:</span>
+<input id="alarmMinute" class="num" type="number" min="0" max="59" value="30" inputmode="numeric" aria-label="Minutul">
+<label class="check"><input id="alarmDaily" type="checkbox" checked> Zilnic</label>
+<button id="btnAlarmSet" class="primary" type="button">Setează</button>
+<button id="btnAlarmOff" type="button">Oprește alarma</button>
+</div>
+</section>
+<section class="card">
+<h2>Jurnal</h2>
+<div id="respLog" class="log"></div>
+</section>
+</main>
+<script type="module" src="./app.js"></script>
+</body>
+</html>

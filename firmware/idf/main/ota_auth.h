@@ -68,3 +68,22 @@ inline bool panel_pin_is_weak(const char *pin) {
   }
   return false;
 }
+
+inline bool panel_user_is_valid(const char *user) {
+  if (!user) return false;
+  size_t n = strlen(user);
+  if (n == 0 || n > 63) return false;
+  for (size_t i = 0; i < n; i++) {
+    unsigned char c = (unsigned char)user[i];
+    if (c < 0x21 || c > 0x7e || c == ':') return false;
+  }
+  return true;
+}
+
+inline bool panel_login_valid(const char *user, const char *pin) {
+  return panel_user_is_valid(user) && pin && pin[0] && strlen(pin) <= 127;
+}
+
+inline bool panel_credentials_valid(const char *user, const char *pin) {
+  return panel_login_valid(user, pin) && !panel_pin_is_weak(pin);
+}

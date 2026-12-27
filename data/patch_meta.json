@@ -1,7 +1,7 @@
 {
   "status": "Actualizat: pachet generat automat din repo-ul viu (tools/build_patch.py) — firmware/idf + CI, căi identice cu repo-ul",
   "licenta": "GPL-3.0",
-  "rezumat_ro": "Pachetul complet Deskbot ESP-IDF 5.4 (panou web embedded, ochi OLED, wake word „Hi ESP”, cameră OV5640, AI Gemini/Groq cu fallback, OTA dual cu parola panoului), generat automat din sursele vii ale repo-ului. Căile din pachet sunt identice cu cele din repo (firmware/idf/...).",
+  "rezumat_ro": "Pachetul complet Deskbot ESP-IDF 5.4 (panou web embedded, ochi OLED, wake word „Hi ESP”, cameră OV5640, AI Gemini/Groq cu fallback, OTA dual cu autentificarea panoului), generat automat din sursele vii ale repo-ului. Căile din pachet sunt identice cu cele din repo (firmware/idf/...).",
   "pasi_aplicare": [
     "1. Sursa de adevăr este repo-ul clonat (firmware/idf). Pachetul de aici este o copie exportabilă a acelorași fișiere.",
     "2. Dacă aplici pachetul peste un clone curat, pune JSON-ul ca deskbot_patch.json în rădăcina repo-ului și rulează comanda Python de mai jos: suprascrie direct fișierele de la firmware/idf/... fără să creeze foldere noi.",

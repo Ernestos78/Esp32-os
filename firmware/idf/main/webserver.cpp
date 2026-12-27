@@ -2356,7 +2356,7 @@ otaCard.className="card";
 otaCard.style.gridColumn="1/-1";
 otaCard.innerHTML=
 '<div class="ch"><h3>OTA · actualizare firmware</h3><span class="meta" id="otaStatus">—</span></div>'+
-'<p class="meta" style="margin:0 0 12px">Upload imaginea aplicației <code>firmware.bin</code> / <code>deskbot.bin</code> — <b>nu</b> <code>deskbot-merged.bin</code> (acela se scrie doar prin USB la <code>0x0</code>). Fișierul se scrie în slotul inactiv (<code>ota_0</code> / <code>ota_1</code>) cu rollback automat dacă noul firmware nu pornește. Necesită parola panoului (minim 8 caractere, setată în <a href="/config" style="color:var(--ok)">/config</a>); fără parolă OTA este blocat.</p>'+
+'<p class="meta" style="margin:0 0 12px">Upload imaginea aplicației <code>firmware.bin</code> / <code>deskbot.bin</code> — <b>nu</b> <code>deskbot-merged.bin</code> (acela se scrie doar prin USB la <code>0x0</code>). Fișierul se scrie în slotul inactiv (<code>ota_0</code> / <code>ota_1</code>) cu rollback automat dacă noul firmware nu pornește. Necesită utilizatorul și parola salvate pentru panou, plus parola în <code>X-OTA-Token</code>; fără credențiale salvate OTA este blocat.</p>'+
 '<div class="compose">'+
 '<input type="password" id="otaToken" placeholder="Parola panoului (X-OTA-Token)" autocomplete="new-password" minlength="8" style="flex:1">'+
 '<input type="file" id="otaFile" accept=".bin,application/octet-stream" style="flex:2">'+
@@ -2520,6 +2520,10 @@ static esp_err_t onLicense(httpd_req_t *r) {
 static esp_err_t onConfig(httpd_req_t *r) {
   deskbot_cfg_t c;
   config_load(&c);
+  char webuser[CFG_STR_MAX] = {0};
+  char webpin[CFG_STR_MAX] = {0};
+  config_get_str("webuser", webuser, sizeof(webuser), "");
+  config_get_str("webpin", webpin, sizeof(webpin), "");
   char ipbuf[24] = {0};
   net_ip(ipbuf, sizeof(ipbuf));
   std::string h =
@@ -2553,8 +2557,9 @@ static esp_err_t onConfig(httpd_req_t *r) {
     "<option value=groq" + std::string(strcmp(c.ai_provider, "groq") == 0 ? " selected" : "") + ">Doar Groq</option>"
     "<option value=gemini" + std::string(strcmp(c.ai_provider, "gemini") == 0 ? " selected" : "") + ">Doar Gemini</option></select>"
     "<label>Model Chat (gol = auto; schimbare fără restart și în Panou)</label><input name=aimodel value=\"" + htmlEsc(c.ai_model) + "\" placeholder='ex: openai/gpt-oss-120b'>"
-    "<label>Parola panou (gol = neschimbata, - = fara parola; utilizator: deskbot)</label><input type=password name=webpin autocomplete=new-password>"
-    "<p style='color:#94a0ad;font-size:12px;margin:-6px 0 12px'>Minim 8 caractere. OTA cere această parolă; dacă o ștergi, OTA rămâne blocat.</p>"
+    "<label>Utilizator panou</label><input name=webuser value=\"" + htmlEsc(webuser) + "\" maxlength=63 autocomplete=username>"
+    "<label>Parola panou (gol = neschimbata)</label><input type=password name=webpin maxlength=127 autocomplete=new-password>"
+    "<p style='color:#94a0ad;font-size:12px;margin:-6px 0 12px'>La prima configurare utilizatorul si parola sunt obligatorii. Gol = pastreaza; pentru schimbare completeaza ambele campuri. OTA cere aceleasi credențiale.</p>"
     "<label>MAC PC pentru Wake-on-LAN</label><input name=mac value=\"" + htmlEsc(c.mac) + "\" placeholder='aa:bb:cc:dd:ee:ff'>"
     "<label>Oraș vreme (Open-Meteo; gol = Chisinau)</label><input name=wxcity value=\"" + htmlEsc(c.wx_city) + "\" placeholder='Chisinau'>"
     "<details><summary style='margin:6px 0 10px;cursor:pointer;color:#4cc2a1;font-size:13px'>Hardware / Pini (avansat — editați și în tabul Pini)</summary>"
@@ -2608,7 +2613,7 @@ static esp_err_t onConfigJson(httpd_req_t *r) {
   return ESP_OK;
 }
 
-static void loadWebPin();   /* defined with the auth trampoline below */
+static void loadWebAuth();
 
 static esp_err_t onSave(httpd_req_t *r) {
   bool bodyOk = false;
@@ -2621,15 +2626,25 @@ static esp_err_t onSave(httpd_req_t *r) {
   deskbot_cfg_t oldc;
   config_load(&oldc);
 
-  /* the form promises 8+ characters; accepting "a" here would leave the panel
-     effectively open, and a weak default would later make OTA refuse the very
-     password the user just set. "-" still means "remove the password". */
-  if (!f["webpin"].empty() && f["webpin"] != "-") {
-    std::string np = f["webpin"].substr(0, CFG_STR_MAX - 1);
-    if (np.size() < 8 || panel_pin_is_weak(np.c_str())) {
-      httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "parola prea slaba (minim 8 caractere, nu un cuvant comun)");
-      return ESP_FAIL;
-    }
+  char oldWebUser[CFG_STR_MAX] = {0};
+  char oldWebPin[CFG_STR_MAX] = {0};
+  config_get_str("webuser", oldWebUser, sizeof(oldWebUser), "");
+  config_get_str("webpin", oldWebPin, sizeof(oldWebPin), "");
+  const bool hasOldWebAuth = oldWebUser[0] && oldWebPin[0];
+  const bool webUserProvided = f.count("webuser") != 0;
+  const bool webPinProvided = f.count("webpin") != 0;
+  const std::string newWebUser = webUserProvided ? f["webuser"] : oldWebUser;
+  const std::string newWebPin = webPinProvided ? f["webpin"] : "";
+  const bool webAuthChanged = (webUserProvided && newWebUser != oldWebUser) ||
+                              (webPinProvided && !newWebPin.empty());
+  if (!hasOldWebAuth && !webAuthChanged) {
+    httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "Credențialele panoului sunt obligatorii");
+    return ESP_FAIL;
+  }
+  if (webAuthChanged && (!webUserProvided || !webPinProvided ||
+                         !panel_credentials_valid(newWebUser.c_str(), newWebPin.c_str()))) {
+    httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "Utilizator sau parola panoului invalida");
+    return ESP_FAIL;
   }
 
   bool wifiChanged = (!f["ssid"].empty() && f["ssid"] != oldc.ssid) || !f["pass"].empty();
@@ -2655,12 +2670,10 @@ static esp_err_t onSave(httpd_req_t *r) {
   if (!f["pass"].empty()) config_set_str_batch("pass", cap(f["pass"], 63).c_str());
   saveKeyBatch("groqkey", cap(f["groq"], CFG_STR_MAX - 1));
   saveKeyBatch("geminikey", cap(f["gemini"], CFG_STR_MAX - 1));
-  if (f["webpin"] == "-") config_erase_key("webpin");
-  else if (!f["webpin"].empty()) {
-    /* The Basic-auth buffer and the OTA pin buffer are CFG_STR_MAX bytes; a
-       longer password used to be stored fine but then read back as "missing",
-       which silently left the panel OPEN. Cap it at the readable size. */
-    config_set_str_batch("webpin", cap(f["webpin"], CFG_STR_MAX - 1).c_str());
+  bool webAuthOk = true;
+  if (webAuthChanged) {
+    webAuthOk = config_set_str_batch("webuser", newWebUser.c_str()) && webAuthOk;
+    webAuthOk = config_set_str_batch("webpin", newWebPin.c_str()) && webAuthOk;
   }
   /* "-" (or empty) clears the MAC, exactly like the config portal; storing the
      literal "-" left WoL sending to an invalid address. */
@@ -2710,14 +2723,13 @@ static esp_err_t onSave(httpd_req_t *r) {
   if (f.count("lowpins"))  config_set_str_batch("lowpins", cap(f["lowpins"], CFG_PINS_MAX - 1).c_str());
   if (f.count("highpins")) config_set_str_batch("highpins", cap(f["highpins"], CFG_PINS_MAX - 1).c_str());
   if (!f["campins"].empty()) config_set_str_batch("campins", cap(f["campins"], CFG_PINS_MAX - 1).c_str());
-  if (!config_commit_batch()) {
+  const bool commitOk = config_commit_batch();
+  if (!webAuthOk || !commitOk) {
     ESP_LOGE("web", "NVS commit failed: settings not persisted");
     httpd_resp_send_err(r, HTTPD_500_INTERNAL_SERVER_ERROR, "salvarea in NVS a esuat");
     return ESP_FAIL;
   }
-  /* Apply a new/removed panel password immediately: until now the old Basic
-     credentials stayed valid until the next reboot. */
-  loadWebPin();
+  loadWebAuth();
 
   const std::string head =
     "<!doctype html><html lang=ro><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
@@ -3269,10 +3281,6 @@ static bool read_nvs_str(const char *key, std::string &out) {
     size_t got = n;
     if (nvs_get_str(h, key, &tmp[0], &got) == ESP_OK) {
       tmp.resize(strlen(tmp.c_str()));
-      /* An explicitly empty value (n == 1, just NUL) is valid: it means an
-         open panel / no password. Rejecting it here used to make loadWebPin()
-         fall through to nvs_str_present() (which uses n > 0) and fail-closed,
-         silently locking the panel. */
       out.swap(tmp);
       ok = true;
     }
@@ -3335,8 +3343,6 @@ static esp_err_t ota_handler(httpd_req_t *req) {
     goto cleanup;
   }
   {
-    /* OTA bypasses authTrampoline (it has its own token), so the DNS-rebinding
-       Host check must be repeated here. */
     char host[128] = {0};
     esp_err_t he = httpd_req_get_hdr_value_str(req, "Host", host, sizeof host);
     if (he == ESP_ERR_HTTPD_RESULT_TRUNC || (he == ESP_OK && !host_allowed(host))) {
@@ -3454,26 +3460,31 @@ cleanup:
   return send_status(req, err_code, err_msg ? err_msg : "OTA failed");
 }
 
-// ---- optional panel password: HTTP Basic, user "deskbot", password = NVS key "webpin" (empty = open, like before) ----
 static std::string gWebAuthB64;
-static SemaphoreHandle_t s_authMux = NULL;   /* onSave reloads it while other requests authenticate */
+static bool gWebAuthReady = false;
+static SemaphoreHandle_t s_authMux = NULL;
 static std::string wpB64(const std::string &in) {
   return b64::encode<std::string>((const uint8_t *)in.data(), in.size());
 }
-static void loadWebPin() {
-  std::string next;
+static void loadWebAuth() {
+  std::string next = "!";
+  bool ready = false;
+  std::string user;
   std::string pin;
-  if (read_nvs_str("webpin", pin)) {
-    next = wpB64(std::string("deskbot:") + pin);
-  } else if (nvs_str_present("webpin")) {
-    /* The key exists but cannot be read/validated (too long or corrupt).
-       Fail CLOSED: an empty expected value would silently unlock the panel. */
-    next = "!";
-    ESP_LOGE(TAG, "webpin unreadable; panel stays locked");
+  const bool haveUser = read_nvs_str("webuser", user);
+  const bool havePin = read_nvs_str("webpin", pin);
+  if (haveUser && havePin && panel_login_valid(user.c_str(), pin.c_str())) {
+    next = wpB64(user + ":" + pin);
+    ready = true;
+  } else if (nvs_str_present("webuser") || nvs_str_present("webpin")) {
+    ESP_LOGE(TAG, "web credentials unreadable; panel stays locked");
+  } else {
+    ESP_LOGW(TAG, "web credentials not configured; panel stays locked");
   }
   if (!s_authMux) s_authMux = xSemaphoreCreateMutex();
   if (s_authMux) xSemaphoreTake(s_authMux, portMAX_DELAY);
   gWebAuthB64.swap(next);
+  gWebAuthReady = ready;
   if (s_authMux) xSemaphoreGive(s_authMux);
 }
 static esp_err_t authTrampoline(httpd_req_t *req) {
@@ -3499,27 +3510,25 @@ static esp_err_t authTrampoline(httpd_req_t *req) {
     return ESP_OK;
   }
   std::string expected;
+  bool ready = false;
   if (s_authMux) xSemaphoreTake(s_authMux, portMAX_DELAY);
   expected = gWebAuthB64;
+  ready = gWebAuthReady;
   if (s_authMux) xSemaphoreGive(s_authMux);
-  if (!expected.empty()) {
-    char hdr[512] = {0};
-    bool ok = httpd_req_get_hdr_value_str(req, "Authorization", hdr, sizeof hdr) == ESP_OK &&
-              strncmp(hdr, "Basic ", 6) == 0 && secure_equals(hdr + 6, expected.c_str());
-    if (!ok) {
-      /* Only a wrong *supplied* password is a failed attempt. A browser's first
-         request (no Authorization header) and the panel's own 401 polls after a
-         password change carry no credentials and must not lock everyone out. */
-      if (hdr[0] != '\0')
-        auth_lock_fail(s_webAuthLock, esp_timer_get_time() / 1000, 8, 10 * 60 * 1000LL, 30 * 1000LL);
-      httpd_resp_set_status(req, "401 Unauthorized");
-      httpd_resp_set_hdr(req, "WWW-Authenticate", "Basic realm=\"Deskbot\"");
-      httpd_resp_set_type(req, "text/plain; charset=utf-8");
-      httpd_resp_sendstr(req, "Parola? (utilizator: deskbot)");
-      return ESP_OK;
-    }
-    auth_lock_reset(s_webAuthLock);
+  char hdr[512] = {0};
+  const bool ok = ready &&
+                  httpd_req_get_hdr_value_str(req, "Authorization", hdr, sizeof hdr) == ESP_OK &&
+                  strncmp(hdr, "Basic ", 6) == 0 && secure_equals(hdr + 6, expected.c_str());
+  if (!ok) {
+    if (hdr[0] != '\0')
+      auth_lock_fail(s_webAuthLock, esp_timer_get_time() / 1000, 8, 10 * 60 * 1000LL, 30 * 1000LL);
+    httpd_resp_set_status(req, "401 Unauthorized");
+    httpd_resp_set_hdr(req, "WWW-Authenticate", "Basic realm=\"Deskbot\"");
+    httpd_resp_set_type(req, "text/plain; charset=utf-8");
+    httpd_resp_sendstr(req, "Autentificare necesara");
+    return ESP_OK;
   }
+  auth_lock_reset(s_webAuthLock);
   return ((esp_err_t (*)(httpd_req_t *))req->user_ctx)(req);
 }
 
@@ -3527,7 +3536,7 @@ static void reg(const char *uri, httpd_method_t method, esp_err_t (*handler)(htt
   httpd_uri_t u = {};
   u.uri = uri;
   u.method = method;
-  bool open = strcmp(uri, "/api/ota") == 0 || strcmp(uri, "/license") == 0;   // OTA has its own token
+  bool open = strcmp(uri, "/license") == 0;
   u.handler = open ? handler : authTrampoline;
   u.user_ctx = (void *)handler;
   httpd_register_uri_handler(gSrv, &u);
@@ -3537,10 +3546,7 @@ bool webserver_start(const deskbot_web_hooks_t *hooks) {
   if (gSrv) return true;
   if (!s_authMux) s_authMux = xSemaphoreCreateMutex();
   if (hooks) gHooks = *hooks;
-  /* Load the Basic credentials BEFORE the first request can be accepted:
-     starting httpd first left a short window with an empty "expected" hash,
-     which made the protected panel open until loadWebPin() ran. */
-  loadWebPin();
+  loadWebAuth();
   httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
   hc.server_port = 80;
   hc.max_uri_handlers = 32;

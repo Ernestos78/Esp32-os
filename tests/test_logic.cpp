@@ -210,6 +210,18 @@ static void test_ota_auth() {
   CHECK(panel_pin_is_weak("aaaaaaaa"));       // one repeated character
   CHECK(panel_pin_is_weak("parola-mea-buna")); // common word inside
   CHECK(!panel_pin_is_weak("AltfelDeParola1"));
+  CHECK(panel_user_is_valid("deskbot"));
+  CHECK(panel_user_is_valid("user.name-1"));
+  CHECK(!panel_user_is_valid(""));
+  CHECK(!panel_user_is_valid("user:name"));
+  CHECK(!panel_user_is_valid("user name"));
+  CHECK(!panel_user_is_valid(nullptr));
+  CHECK(!panel_user_is_valid(std::string(64, 'a').c_str()));
+  CHECK(panel_login_valid("deskbot", "legacy-password"));
+  CHECK(!panel_login_valid("deskbot", ""));
+  CHECK(panel_credentials_valid("deskbot", "AltfelDeParola1"));
+  CHECK(!panel_credentials_valid("deskbot", "password1"));
+  CHECK(!panel_credentials_valid("bad:user", "AltfelDeParola1"));
 }
 
 static void test_auth_lock() {

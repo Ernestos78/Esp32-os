@@ -2220,7 +2220,7 @@ otaCard.className="card";
 otaCard.style.gridColumn="1/-1";
 otaCard.innerHTML=
 '<div class="ch"><h3>OTA · actualizare firmware</h3><span class="meta" id="otaStatus">—</span></div>'+
-'<p class="meta" style="margin:0 0 12px">Upload imaginea aplicației <code>firmware.bin</code> / <code>deskbot.bin</code> — <b>nu</b> <code>deskbot-merged.bin</code> (acela se scrie doar prin USB la <code>0x0</code>). Fișierul se scrie în slotul inactiv (<code>ota_0</code> / <code>ota_1</code>) cu rollback automat dacă noul firmware nu pornește. Necesită parola panoului (minim 8 caractere, setată în <a href="/config" style="color:var(--ok)">/config</a>); fără parolă OTA este blocat.</p>'+
+'<p class="meta" style="margin:0 0 12px">Upload imaginea aplicației <code>firmware.bin</code> / <code>deskbot.bin</code> — <b>nu</b> <code>deskbot-merged.bin</code> (acela se scrie doar prin USB la <code>0x0</code>). Fișierul se scrie în slotul inactiv (<code>ota_0</code> / <code>ota_1</code>) cu rollback automat dacă noul firmware nu pornește. Necesită utilizatorul și parola salvate pentru panou, plus parola în <code>X-OTA-Token</code>; fără credențiale salvate OTA este blocat.</p>'+
 '<div class="compose">'+
 '<input type="password" id="otaToken" placeholder="Parola panoului (X-OTA-Token)" autocomplete="new-password" minlength="8" style="flex:1">'+
 '<input type="file" id="otaFile" accept=".bin,application/octet-stream" style="flex:2">'+

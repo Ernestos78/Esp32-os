@@ -3,12 +3,15 @@
 #include "webserver.h"
 #include "config.h"
 #include "webguard.h"
+#include "ota_auth.h"
+#include "b64.h"
 #include "net.h"
 #include "esp_wifi.h"
 #include "esp_netif.h"
 #include "esp_http_server.h"
 #include "esp_system.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "lwip/sockets.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -20,6 +23,7 @@
 
 static const char *TAG = "portal";
 static SemaphoreHandle_t s_msgMux = NULL;   /* gWhy is set by /save and read by / concurrently */
+static auth_lock_t s_portalAuthLock;
 
 static std::string htmlEsc(const std::string &s) {
   std::string o;
@@ -111,6 +115,43 @@ static void dnsTask(void *) {
   }
 }
 
+static bool portal_auth_ok(httpd_req_t *r) {
+  char user[CFG_STR_MAX] = {0};
+  char pin[CFG_STR_MAX] = {0};
+  const bool userRead = config_get_str("webuser", user, sizeof(user), "");
+  const bool pinRead = config_get_str("webpin", pin, sizeof(pin), "");
+  if (!userRead || !pinRead) {
+    httpd_resp_set_status(r, "503 Service Unavailable");
+    httpd_resp_set_type(r, "text/plain; charset=utf-8");
+    httpd_resp_sendstr(r, "Configurarea nu poate fi citita");
+    return false;
+  }
+  if (!panel_login_valid(user, pin)) return true;
+  if (auth_lock_active(s_portalAuthLock, esp_timer_get_time() / 1000)) {
+    httpd_resp_set_status(r, "503 Service Unavailable");
+    httpd_resp_set_type(r, "text/plain; charset=utf-8");
+    httpd_resp_sendstr(r, "Prea multe incercari; incearca peste 30 de secunde.");
+    return false;
+  }
+  const std::string plain = std::string(user) + ":" + pin;
+  const std::string expected = b64::encode<std::string>(
+      (const uint8_t *)plain.data(), plain.size());
+  char hdr[512] = {0};
+  const bool ok = httpd_req_get_hdr_value_str(r, "Authorization", hdr, sizeof hdr) == ESP_OK &&
+                  strncmp(hdr, "Basic ", 6) == 0 && secure_equals(hdr + 6, expected.c_str());
+  if (!ok) {
+    if (hdr[0] != '\0')
+      auth_lock_fail(s_portalAuthLock, esp_timer_get_time() / 1000, 8, 10 * 60 * 1000LL, 30 * 1000LL);
+    httpd_resp_set_status(r, "401 Unauthorized");
+    httpd_resp_set_hdr(r, "WWW-Authenticate", "Basic realm=\"Deskbot Setup\"");
+    httpd_resp_set_type(r, "text/plain; charset=utf-8");
+    httpd_resp_sendstr(r, "Autentificare necesara");
+    return false;
+  }
+  auth_lock_reset(s_portalAuthLock);
+  return true;
+}
+
 static esp_err_t onRoot(httpd_req_t *r) {
   /* "/" opened under a foreign name (captive DNS): move to the IP, otherwise
      the Host check in onSave would refuse the form with 403. */
@@ -121,8 +162,13 @@ static esp_err_t onRoot(httpd_req_t *r) {
     httpd_resp_set_hdr(r, "Location", "http://192.168.4.1/");
     return httpd_resp_send(r, "", 0);
   }
+  if (!portal_auth_ok(r)) return ESP_OK;
   deskbot_cfg_t pcfg;
   config_load(&pcfg);
+  char webuser[CFG_STR_MAX] = {0};
+  char webpin[CFG_STR_MAX] = {0};
+  config_get_str("webuser", webuser, sizeof(webuser), "");
+  config_get_str("webpin", webpin, sizeof(webpin), "");
   std::string why;
   if (s_msgMux) xSemaphoreTake(s_msgMux, portMAX_DELAY);
   why = gWhy;
@@ -139,6 +185,9 @@ static esp_err_t onRoot(httpd_req_t *r) {
   h += "<form method=post action=/save>"
        "<label>WiFi (2.4 GHz)</label><input name=ssid list=n value=\"" + htmlEsc(pcfg.ssid) + "\"><datalist id=n>" + gNets + "</datalist>"
        "<label>Parola WiFi (" + std::string(pcfg.pass[0] ? "salvata: gol = pastreaza" : "NESALVATA") + ")</label><input name=pass type=password>"
+       "<label>Utilizator panou</label><input name=webuser value=\"" + htmlEsc(webuser) + "\" maxlength=63 autocomplete=username placeholder='ex: deskbot'>"
+       "<label>Parola panou (minim 8 caractere)</label><input name=webpin type=password maxlength=127 autocomplete=new-password>"
+       "<p style='font-size:12px;color:#8b95a1'>La prima configurare utilizatorul si parola sunt obligatorii. Gol = pastreaza credențialele salvate; pentru schimbare completeaza ambele campuri.</p>"
        "<label>Cheie Groq (" + std::string(pcfg.groq_key[0] ? "salvata; - sterge" : "lipsa") + ")</label><input name=groq type=password placeholder='gsk_...'>"
        "<label>Cheie Gemini rezerva (" + std::string(pcfg.gemini_key[0] ? "salvata; - sterge" : "lipsa") + ")</label><input name=gemini type=password placeholder='AIza...'>"
        "<label>Activare microfon</label><select name=wake>"
@@ -184,6 +233,7 @@ static esp_err_t onSave(httpd_req_t *r) {
       return ESP_OK;
     }
   }
+  if (!portal_auth_ok(r)) return ESP_OK;
   if (r->content_len <= 0 || r->content_len > 8192) {
     httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "invalid body");
     return ESP_FAIL;
@@ -208,6 +258,27 @@ static esp_err_t onSave(httpd_req_t *r) {
     return ESP_FAIL;
   }
   auto f = parseForm(body);
+
+  char oldWebUser[CFG_STR_MAX] = {0};
+  char oldWebPin[CFG_STR_MAX] = {0};
+  config_get_str("webuser", oldWebUser, sizeof(oldWebUser), "");
+  config_get_str("webpin", oldWebPin, sizeof(oldWebPin), "");
+  const bool hasOldWebAuth = oldWebUser[0] && oldWebPin[0];
+  const bool webUserProvided = f.count("webuser") != 0;
+  const bool webPinProvided = f.count("webpin") != 0;
+  const std::string newWebUser = webUserProvided ? f["webuser"] : oldWebUser;
+  const std::string newWebPin = webPinProvided ? f["webpin"] : "";
+  const bool webAuthChanged = (webUserProvided && newWebUser != oldWebUser) ||
+                              (webPinProvided && !newWebPin.empty());
+  if (!hasOldWebAuth && !webAuthChanged) {
+    httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "Credențialele panoului sunt obligatorii");
+    return ESP_FAIL;
+  }
+  if (webAuthChanged && (!webUserProvided || !webPinProvided ||
+                         !panel_credentials_valid(newWebUser.c_str(), newWebPin.c_str()))) {
+    httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "Utilizator sau parola panoului invalida");
+    return ESP_FAIL;
+  }
 
   /* Batch NVS: o singură transacție pentru toate setările portalului.
      Cap each value to its NVS field (see webserver.cpp /save): an over-long
@@ -247,7 +318,13 @@ static esp_err_t onSave(httpd_req_t *r) {
   if (f.count("lowpins") && !f["lowpins"].empty()) config_set_str_batch("lowpins", cap(f["lowpins"], CFG_PINS_MAX - 1).c_str());
   if (f.count("highpins") && !f["highpins"].empty()) config_set_str_batch("highpins", cap(f["highpins"], CFG_PINS_MAX - 1).c_str());
   if (!f["campins"].empty()) config_set_str_batch("campins", cap(f["campins"], CFG_PINS_MAX - 1).c_str());
-  if (!config_commit_batch()) {
+  bool webAuthOk = true;
+  if (webAuthChanged) {
+    webAuthOk = config_set_str_batch("webuser", newWebUser.c_str()) && webAuthOk;
+    webAuthOk = config_set_str_batch("webpin", newWebPin.c_str()) && webAuthOk;
+  }
+  const bool commitOk = config_commit_batch();
+  if (!webAuthOk || !commitOk) {
     ESP_LOGE(TAG, "NVS commit failed: settings not persisted");
     httpd_resp_send_err(r, HTTPD_500_INTERNAL_SERVER_ERROR, "salvarea in NVS a esuat");
     return ESP_FAIL;

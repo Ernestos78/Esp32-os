@@ -21,7 +21,7 @@ ESP32-S3 CAM N16R8 (OV5640, PSRAM octal, flash 16 MB, doua USB-C), microfon INMP
 | `ai.cpp/.h` | STT Gemini (primul) + Groq Whisper (rezerva), chat Groq->Gemini, vision, **autodetectare modele la boot** (`ai_autodetect`) |
 | `audio.c/.h` | I2S, VAD (`audio_record`), wake word WakeNet "Hi ESP", `audio_last_level()` |
 | `cam.c`, `thermal.cpp`, `behavior.cpp`, `overlay.cpp`, `ota.cpp` | camera + prezenta, protectie termica, comportament, mesaje cu prioritate, OTA |
-| `webserver.cpp`, `index.html` | panou web pe ESP (`deskbot.local`), parola optionala (cheia NVS `webpin`, utilizator `deskbot`) |
+| `webserver.cpp`, `index.html` | panou web pe ESP (`deskbot.local`), autentificare cu utilizatorul si parola salvate in NVS (`webuser`, `webpin`) |
 | `portal.cpp`, `net.c`, `config.c/.h` | portal de setup "Deskbot-Setup", WiFi/SNTP/mDNS, NVS (namespace `deskbot`) |
 
 Fluxul: wake word / BOOT -> `audio_record` -> poarta `utteranceWorthSending` (>=0,6 s si un bloc clar peste zgomot) -> STT -> comenzi locale (`handleLocalCmd`: ora, IP, WoL, vision, timer, "cate cereri") -> chat -> subtitrare pe OLED. Alte task-uri nu ating afisajul: posteaza `postAnim(EV_*)`, iar bucla UI le reda.

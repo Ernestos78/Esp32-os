@@ -41,8 +41,8 @@ Licență: **GNU GPL v3.0** (`LICENSE`).
 | Rută | Metodă | Descriere |
 | --- | --- | --- |
 | `/` | `GET` | Panou web responsive (previzualizare OLED, expresii, chat AI, selector modele, cameră & moduri răcire) |
-| `/config` | `GET` | Configurare WiFi, chei Groq / Gemini, provider/model AI, mod cameră, microfon, MAC WoL și pini NVS |
-| `/save` | `POST` | Salvează setările în NVS și repornește robotul |
+| `/config` | `GET` | Configurare WiFi, credențiale panou, chei Groq / Gemini, provider/model AI, mod cameră, microfon, MAC WoL și pini NVS |
+| `/save` | `POST` | Salvează setările în NVS și repornește robotul; necesită autentificarea panoului |
 | `/api/status` | `GET` | Stare JSON (`ip`, `mdns`, `ssid`, `rssi`, `mood`, `ai_model`, `cam_mode`, heap/PSRAM, uptime) |
 | `/api/models` | `GET` | Listează live toate modelele disponibile pe cheile Groq & Gemini salvate |
 | `/api/model` | `POST` | Schimbă instant în NVS și RAM provider-ul și modelele Chat / Vision fără repornire |
@@ -63,23 +63,29 @@ Licență: **GNU GPL v3.0** (`LICENSE`).
 | `/api/time` | `POST` | Setează ceasul (`{"epoch":...}`) când NTP nu e disponibil |
 | `/api/reboot` | `POST` | Repornește robotul (răspuns trimis înainte de reset) |
 | `/api/remote` | `GET` / `POST` | Telecomanda MQTT peste TLS: `GET` întoarce starea (fără parolă, doar `has_pass`), `POST` salvează în NVS host/utilizator/parolă/ID dispozitiv/`enabled` și repornește clientul |
-| `/api/ota` | `POST` | Streaming firmware; cere header `X-OTA-Token` = parola reală a panoului (min. 8 caractere, nu implicită); upload blocat după 20 s fără progres |
+| `/api/ota` | `POST` | Streaming firmware; necesită autentificarea Basic cu utilizatorul și parola salvate pentru panou, plus header `X-OTA-Token` = parola panoului; upload blocat după 20 s fără progres |
 | `/api/*` | `OPTIONS` | Răspuns `204` pentru preflight (fără `Access-Control-Allow-Origin: *`) |
 | `/license` | `GET` | Notă licență GNU GPL v3.0 |
 
-**Nu ai nevoie de nicio parolă ca să folosești robotul**: la boot se conectează
-singur la WiFi-ul salvat (3 încercări cu backoff, apoi portalul `Deskbot-Setup`),
-panoul web pornește deschis, iar portalul de setup e tot deschis (fără parolă).
-O parolă e cerută **doar** pentru scrierea firmware-ului (OTA), ca nimeni din
-rețea să nu ți-l poată suprascrie.
+La prima configurare, portalul `Deskbot-Setup` cere **utilizatorul și parola
+panoului**. Credențialele sunt salvate în NVS (`webuser` și `webpin`) și sunt
+singurele valori acceptate de panou; nu există utilizator implicit. Dacă
+credențialele lipsesc sau sunt invalide, panou rămâne blocat. După prima
+configurare, și portalul de setup cere aceleași credențiale înainte de a permite
+schimbarea lor. O instalare veche cu doar `webpin` trebuie să introducă ambele
+credențiale în setup.
+
+Pentru HTTPS, termină TLS la un reverse proxy și blochează accesul direct HTTP
+la dispozitiv. Firmware-ul servește în continuare HTTP pe portul 80; autentificarea
+Basic trebuie folosită numai prin conexiune HTTPS.
 
 Toate rutele care schimbă ceva (`POST`) sunt respinse cu `403` dacă `Origin` nu
 coincide cu `Host` (protecție CSRF: un site vizitat nu poate porni robotul sau
 șterge WiFi-ul). Panoul nu are nevoie de CORS, deci nu se mai trimite
 `Access-Control-Allow-Origin: *`.
 
-Împotriva ghicirii parolei: după **5 parole OTA greșite în 10 minute**, ruta
-`/api/ota` răspunde `429` și se blochează **60 s**; după **8 parole de panou
+Împotriva ghicirii credențialelor: după **5 parole OTA greșite în 10 minute**, ruta
+`/api/ota` răspunde `429` și se blochează **60 s**; după **8 credențiale de panou
 greșite în 10 minute**, rutele protejate răspund `503` timp de **30 s**. Un
 succes resetează contoarele (politica e în `ota_auth.h`, testată pe host în
 `tests/test_logic.cpp`).

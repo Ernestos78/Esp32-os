@@ -46,8 +46,9 @@ CI (`.github/workflows/firmware.yml`) rulează `tests/run.sh` în jobul `host-te
   introduce `ESP_ERROR_CHECK` în calea de boot (un reset e mai rău decât un log).
 - Orice text afișat/rostit are buffer dimensionat explicit (`OVL_TEXT_MAX` = 256,
   `subtitle[320]`) și copieri cu `snprintf` pe `sizeof`.
-- Secretele (chei API, parola panoului) stau doar în NVS, niciodată în cod;
-  OTA cere parola reală a panoului în header-ul `X-OTA-Token`.
+- Secretele (chei API, utilizatorul și parola panoului) stau doar în NVS
+  (`webuser`, `webpin`), niciodată în cod; lipsa credențialelor blochează panoul.
+  OTA cere autentificarea Basic cu credențialele salvate și parola în `X-OTA-Token`.
 
 ## Module "prize-grade" (runda 2)
 - `mem.h` — **orice** buffer mare (istoric AI, WAV/base64, răspuns HTTP) se alocă prin

@@ -31,6 +31,7 @@
 #include "webserver.h"
 #include "freertos/semphr.h"
 #include "ai.h"
+#include "confirm.h"
 #include "intent.h"
 #include "assist.h"
 #include "weather_net.h"
@@ -780,6 +781,29 @@ static bool animTextHook(const std::string &heard, std::string &outText, std::st
 }
 
 static bool handleLocalCmd(const std::string &heard, std::string &outText, std::string &outMood) {
+  /* An open "Sigur? Spune da" owns this sentence: only a clear "da" performs
+     the erase, an explicit refusal cancels it, silence times out, and any other
+     sentence cancels the question and is then handled normally. */
+  if (confirm_pending()) {
+    confirm_result_t cr = confirm_take(heard.c_str(), esp_timer_get_time() / 1000);
+    if (cr == CONFIRM_YES) {
+      outText = "Sterg datele WiFi si repornesc.";
+      outMood = "sad";
+      ai_erase_wifi_credentials();   /* restarts, never returns */
+      return true;
+    }
+    if (cr == CONFIRM_NO) {
+      outText = "Am anulat. Nu am sters nimic.";
+      outMood = "neutral";
+      return true;
+    }
+    if (cr == CONFIRM_EXPIRED) {
+      outText = "Am anulat: nu ai raspuns.";
+      outMood = "neutral";
+      return true;
+    }
+    /* CONFIRM_OTHER: the question is closed; fall through to normal handling */
+  }
   if (animTextHook(heard, outText, outMood)) return true;
   if (tryInstantLocalCmd(heard, outText, outMood, true)) {
     return true;
@@ -1079,7 +1103,10 @@ static void processAskVoice(int n) {
   std::string low = norm_text(heard);
   if (low.size() < 2) {
     /* STT returned no words: tell the user instead of silently blanking the
-       face (a real logical command like "vizionare" is handled below). */
+       face (a real logical command like "vizionare" is handled below). While a
+       "Spune da" question is open, keep it visible: an empty transcript is not
+       an answer and must not look like the robot ignored one. */
+    if (confirm_pending()) return;
     setMoodAndText("Nu am inteles.", "think");
     return;
   }
@@ -1237,6 +1264,7 @@ extern "C" void app_main(void) {
 
   thermal_init();
   overlay_init();
+  confirm_init();
   behavior_init();
   ota_init();
 
@@ -1805,6 +1833,9 @@ extern "C" void app_main(void) {
               }
             }
           }
+        }
+        if (confirm_pending() && confirm_tick(now) == CONFIRM_EXPIRED) {
+          setSubtitle("Am anulat: nu ai raspuns.");
         }
         if (timerAtSec && now / 1000 >= timerAtSec) {                                   // timer finished: bell rings until you speak / press BOOT (max 30 s)
           timerCancel(); timerRingUntil = now + 30000;
